@@ -1,6 +1,7 @@
 //! Workspace- and package-scope dry-run verification for preflight.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 
 use crate::cargo;
@@ -26,10 +27,11 @@ pub(in crate::engine) fn execute(
     opts: &RuntimeOptions,
     effects: &PolicyEffects,
     state_dir: &Path,
+    events_path: &Path,
     reporter: &mut dyn Reporter,
 ) -> DryRunOutcome {
     let (workspace_passed, workspace_output) =
-        workspace_dry_run(ws, opts, effects, state_dir, reporter);
+        workspace_dry_run(ws, opts, effects, state_dir, events_path, reporter);
 
     let per_package = per_package_dry_run(ws, opts, effects, reporter);
 
@@ -45,6 +47,7 @@ fn workspace_dry_run(
     opts: &RuntimeOptions,
     effects: &PolicyEffects,
     state_dir: &Path,
+    events_path: &Path,
     reporter: &mut dyn Reporter,
 ) -> (bool, String) {
     // Event-payload handling (#92): the raw dry-run stderr is cargo's
@@ -52,7 +55,7 @@ fn workspace_dry_run(
     // event and not useful in a structured log. We now:
     //   1. Strip ANSI from the full captured output,
     //   2. Write the full stripped output to a sidecar at
-    //      <state_dir>/preflight_workspace_verify.txt,
+    //      <state_dir>/preflight_workspace_verify.txt or a session file,
     //   3. Put only a short summary (exit_code + last ~200 chars tail) into
     //      the event's `output` field, preserving the field shape for
     //      backward compatibility.
@@ -74,20 +77,15 @@ fn workspace_dry_run(
                     shipper_output_sanitizer::strip_ansi(&output.stdout_tail),
                     shipper_output_sanitizer::strip_ansi(&output.stderr_tail),
                 );
-                let sidecar_path = state_dir.join("preflight_workspace_verify.txt");
-                if let Some(parent) = sidecar_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if let Err(e) = std::fs::write(&sidecar_path, &full_stripped) {
-                    reporter.warn(&format!(
-                        "failed to write preflight workspace-verify sidecar at {}: {e}",
-                        sidecar_path.display()
-                    ));
-                }
-                // The sidecar path is deterministic (<state_dir>/preflight_
-                // workspace_verify.txt); documented in the runbook. Keeping
-                // the success path quiet avoids churn in operator output
-                // snapshots and byte-count variability across platforms.
+                let sidecar = match write_evidence(state_dir, events_path, &full_stripped) {
+                    Ok(path) => path.display().to_string(),
+                    Err(error) => {
+                        reporter.warn(&format!(
+                            "failed to write preflight workspace-verify sidecar: {error}"
+                        ));
+                        "unavailable".to_string()
+                    }
+                };
                 // Slim summary for the event log: exit code + tail of
                 // ANSI-stripped stderr (the interesting signal).
                 let tail_summary = shipper_output_sanitizer::tail_lines(
@@ -96,9 +94,7 @@ fn workspace_dry_run(
                 );
                 let summary = format!(
                     "workspace dry-run: exit_code={}; sidecar={}; stderr_tail_summary={:?}",
-                    output.exit_code,
-                    sidecar_path.display(),
-                    tail_summary
+                    output.exit_code, sidecar, tail_summary
                 );
                 (passed, summary)
             }
@@ -117,6 +113,44 @@ fn workspace_dry_run(
             "workspace dry-run skipped (verify_mode=package)".to_string(),
         )
     }
+}
+
+// The release validator expects the conventional name on a fresh checkout.
+// Never truncate an earlier assessment, even if two audits race to write it.
+fn write_evidence(
+    state_dir: &Path,
+    events: &Path,
+    text: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let mut path = state_dir.join("preflight_workspace_verify.txt");
+    let mut file = std::fs::File::create_new(&path).or_else(|error| {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        path = if events == crate::state::events::events_path(state_dir) {
+            super::session_events_path(state_dir).with_extension("txt")
+        } else {
+            events.with_extension("txt")
+        };
+        std::fs::File::create_new(&path)
+    })?;
+    file.write_all(text.as_bytes())?;
+    Ok(path)
+}
+
+#[cfg(test)]
+#[test]
+fn preflight_workspace_evidence_preserves_the_original_dry_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let events = super::session_events_path(dir.path());
+    let original = write_evidence(dir.path(), &events, "release")?;
+    let diagnostic = write_evidence(dir.path(), &events, "assessment")?;
+    assert_eq!(original, dir.path().join("preflight_workspace_verify.txt"));
+    assert_eq!(diagnostic, events.with_extension("txt"));
+    assert!(write_evidence(dir.path(), &events, "collision").is_err());
+    assert_eq!(std::fs::read_to_string(original)?, "release");
+    assert_eq!(std::fs::read_to_string(diagnostic)?, "assessment");
+    Ok(())
 }
 
 fn per_package_dry_run(

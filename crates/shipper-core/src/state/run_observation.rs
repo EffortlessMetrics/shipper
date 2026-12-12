@@ -142,6 +142,17 @@ enum EventPhase {
     },
 }
 
+pub(crate) fn has_execution_history(events: &EventLog) -> bool {
+    !matches!(event_phase(events), EventPhase::NoEvidence)
+}
+
+pub(crate) fn has_open_execution(events: &EventLog) -> bool {
+    matches!(
+        event_phase(events),
+        EventPhase::Stopped { .. } | EventPhase::Unfinished { .. }
+    )
+}
+
 fn event_phase(events: &EventLog) -> EventPhase {
     let mut pending_plan_id = None;
     let mut phase = EventPhase::NoEvidence;

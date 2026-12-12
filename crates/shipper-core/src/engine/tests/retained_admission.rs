@@ -244,6 +244,43 @@ fn final_admission_does_not_initialize_state_that_disappeared_after_precheck() -
 
 #[test]
 #[serial]
+fn rehearsal_cannot_claim_a_stopped_publishers_predecessor() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = Fixture::new(parallel, false);
+        fixture.seed_stop()?;
+        let mut record = fixture.released_owner_record()?;
+        for (unknown, missing_journal) in [(false, false), (true, false), (true, true)] {
+            if missing_journal {
+                fs::remove_file(events::events_path(&fixture.state_dir))?;
+            }
+            if unknown {
+                record
+                    .as_object_mut()
+                    .context("owner record")?
+                    .remove("process_identity");
+            }
+            fs::write(fixture.lock_path(), serde_json::to_vec(&record)?)?;
+            let retained = fixture.snapshot()?;
+            let ledger = fs::read(&fixture.cargo_log)?;
+            let hits = fixture.registry.hits();
+            for force in [false, true] {
+                let mut opts = fixture.opts.clone();
+                opts.force = force;
+                let error =
+                    publish::admission::reserve_rehearsal(&fixture.ws, &opts, &fixture.state_dir)
+                        .err()
+                        .context("a stopped execution must refuse before claim")?;
+                ensure!(is_publish_admission_error(&error));
+                ensure!(fixture.snapshot()? == retained);
+                ensure!(fixture.registry.hits() == hits && fs::read(&fixture.cargo_log)? == ledger);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
 fn final_admission_uses_the_reserved_predecessor_before_replacing_metadata() -> Result<()> {
     for parallel in [false, true] {
         for unknown in [false, true] {

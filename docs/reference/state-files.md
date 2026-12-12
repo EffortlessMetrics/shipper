@@ -192,6 +192,18 @@ evidence) remains fail-closed. The public raw-event API therefore includes the
 `ExecutionStopped` event variant and its `ControlledStopReason`; exhaustive
 consumers must handle that compatibility surface.
 
+The stop marker must remain the last authoritative event. Ordinary
+preflight takes the writer guard and puts its diagnostics in a separate
+`preflight-only-<session>.events.jsonl` file when publication evidence
+exists, including a rehearsal cleanup hold recorded only in the journal.
+This applies to the CLI and the default library entry points.
+Explicit `preflight --preflight-only` always uses a separate audit.
+Rehearsal refuses to replace the lock record of a stopped or unfinished
+execution. It also refuses if state, reconciliation or a receipt remains
+without execution history. Use a separate state directory for rehearsal
+and inspect the retained run before continuing. Never trim events
+to turn a refusal into a resumable stop.
+
 `package_cleanup_incomplete` carries a `message` and a package key. It is an
 absorbing local hold for this state directory, independent of plan membership,
 registry reconciliation, attempt ceiling, or lock-holder liveness. It can also

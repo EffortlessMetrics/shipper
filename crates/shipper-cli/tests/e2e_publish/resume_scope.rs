@@ -791,7 +791,14 @@ fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
     for parallel in [false, true] {
         // beta is visible. alpha's ambiguous exit is confirmed absent. On
         // the subsequent complete resume alpha has become visible too.
-        let registry = spawn_bounded_registry(vec![200, 404, 404, 200], 4);
+        // Two assessments check each version and crate. The last probe
+        // receives an explicit registry error before continuation.
+        let registry = spawn_bounded_registry(
+            vec![
+                200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 200,
+            ],
+            13,
+        );
         let fixture = ScopeFixture::new(&registry.base_url, true)?;
         let command = |ceiling: &str| {
             let mut cmd = fixture.command(parallel, true);
@@ -844,10 +851,66 @@ fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
             "refused {refused:?}"
         );
 
+        let state = fs::read(fixture.state_dir.join("state.json"))?;
+        let reconciliation = fs::read(fixture.state_dir.join("reconciliation.json"))?;
+        let ledger = fs::read(&fixture.cargo_log)?;
+        let unchanged = || -> Result<()> {
+            ensure!(fs::read(fixture.state_dir.join("events.jsonl"))? == events);
+            ensure!(fs::read(fixture.state_dir.join("state.json"))? == state);
+            ensure!(fs::read(fixture.state_dir.join("reconciliation.json"))? == reconciliation);
+            ensure!(!fixture.state_dir.join("receipt.json").exists());
+            ensure!(fs::read(&archived)? == prior && fs::read(&fixture.cargo_log)? == ledger);
+            Ok(())
+        };
+        for isolated in [false, true] {
+            let mut audit = command("2");
+            audit.arg("preflight");
+            if isolated {
+                audit.arg("--preflight-only");
+            }
+            let result = audit.output()?;
+            ensure!(result.status.success(), "{result:?}");
+            unchanged()?;
+        }
+        let local = || {
+            let mut cmd = loopback_shipper_cmd();
+            cmd.current_dir(fixture.workspace.path())
+                .timeout(Duration::from_secs(20))
+                .arg("--api-base")
+                .arg(&fixture.api_base)
+                .arg("--state-dir")
+                .arg(&fixture.state_dir);
+            cmd
+        };
+        ensure!(!local().arg("preflight").output()?.status.success());
+        unchanged()?;
+        let missing = local()
+            .env("CARGO_HOME", fixture.workspace.path().join("empty-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .args(["--allow-dirty", "--strict-ownership", "preflight"])
+            .output()?;
+        ensure!(!missing.status.success());
+        ensure!(String::from_utf8_lossy(&missing.stderr).contains("no token found"));
+        unchanged()?;
+        let failed = command("2").arg("preflight").output()?;
+        ensure!(!failed.status.success(), "{failed:?}");
+        unchanged()?;
+        let sidecars =
+            shipper_core::state::events::preflight_only_events_paths(&fixture.state_dir)?;
+        ensure!(sidecars.len() == 5, "{sidecars:?}");
+        ensure!(fixture.status()?["outcome"]["safe_to_resume"]["value"] == true);
+        ensure!(fixture.status()?["outcome"]["next_action"]["kind"] == "resume");
+
         let complete = command("2").arg("resume").output()?;
         ensure!(complete.status.success(), "{complete:?}");
         registry.finish(Duration::from_secs(2))?;
         ensure!(fixture.read("receipt.json")?["execution_result"] == "success");
+        ensure!(fs::read(fixture.state_dir.join("events.jsonl"))?.starts_with(&events));
+        ensure!(
+            fixture.read("state.json")?["attempt_history"]
+                == serde_json::from_slice::<serde_json::Value>(&state)?["attempt_history"]
+        );
         ensure!(fixture.status()?["outcome"]["next_action"]["kind"] == "none_complete");
         ensure!(fs::read(archived)? == prior);
         ensure!(read_publish_log(&fixture.cargo_log).len() == 1);

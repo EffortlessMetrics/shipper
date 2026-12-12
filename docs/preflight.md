@@ -422,7 +422,23 @@ Parse the JSON output to make decisions in your pipeline:
 
 ### Event Log
 
-Preflight writes structured events to `.shipper/events.jsonl` in the state directory. Events emitted during preflight include:
+By default, preflight reserves the same local writer guard as publish
+and resume. It leaves the publisher's lock metadata intact. If another
+invocation owns the journal, ordinary preflight stops before appending
+anything, even with `--force`. With no retained execution it writes to
+`.shipper/events.jsonl`. With retained publication evidence it writes
+a session sidecar instead, even when a later diagnostic check fails.
+
+Use `shipper preflight --preflight-only` for a standalone assessment. It
+writes `preflight-only-<session>.events.jsonl` in the state directory and
+does not acquire the publication guard or read retained execution evidence.
+An isolated workspace check preserves an existing
+`preflight_workspace_verify.txt` and reports its new sidecar in
+`dry_run_output`.
+An assessment cannot certify that a previous publish is safe to resume.
+Check `shipper status --durable` separately.
+
+Preflight can record the following events.
 
 - `PreflightStarted` — preflight began
 - `PreflightWorkspaceVerify` — workspace dry-run result (passed/failed with output)

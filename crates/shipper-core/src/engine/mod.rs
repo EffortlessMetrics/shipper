@@ -411,8 +411,8 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 /// let report = engine::run_preflight(&ws, &opts, &mut reporter)?;
 /// println!("Finishability: {:?}", report.finishability);
 /// ```
-/// Back-compat entry point preserving the historical preflight shape
-/// (appends to `events.jsonl`). Equivalent to
+/// With no retained execution, append to `events.jsonl`. Otherwise,
+/// keep this assessment in a session sidecar. Equivalent to
 /// `run_preflight_with_options(ws, opts, reporter, Default::default())`.
 pub fn run_preflight(
     ws: &PlannedWorkspace,

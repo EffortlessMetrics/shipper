@@ -123,7 +123,7 @@ execution does not define another JSON result envelope.
 | Command | What it does | Writes state? |
 |---|---|---|
 | `shipper plan` | Compute and print the deterministic publish order | No |
-| `shipper preflight` | Run safety checks without publishing | Appends events to the journal |
+| `shipper preflight` | Run safety checks without publishing | Uses a separate session log when publication evidence exists, otherwise appends to the journal |
 | `shipper preflight --preflight-only` | Run a standalone assessment | Writes a separate session event log |
 | `shipper publish` | Publish missing workspace versions; skip already-published `name@version` pairs | Yes |
 | `shipper resume` | Continue from the last persisted state | Yes |

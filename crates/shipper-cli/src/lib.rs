@@ -600,6 +600,9 @@ prints a `Finishability` verdict (PROVEN / NOT PROVEN / FAILED). No
 crate is uploaded. Run this before `publish` on any run you cannot
 afford to restart from scratch.
 
+Preflight reserves the journal and isolates its audit when publication
+evidence exists. Use --preflight-only to avoid reading the retained run.
+
 EXAMPLES:
     # Run preflight across the whole workspace:
     shipper preflight
