@@ -4,6 +4,9 @@
 //! failures, corrupted files, and retry/resume workflows using Given-When-Then
 //! style documentation.
 
+#[path = "support/registry.rs"]
+mod registry;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -89,6 +92,7 @@ fn create_fake_cargo_with_stderr(bin_dir: &Path) -> PathBuf {
             &path,
             "@echo off\r\n\
              if \"%1\"==\"publish\" (\r\n\
+               >>\"%SHIPPER_TEST_ATTEMPTS%\" echo %~3\r\n\
                echo %SHIPPER_FAKE_STDERR% 1>&2\r\n\
                if \"%SHIPPER_FAKE_PUBLISH_EXIT%\"==\"\" (exit /b 1) else (exit /b %SHIPPER_FAKE_PUBLISH_EXIT%)\r\n\
              )\r\n\
@@ -108,6 +112,7 @@ fn create_fake_cargo_with_stderr(bin_dir: &Path) -> PathBuf {
             &path,
             "#!/usr/bin/env sh\n\
              if [ \"$1\" = \"publish\" ]; then\n\
+               printf '%s\\n' \"$3\" >> \"$SHIPPER_TEST_ATTEMPTS\"\n\
                echo \"$SHIPPER_FAKE_STDERR\" >&2\n\
                exit \"${SHIPPER_FAKE_PUBLISH_EXIT:-1}\"\n\
              fi\n\
@@ -324,10 +329,17 @@ mod resume_skips_completed {
         let fake_cargo = create_fake_cargo_with_stderr(&bin_dir);
         let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
-        // Use the library directly to get the deterministic plan_id
+        // Keep this test independent of public registry state and DNS.
+        // The pending package is checked before and after fake Cargo runs.
+        let registry = registry::TestRegistry::new(vec![404], 2, "{}");
+        let attempts = td.path().join("attempts.txt");
         let spec = shipper_core::types::ReleaseSpec {
             manifest_path: td.path().join("Cargo.toml"),
-            registry: shipper_core::types::Registry::crates_io(),
+            registry: shipper_core::types::Registry {
+                name: "fixture".into(),
+                api_base: registry.base_url.clone(),
+                index_base: Some(registry.base_url.clone()),
+            },
             selected_packages: None,
         };
         let ws = shipper_core::plan::build_plan(&spec).expect("build plan");
@@ -340,11 +352,7 @@ mod resume_skips_completed {
         let state_json = serde_json::json!({
             "state_version": "shipper.state.v1",
             "plan_id": plan_id,
-            "registry": {
-                "name": "crates-io",
-                "api_base": "https://crates.io",
-                "index_base": "https://index.crates.io"
-            },
+            "registry": spec.registry,
             "created_at": "2024-01-01T00:00:00Z",
             "updated_at": "2024-01-01T00:00:00Z",
             "packages": {
@@ -370,9 +378,10 @@ mod resume_skips_completed {
         )
         .expect("write state");
 
-        // When: We run shipper resume (it will fail eventually trying to publish
-        // to crates.io, but the key behavior is that it skips the published package)
+        // When: The pending package is missing and fake Cargo refuses its upload.
         let output = shipper_cmd()
+            .args(["--registry", "fixture", "--api-base", &registry.base_url])
+            .arg("--allow-loopback")
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("--state-dir")
@@ -381,6 +390,7 @@ mod resume_skips_completed {
             .arg("resume")
             .env("REAL_CARGO", real_cargo)
             .env("SHIPPER_CARGO_BIN", &fake_cargo)
+            .env("SHIPPER_TEST_ATTEMPTS", &attempts)
             .env("SHIPPER_FAKE_PUBLISH_EXIT", "1")
             .env("SHIPPER_FAKE_STDERR", "error: 401 unauthorized")
             .output()
@@ -388,11 +398,19 @@ mod resume_skips_completed {
 
         let stderr = String::from_utf8_lossy(&output.stderr);
 
-        // Then: The output indicates core was already complete (skipped)
+        // Then: The published package is skipped before the pending one fails.
+        assert!(!output.status.success(), "{stderr}");
         assert!(
-            stderr.contains("already complete") || stderr.contains("already published"),
-            "expected 'already complete' or 'already published' in stderr, got:\n{stderr}"
+            stderr.contains("core@0.1.0: already complete (published)"),
+            "expected resume to skip core, got:\n{stderr}"
         );
+        assert!(
+            stderr.contains("utils@0.1.0: permanent failure"),
+            "{stderr}"
+        );
+        let attempted = fs::read_to_string(attempts).expect("fake Cargo publish log");
+        assert_eq!(attempted.lines().collect::<Vec<_>>(), ["utils"]);
+        assert_eq!(registry.join(), ["/api/v1/crates/utils/0.1.0"; 2]);
     }
 
     // Scenario: No state file means resume fails

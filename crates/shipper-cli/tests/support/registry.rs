@@ -44,7 +44,7 @@ impl TestRegistry {
     }
 
     #[track_caller]
-    pub(super) fn join(mut self) {
+    pub(super) fn join(mut self) -> Vec<String> {
         // All CLI processes have exited. Wake the listener even when the
         // scenario produced fewer requests than its test expected.
         self.server.unblock();
@@ -59,6 +59,7 @@ impl TestRegistry {
             self.expected_requests,
             "mock registry request count mismatch. Observed paths: {requests:?}"
         );
+        requests
     }
 }
 
