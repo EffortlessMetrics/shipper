@@ -12,7 +12,7 @@ A green swarm commit is not publication authorization. A release becomes tag-eli
 ## Canonical documents
 
 - [Release operator runbook](../release-runbook.md) — the ordered procedure from changelog preparation through post-release backfill.
-- [Release preparation checklist](release-preparation-checklist.md) — copy this for each candidate and record exact SHAs, trees, workflow runs, artifacts, and stop decisions.
+- [Release preparation checklist](release-preparation-checklist.md) — keep the working copy outside the checkout and record exact SHAs, trees, workflow runs, artifacts and stop decisions.
 - [Current 0.5.0 preparation control record](0.5.0-preparation.md) — live blockers, superseded publication identity, and the fields that must be populated by the next fresh candidate.
 - [0.5.0 readiness record](0.5.0-readiness.md) — retained product, compatibility, semver, binary, and historical candidate evidence for the 0.5 line.
 - [Swarm operation policy](../status/SWARM_OPERATION.md) — development/release authority, merge model, queue freeze, and source-backfill rules.
@@ -29,13 +29,13 @@ A green swarm commit is not publication authorization. A release becomes tag-eli
 
 ## Evidence identity rule
 
-Every candidate record must distinguish these identities:
+Keep the completed record and proof manifest outside the source checkout. Distinguish these identities in every record.
 
 1. **Swarm candidate SHA** — the exact reviewed `shipper-swarm/main` commit whose source and changelog are frozen.
 2. **Swarm candidate tree** — used to prove the promotion merge did not alter the candidate tree.
 3. **Promotion merge SHA** — the non-fast-forward merge commit in `EffortlessMetrics/shipper`.
 4. **Release-authority approved SHA** — the exact `shipper/main` commit after any separately reviewed release-authority-only changes.
-5. **Tag SHA** — must equal the approved release-authority SHA.
+5. **Annotated tag object and direct target** — retain both IDs. The target commit must equal the approved release-authority SHA.
 6. **Publish run and final state artifact** — retained evidence for the irreversible train.
 
 Do not reuse a green check from a different SHA. Evidence from an earlier candidate may support an unchanged claim only when the new candidate record identifies the earlier evidence, records the exact diff boundary, and explains why that diff cannot affect the claim. The required candidate-head Rust and release-authority rehearsal gates are always rerun.

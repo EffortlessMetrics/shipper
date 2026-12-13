@@ -1,13 +1,13 @@
 # Release preparation checklist
 
-Copy this file to `docs/release/<version>-preparation.md` for each release candidate. Fill every identity and evidence field with an exact value or mark it `BLOCKED`, `NOT RUN`, `NOT APPLICABLE`, or `SUPERSEDED` with a reason. Do not use `pending`, an in-progress job, an earlier head, or an uncited local recollection as proof.
+Copy this template to an [external working record](../release-runbook.md#1-open-the-release-record) for each candidate. Keep completed receipts outside the frozen tree. Fill every identity and evidence field with an exact value or mark it `BLOCKED`, `NOT RUN`, `NOT APPLICABLE`, or `SUPERSEDED` with a reason. Do not use `pending`, an in-progress job, an earlier head, or an uncited local recollection as proof.
 
 This checklist coordinates two authorities:
 
 - `EffortlessMetrics/shipper-swarm` prepares and freezes the source candidate.
 - `EffortlessMetrics/shipper` rehearses, tags, publishes, and retains release-authority evidence.
 
-Command blocks use a POSIX shell for compactness. On Windows, run the equivalent PowerShell commands and record the same identities and results.
+Shell examples use Bash with `pipefail`. On Windows, run the equivalent PowerShell commands and record the same identities and results.
 
 ## Candidate identity
 
@@ -19,10 +19,15 @@ Command blocks use a POSIX shell for compactness. On Windows, run the equivalent
 | Swarm candidate PR or freeze record | `TBD` |
 | Swarm candidate SHA | `TBD` |
 | Swarm candidate tree | `TBD` |
+| SHA-256 of frozen `Cargo.lock` | `TBD` |
+| Package graph, versions and evidence manifest | `TBD` |
+| Queue dispositions and merge pause announcement | `TBD` |
 | Required swarm routed-Rust run | `TBD` |
 | Swarm full/equivalent candidate proof | `TBD` |
 | Promotion PR in `EffortlessMetrics/shipper` | `TBD` |
+| Public base, topic head, topic tree and ordered parents | `TBD` |
 | Promotion merge SHA | `TBD` |
+| Actual landed ordered parents and ancestry checks | `TBD` |
 | Promotion merge tree | `TBD` |
 | Release-authority approved SHA | `TBD` |
 | Release-authority approved tree | `TBD` |
@@ -37,7 +42,8 @@ Command blocks use a POSIX shell for compactness. On Windows, run the equivalent
 | Binary matrix run | `TBD` |
 | Interruption/resume proof | `TBD` |
 | Tag | `TBD` |
-| Tag SHA | `TBD` |
+| Annotated tag object | `TBD` |
+| Direct tag target commit | `TBD` |
 | Publish workflow run | `TBD` |
 | Final `.shipper` artifact | `TBD` |
 | GitHub Release | `TBD` |
@@ -84,6 +90,7 @@ Changie is a maintainer-local authoring and rendering tool. It is not a GitHub A
 
 For `0.5.0` only:
 
+- [ ] The development heading is `## [0.5.0] - Unreleased`. The public owner assigns the intended tag date after promotion in [#478](https://github.com/EffortlessMetrics/shipper/issues/478). Update both copies together and requalify the resulting source.
 - [ ] `.changes/0.5.0.md` remains the opaque, verbatim owner of the 0.5.0-through-0.1.0 history.
 - [ ] `0.5.0` was **not** batched or regenerated with Changie.
 - [ ] `.changes/header.tpl.md` owns the title and `[Unreleased]` boundary exactly once.
@@ -93,7 +100,7 @@ For `0.5.0` only:
 For releases after `0.5.0`:
 
 ```bash
-VERSION=<next-version>
+: "${VERSION:?set VERSION to the next release after 0.5.0}"
 cargo changelog-roundtrip
 changie batch "$VERSION"
 # Review and edit .changes/$VERSION.md deliberately.
@@ -122,8 +129,7 @@ Run from a clean checkout of the proposed swarm candidate:
 
 ```bash
 set -euo pipefail
-SWARM_SHA=<recorded-candidate-sha>
-SWARM_TREE=<recorded-candidate-tree>
+: "${SWARM_SHA:?}" "${SWARM_TREE:?}"
 
 test -z "$(git status --short)"
 test "$(git rev-parse HEAD)" = "$SWARM_SHA"
@@ -235,13 +241,22 @@ Evidence may be reused only when the record names the earlier SHA, the new SHA, 
 ## D. Freeze the swarm candidate
 
 ```bash
-SWARM_SHA=<recorded-frozen-swarm-sha>
-SWARM_TREE=<recorded-frozen-swarm-tree>
+set -euo pipefail
+: "${SWARM_SHA:?}" "${SWARM_TREE:?}"
+git fetch origin --prune
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/origin/main)" = "$SWARM_SHA"
+test "$(git rev-parse HEAD)" = "$SWARM_SHA"
+test "$(git rev-parse HEAD^{tree})" = "$SWARM_TREE"
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git show HEAD:Cargo.lock | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 ```
 
 - [ ] `SWARM_SHA` is merged `shipper-swarm/main`, not a PR merge ref or branch-only commit.
 - [ ] `SWARM_TREE` is recorded above.
-- [ ] The readiness record names this exact SHA and all evidence used for it.
+- [ ] The external freeze record names this SHA, tree, lock digest, exact package graph and complete proof manifest.
+- [ ] The owner approved this identity, all PRs have dispositions and the normal merge pause was announced.
 - [ ] The changelog, release notes, migration notes, support tiers, and carry-over are final for this candidate.
 - [ ] No later swarm commit is treated as part of the release without reopening this checklist and rerunning the candidate gate.
 
@@ -249,28 +264,48 @@ SWARM_TREE=<recorded-frozen-swarm-tree>
 
 Run from an `EffortlessMetrics/shipper` checkout. The source repo must already be an ancestor of the frozen swarm candidate. If it is not, stop and complete a source-backfill into swarm first.
 
+For 0.5.0, use [public #506](https://github.com/EffortlessMetrics/shipper/issues/506).
+Refresh both queues, the public protection rules and the disposition of
+public draft #504. Inspect `git remote -v` and verify every fetch and push
+destination. Use `origin` for `EffortlessMetrics/shipper` and `swarm` for
+`EffortlessMetrics/shipper-swarm`. Set `PUBLIC_BASE` to the reviewed public
+main commit. Use the full SHA and tree from the external freeze record.
+Stop on changed inputs, a conflict or a failed check. Preserve
+`--no-follow-tags` on every push. Otherwise a Git configuration with
+`push.followTags=true` can send unrelated annotated tags alongside the
+requested ref.
+
 ```bash
-git remote get-url origin
-git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git 2>/dev/null || true
-git fetch origin --prune --tags
-git fetch swarm --prune
-
-test "$(git rev-parse swarm/main)" = "$SWARM_SHA"
+set -euo pipefail
+: "${SWARM_SHA:?}" "${SWARM_TREE:?}" "${PUBLIC_BASE:?}"
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git fetch origin --prune
+git fetch swarm --prune --no-tags
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$PUBLIC_BASE"
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/origin/main)" = "$PUBLIC_BASE"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
 test "$(git rev-parse "$SWARM_SHA^{tree}")" = "$SWARM_TREE"
-git merge-base --is-ancestor origin/main "$SWARM_SHA"
+git merge-base --is-ancestor "$PUBLIC_BASE" "$SWARM_SHA"
 
-git switch -c sync/shipper-swarm-YYYY-MM-DD origin/main
+SYNC_BRANCH="sync/shipper-swarm-${SWARM_SHA:0:12}"
+git switch -c "$SYNC_BRANCH" "$PUBLIC_BASE"
 git merge --no-ff "$SWARM_SHA" -m "merge: sync shipper-swarm development"
-
+test "$(git show -s --format=%P HEAD)" = "$PUBLIC_BASE $SWARM_SHA"
 test "$(git rev-parse HEAD^{tree})" = "$SWARM_TREE"
-git diff --check
-git push -u origin sync/shipper-swarm-YYYY-MM-DD
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git show -s --format='%H %T %P' HEAD
+git push --no-follow-tags -u origin "refs/heads/$SYNC_BRANCH:refs/heads/$SYNC_BRANCH"
+test "$(git ls-remote --exit-code origin "refs/heads/$SYNC_BRANCH" | cut -f1)" = "$(git rev-parse HEAD)"
 ```
 
 - [ ] `origin` is `EffortlessMetrics/shipper` and `swarm` is `EffortlessMetrics/shipper-swarm`.
 - [ ] `origin/main` is an ancestor of the frozen `swarm/main` candidate.
 - [ ] The sync branch starts from current `shipper/main`.
-- [ ] The candidate is merged with `--no-ff`.
+- [ ] The candidate is merged with `--no-ff`. The topic parents are the recorded public base first and exact frozen swarm SHA second.
+- [ ] The [landed checks](../release-runbook.md#5-promote-the-candidate-into-shipper) prove that the public base, reviewed topic and frozen SHA are ancestors of the actual public main commit. Its tree equals `SWARM_TREE`. Record the actual parents, including any extra GitHub merge layer.
 - [ ] Promotion tree equals the frozen swarm tree before any separately reviewed release-authority-only change.
 - [ ] The promotion PR is merged with a **merge commit**, never squash or rebase.
 - [ ] Promotion PR number, merge SHA, and tree are recorded above.
@@ -285,17 +320,21 @@ The release workflow is intentionally inert in `shipper-swarm`. Run rehearsal an
 Confirm repository and identity:
 
 ```bash
+set -euo pipefail
 test "$(gh repo view --json nameWithOwner -q .nameWithOwner)" = "EffortlessMetrics/shipper"
 git fetch origin --prune --tags
-git switch main
-git reset --hard origin/main
-RELEASE_SHA=$(git rev-parse origin/main)
-RELEASE_TREE=$(git rev-parse origin/main^{tree})
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git switch --detach refs/remotes/origin/main
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
+RELEASE_SHA=$(git rev-parse HEAD)
+RELEASE_TREE=$(git rev-parse HEAD^{tree})
 ```
 
 - [ ] `RELEASE_SHA` is current merged `shipper/main`.
 - [ ] Any release-authority-only change after promotion is separately reviewed and recorded.
-- [ ] The full candidate gate in section C passes again on `RELEASE_SHA`.
+- [ ] Repeat the full section C gate on the public checkout. Use `RELEASE_SHA` and `RELEASE_TREE` in its two identity checks. Preserve `SWARM_SHA` and `SWARM_TREE` for the freeze and ancestry record.
 - [ ] `cargo changelog-roundtrip` passes in the release-authority checkout.
 - [ ] Release credentials were not exposed to untrusted code or copied into swarm.
 
@@ -331,12 +370,6 @@ Dispatch non-publishing proof on the exact SHA:
 
 ```bash
 set -euo pipefail
-VERSION=<recorded-approved-version>
-RELEASE_SHA=<recorded-approved-sha>
-RELEASE_TREE=<recorded-approved-tree>
-APPROVAL_RECORD_REF=<recorded-approval-record-ref>
-APPROVAL_RECORD_SHA=<recorded-approval-record-sha>
-APPROVED_AUTH_POSTURE=<recorded-approved-auth-posture>
 : "${VERSION:?}"
 : "${RELEASE_SHA:?}"
 : "${RELEASE_TREE:?}"
@@ -348,8 +381,7 @@ case "$APPROVED_AUTH_POSTURE" in
   *) echo "unsupported approved auth posture" >&2; exit 1 ;;
 esac
 
-WORKFLOW_REF=<recorded-immutable-release-workflow-ref>
-WORKFLOW_SHA=<recorded-release-workflow-definition-sha>
+: "${WORKFLOW_REF:?}" "${WORKFLOW_SHA:?}"
 test "$(git rev-parse "$WORKFLOW_REF^{commit}")" = "$WORKFLOW_SHA"
 test "$WORKFLOW_SHA" = "$RELEASE_SHA"
 
@@ -404,20 +436,36 @@ gh workflow run release.yml \
 
 Tagging is authorized only when every preceding blocking item is `PASS` and no no-go condition is present.
 
+Only the public release owner can perform this step after explicit GO.
+Load the approved version, commit, tree and intended `TAG_DATE` (YYYY-MM-DD)
+from that decision. Verify the fetch and push remotes again. If the actual
+annotation date differs, stop and reopen the identity handoff. Never move
+an existing release tag.
+
 ```bash
-VERSION=<version>
-RELEASE_SHA=<approved-shipper-main-sha>
-
-WORKSPACE_VERSION=$(cargo metadata --no-deps --format-version 1 \
+set -euo pipefail
+: "${VERSION:?}" "${RELEASE_SHA:?}" "${RELEASE_TREE:?}" "${TAG_DATE:?}"
+test "$(gh repo view --json nameWithOwner -q .nameWithOwner)" = "EffortlessMetrics/shipper"
+git fetch origin --prune --tags
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+test "$(git rev-parse HEAD^{tree})" = "$RELEASE_TREE"
+test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+WORKSPACE_VERSION=$(cargo metadata --locked --no-deps --format-version 1 \
   | jq -r '.packages[] | select(.name == "shipper") | .version')
-
 test "$WORKSPACE_VERSION" = "$VERSION"
-test "$(git rev-parse origin/main)" = "$RELEASE_SHA"
-! git rev-parse "v$VERSION" >/dev/null 2>&1
+grep -Fx "## [$VERSION] - $TAG_DATE" CHANGELOG.md
+TAG_REF="refs/tags/v$VERSION"
+existing=$(git ls-remote --refs origin "$TAG_REF")
+test -z "$existing"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$RELEASE_SHA"
 
 git tag -a "v$VERSION" "$RELEASE_SHA" -m "shipper $VERSION"
-test "$(git rev-list -n 1 "v$VERSION")" = "$RELEASE_SHA"
-git push origin "v$VERSION"
+TAG_OBJECT=$(git rev-parse "$TAG_REF")
+test "$(git for-each-ref --format='%(objectname) %(*objectname) %(creatordate:short)' "$TAG_REF")" = "$TAG_OBJECT $RELEASE_SHA $TAG_DATE"
+git push --no-follow-tags origin "$TAG_OBJECT:$TAG_REF"
+test "$(git ls-remote --refs origin "$TAG_REF" | cut -f1)" = "$TAG_OBJECT"
 ```
 
 - [ ] Workspace version equals the intended tag.
@@ -502,23 +550,31 @@ Do not blind-retry an ambiguous publish. Reconcile registry truth first. If the 
 - [ ] Release readiness record is updated with tag, run IDs, artifacts, and any bounded carry-over.
 - [ ] No credential value appears in logs or committed evidence.
 
-Backfill the release-authority merge and any final release-only commits before normal swarm work resumes:
+Backfill the release-authority merge and any final release-only commits before normal swarm work resumes. Use this fast-forward only from the unchanged frozen SHA when the repository permits it. Otherwise use the [reviewed backfill procedure](../release-runbook.md#11-backfill-release-authority-into-swarm).
 
 ```bash
-# From the shipper checkout
-FINAL_SOURCE_SHA=<recorded-final-shipper-main-sha>
+# From the public checkout, after approval for the backfill
+set -euo pipefail
+: "${SWARM_SHA:?}" "${FINAL_SOURCE_SHA:?}"
 
 git fetch origin --prune --tags
-git fetch swarm --prune
+git fetch swarm --prune --no-tags
 
-test "$(git rev-parse origin/main)" = "$FINAL_SOURCE_SHA"
-git merge-base --is-ancestor swarm/main "$FINAL_SOURCE_SHA"
-git push swarm "$FINAL_SOURCE_SHA":main
+test "$(git rev-parse refs/remotes/origin/main)" = "$FINAL_SOURCE_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$SWARM_SHA"
+git merge-base --is-ancestor "$SWARM_SHA" "$FINAL_SOURCE_SHA"
+git push --no-follow-tags swarm "$FINAL_SOURCE_SHA:refs/heads/main"
+git fetch swarm --prune --no-tags
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$FINAL_SOURCE_SHA"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
 ```
 
 - [ ] The ancestry check passes before the fast-forward.
-- [ ] `shipper-swarm/main` is fast-forwarded to final `shipper/main` without force, squash, or rebase.
-- [ ] `git rev-list --left-right --count origin/main...swarm/main` reflects the expected synchronized shape.
+- [ ] Final public history is present in swarm by fast-forward or reviewed merge PR. Record the landed SHA, ancestry and settings. No force, squash or rebase was used.
+- [ ] `git rev-list --left-right --count refs/remotes/origin/main...refs/remotes/swarm/main` reflects the expected synchronized shape.
 - [ ] Normal swarm development is reopened only after the authority relationship is healthy.
 
 If swarm advanced after the freeze, do not overwrite it. Use the documented source-backfill merge path instead.
@@ -536,7 +592,8 @@ A release is **not authorized** when any item below is true:
 - release workflow is being invoked from `shipper-swarm`;
 - release credentials are missing, over-broadly exposed, or moved into swarm;
 - rehearsal, binary, package, interruption/resume, or auth evidence is failed or unavailable;
-- tag version, workspace version, approved SHA, and tag SHA do not all agree;
+- the tag name differs from the workspace version, the recorded annotation
+  changed or its direct target differs from the approved commit,
 - publication state is ambiguous and registry truth has not reconciled it;
 - an approved SHA has been superseded by a later commit.
 

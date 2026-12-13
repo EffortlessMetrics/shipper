@@ -4,7 +4,7 @@ Status: active
 
 This runbook is the ordered procedure for preparing, promoting, rehearsing, publishing, and closing a Shipper release. Use it with a copied [release preparation checklist](release/release-preparation-checklist.md); the checklist is the durable evidence record, while this document explains the procedure and stop decisions.
 
-Command blocks use a POSIX shell for compactness. On Windows, use equivalent PowerShell commands and record the same identities and results.
+Shell examples use Bash with `pipefail`. On Windows, use equivalent PowerShell commands and record the same identities and results.
 
 ## Non-negotiable authority boundary
 
@@ -36,19 +36,34 @@ fragment intake and changelog preparation in shipper-swarm
 → backfill final shipper history into shipper-swarm
 ```
 
-Any commit after the frozen candidate reopens the candidate. Rerun the proof and update the checklist rather than appending a new SHA to old evidence.
+If swarm main advances after the freeze, reopen the candidate and repeat its proof. Public changes after promotion require separate review and qualification.
 
 ## 1. Open the release record
 
-Copy the template:
+Start at the clean repository root. Keep the working checklist and proof
+outside the checkout. In particular,
+`docs/release/0.5.0-preparation.md` is an existing control record. Preserve
+it when starting or refreshing a candidate.
 
 ```bash
-VERSION=<version>
-cp docs/release/release-preparation-checklist.md \
-  "docs/release/${VERSION}-preparation.md"
+set -euo pipefail
+RECORD_DIR=$(mktemp -d)
+python3 - "$RECORD_DIR" <<'PY'
+from pathlib import Path
+import sys
+if Path.cwd().resolve() in Path(sys.argv[1]).resolve().parents:
+    raise SystemExit("Set TMPDIR outside the repository and retry")
+PY
+cp docs/release/release-preparation-checklist.md "$RECORD_DIR/checklist.md"
+printf 'Working checklist: %s/checklist.md\n' "$RECORD_DIR"
 ```
 
-Fill the release version, owner, and current status. Do not populate a SHA until it is merged and immutable in the relevant repository.
+Use a temporary directory outside the repository. Copy the completed
+checklist and sanitized evidence to durable, access-controlled storage
+before the runner exits. Record the version, owner and status immediately.
+Record a merged identity only after reading it from the corresponding
+repository. Never put a credential or raw private transcript in a public
+issue.
 
 Before release preparation begins:
 
@@ -98,7 +113,7 @@ changie batch 9999.0.0-baseline-proof \
 Review every unreleased fragment before batching. Then:
 
 ```bash
-VERSION=<next-version>
+: "${VERSION:?set VERSION to the next release after 0.5.0}"
 cargo changelog-roundtrip
 changie batch "$VERSION"
 # Deliberately curate .changes/$VERSION.md.
@@ -216,12 +231,25 @@ An earlier proof may be reused only when the checklist records both SHAs, the co
 After the gate passes on merged swarm main:
 
 ```bash
-SWARM_SHA=<recorded-frozen-swarm-sha>
-SWARM_TREE=<recorded-frozen-swarm-tree>
-printf 'swarm_sha=%s\nswarm_tree=%s\n' "$SWARM_SHA" "$SWARM_TREE"
+set -euo pipefail
+: "${SWARM_SHA:?}" "${SWARM_TREE:?}"
+git fetch origin --prune
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/origin/main)" = "$SWARM_SHA"
+test "$(git rev-parse HEAD)" = "$SWARM_SHA"
+test "$(git rev-parse HEAD^{tree})" = "$SWARM_TREE"
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git show HEAD:Cargo.lock | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 ```
 
-Record both values and all workflow run IDs in the release checklist and readiness record. Freeze normal swarm merges. If any later commit is required, explicitly supersede this identity and return to section 3.
+Compare the lock digest with the qualified build. In the external checklist
+and [swarm #255](https://github.com/EffortlessMetrics/shipper-swarm/issues/255),
+record the owner-approved SHA, tree, lock digest, package versions and graph,
+review and PR dispositions, run IDs, artifact digests, limitations and proof
+manifest. Announce the normal merge pause there. Keep it in effect through
+reconciliation of public history. If swarm changes, supersede this record
+and return to section 3.
 
 The candidate must include:
 
@@ -236,54 +264,106 @@ The candidate must include:
 
 Run from an `EffortlessMetrics/shipper` checkout. The release-authority main branch must already be an ancestor of the frozen swarm candidate. If it is not, stop and use the source-backfill procedure in [SWARM_OPERATION.md](status/SWARM_OPERATION.md) before creating another candidate.
 
+For 0.5.0, use [public #506](https://github.com/EffortlessMetrics/shipper/issues/506).
+Refresh both queues, the public protection rules and the disposition of
+public draft #504. Inspect `git remote -v` and verify every fetch and push
+destination. Use `origin` for `EffortlessMetrics/shipper` and `swarm` for
+`EffortlessMetrics/shipper-swarm`. Set `PUBLIC_BASE` to the reviewed public
+main commit. Use the full SHA and tree from the external freeze record.
+Stop on changed inputs, a conflict or a failed check. Preserve
+`--no-follow-tags` on every push. Otherwise a Git configuration with
+`push.followTags=true` can send unrelated annotated tags alongside the
+requested ref.
+
 ```bash
-git remote get-url origin
-git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git 2>/dev/null || true
-git fetch origin --prune --tags
-git fetch swarm --prune
-
-test "$(git rev-parse swarm/main)" = "$SWARM_SHA"
+set -euo pipefail
+: "${SWARM_SHA:?}" "${SWARM_TREE:?}" "${PUBLIC_BASE:?}"
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git fetch origin --prune
+git fetch swarm --prune --no-tags
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$PUBLIC_BASE"
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/origin/main)" = "$PUBLIC_BASE"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
 test "$(git rev-parse "$SWARM_SHA^{tree}")" = "$SWARM_TREE"
-git merge-base --is-ancestor origin/main "$SWARM_SHA"
+git merge-base --is-ancestor "$PUBLIC_BASE" "$SWARM_SHA"
 
-git switch -c sync/shipper-swarm-YYYY-MM-DD origin/main
+SYNC_BRANCH="sync/shipper-swarm-${SWARM_SHA:0:12}"
+git switch -c "$SYNC_BRANCH" "$PUBLIC_BASE"
 git merge --no-ff "$SWARM_SHA" -m "merge: sync shipper-swarm development"
-
+test "$(git show -s --format=%P HEAD)" = "$PUBLIC_BASE $SWARM_SHA"
 test "$(git rev-parse HEAD^{tree})" = "$SWARM_TREE"
-git diff --check
-git push -u origin sync/shipper-swarm-YYYY-MM-DD
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git show -s --format='%H %T %P' HEAD
+git push --no-follow-tags -u origin "refs/heads/$SYNC_BRANCH:refs/heads/$SYNC_BRANCH"
+test "$(git ls-remote --exit-code origin "refs/heads/$SYNC_BRANCH" | cut -f1)" = "$(git rev-parse HEAD)"
 ```
 
 Open the PR in `EffortlessMetrics/shipper`. Merge with a merge commit. Never squash or rebase a swarm promotion.
 
 The tree-equality check is blocking. A normal promotion merge should preserve the frozen swarm tree exactly. A conflict or content edit is not routine release preparation; return the source-authority change to swarm through a reviewed backfill, rebuild the candidate, and promote again.
 
-Record:
+Retain the topic SHA (`TOPIC_SHA`), tree, ordered parents, PR, independent
+review and required checks. Repeat the composition checks if either side moves.
+After the merge, obtain `PROMOTION_SHA` from the merged PR and check the
+actual landed commit in the public checkout before any date-only changes.
 
-- promotion PR;
-- merge SHA;
-- merge tree;
-- proof that the merge tree equals `SWARM_TREE`.
+```bash
+set -euo pipefail
+: "${PUBLIC_BASE:?}" "${TOPIC_SHA:?}" "${PROMOTION_SHA:?}" "${SWARM_SHA:?}" "${SWARM_TREE:?}"
+git fetch origin --prune
+test "$(git rev-parse refs/remotes/origin/main)" = "$PROMOTION_SHA"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$PROMOTION_SHA"
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$SWARM_SHA"
+git show -s --format='%H %T %P' "$PROMOTION_SHA"
+test "$(git show -s --format=%P "$TOPIC_SHA")" = "$PUBLIC_BASE $SWARM_SHA"
+if test "$PROMOTION_SHA" != "$TOPIC_SHA"; then
+  test "$(git show -s --format=%P "$PROMOTION_SHA")" = "$PUBLIC_BASE $TOPIC_SHA"
+fi
+test "$(git rev-parse "$TOPIC_SHA^{tree}")" = "$SWARM_TREE"
+git merge-base --is-ancestor "$TOPIC_SHA" "$PROMOTION_SHA"
+git merge-base --is-ancestor "$PUBLIC_BASE" "$PROMOTION_SHA"
+git merge-base --is-ancestor "$SWARM_SHA" "$PROMOTION_SHA"
+test "$(git rev-parse "$PROMOTION_SHA^{tree}")" = "$SWARM_TREE"
+```
 
-Normal swarm development remains paused until the resulting `shipper/main` merge commit is backfilled.
+Record the actual SHA, tree and ordered parents. GitHub can introduce a
+second merge commit. Account for that layer and verify the reviewed topic
+is in the landed ancestry. A synthetic PR preview cannot serve as this
+receipt.
+
+Keep the merge pause in place through the [final history backfill](#11-backfill-release-authority-into-swarm).
 
 ## 6. Prove the release authority
 
 After promotion is merged, operate only in `EffortlessMetrics/shipper`:
 
 ```bash
+set -euo pipefail
 test "$(gh repo view --json nameWithOwner -q .nameWithOwner)" = \
   "EffortlessMetrics/shipper"
 
 git fetch origin --prune --tags
-git switch main
-git reset --hard origin/main
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+git switch --detach refs/remotes/origin/main
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$(git rev-parse HEAD)"
+test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"
 
 RELEASE_SHA=$(git rev-parse HEAD)
 RELEASE_TREE=$(git rev-parse HEAD^{tree})
 ```
 
-Any release-authority-only change after promotion must be a separate reviewed PR. Update the approved SHA and rerun the full candidate gate after it lands.
+At [public #478](https://github.com/EffortlessMetrics/shipper/issues/478),
+reconcile the prior editorial proposal with the actual promoted tree.
+Keep `## [0.5.0] - Unreleased` in development. On the public side, agree
+on the intended tag date and update `CHANGELOG.md` and `.changes/0.5.0.md`
+together in a separate reviewed PR. Keep the earlier history intact.
+After this or any other approved public change, refresh the checkout and
+record the resulting SHA and tree. Rerun the full gate on that source.
+Keep the release on hold until its own qualification and explicit GO.
 
 Record an immutable release-workflow ref and its definition SHA in the release
 record. If the GitHub CLI accepts the approved commit as a workflow ref, use
@@ -373,8 +453,7 @@ case "$APPROVED_AUTH_POSTURE" in
   *) echo "unsupported approved auth posture" >&2; exit 1 ;;
 esac
 
-WORKFLOW_REF=<recorded-immutable-release-workflow-ref>
-WORKFLOW_SHA=<recorded-release-workflow-definition-sha>
+: "${WORKFLOW_REF:?}" "${WORKFLOW_SHA:?}"
 test "$(git rev-parse "$WORKFLOW_REF^{commit}")" = "$WORKFLOW_SHA"
 test "$WORKFLOW_SHA" = "$RELEASE_SHA"
 
@@ -490,26 +569,43 @@ Review the release auth evidence. It must identify observed OIDC context, token 
 
 Tag only when every blocking checklist item passes and the approved release-authority SHA is still current.
 
+Only the public release owner can perform this step after explicit GO.
+Load the approved version, commit, tree and intended `TAG_DATE` (YYYY-MM-DD)
+from that decision. Verify the fetch and push remotes again. If the actual
+annotation date differs, stop and reopen the identity handoff. Never move
+an existing release tag.
+
 ```bash
-VERSION=<version>
-RELEASE_SHA=<approved-shipper-main-sha>
-RELEASE_TREE=<approved-shipper-main-tree>
-
-WORKSPACE_VERSION=$(cargo metadata --no-deps --format-version 1 \
+set -euo pipefail
+: "${VERSION:?}" "${RELEASE_SHA:?}" "${RELEASE_TREE:?}" "${TAG_DATE:?}"
+test "$(gh repo view --json nameWithOwner -q .nameWithOwner)" = "EffortlessMetrics/shipper"
+git fetch origin --prune --tags
+checkout_status=$(git status --porcelain)
+test -z "$checkout_status"
+test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+test "$(git rev-parse HEAD^{tree})" = "$RELEASE_TREE"
+test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
+WORKSPACE_VERSION=$(cargo metadata --locked --no-deps --format-version 1 \
   | jq -r '.packages[] | select(.name == "shipper") | .version')
-
 test "$WORKSPACE_VERSION" = "$VERSION"
-test "$(git rev-parse origin/main)" = "$RELEASE_SHA"
-! git rev-parse "v$VERSION" >/dev/null 2>&1
+grep -Fx "## [$VERSION] - $TAG_DATE" CHANGELOG.md
+TAG_REF="refs/tags/v$VERSION"
+existing=$(git ls-remote --refs origin "$TAG_REF")
+test -z "$existing"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$RELEASE_SHA"
 
 git tag -a "v$VERSION" "$RELEASE_SHA" -m "shipper $VERSION"
-test "$(git rev-list -n 1 "v$VERSION")" = "$RELEASE_SHA"
-git push origin "v$VERSION"
+TAG_OBJECT=$(git rev-parse "$TAG_REF")
+test "$(git for-each-ref --format='%(objectname) %(*objectname) %(creatordate:short)' "$TAG_REF")" = "$TAG_OBJECT $RELEASE_SHA $TAG_DATE"
+git push --no-follow-tags origin "$TAG_OBJECT:$TAG_REF"
+test "$(git ls-remote --refs origin "$TAG_REF" | cut -f1)" = "$TAG_OBJECT"
 ```
 
 The tag push starts the irreversible release workflow only in `EffortlessMetrics/shipper`.
 
-Record the tag, tag SHA, and workflow run immediately. If any identity differs, stop before publication begins.
+Record the tag name, annotated object ID, direct target commit, date
+and workflow run immediately. The object ID must match `TAG_OBJECT` and
+the direct target must match `RELEASE_SHA`. Stop on any mismatch.
 
 ## 8. Monitor the publish train
 
@@ -578,7 +674,7 @@ set -euo pipefail
 : "${APPROVAL_RECORD_REF:?}" "${APPROVAL_RECORD_SHA:?}" "${APPROVED_AUTH_POSTURE:?}"
 
 git fetch origin --prune --tags
-test "$(git rev-parse origin/main)" = "$RELEASE_SHA"
+test "$(git rev-parse refs/remotes/origin/main)" = "$RELEASE_SHA"
 test "$(git rev-list -n 1 "v$VERSION")" = "$RELEASE_SHA"
 test -n "$RELEASE_TREE"
 test "$(git rev-parse "$WORKFLOW_REF^{commit}")" = "$WORKFLOW_SHA"
@@ -670,18 +766,33 @@ python -IB scripts/release/reviewed_binaries.py verify
 
 Normal swarm development may resume only after the release-authority merge and any final release-only commits are present in `shipper-swarm` history.
 
-When swarm has not advanced:
+At [public #479](https://github.com/EffortlessMetrics/shipper/issues/479),
+include the reviewed public corrections and verified release facts. Check
+both remotes and the current rules first. Use a fast-forward only when
+swarm is still frozen and protection permits it. If a PR is required,
+follow the [reviewed source-backfill path](status/SWARM_OPERATION.md#source-backfill-exception).
+That procedure uses a swarm checkout with `origin` pointing to swarm and
+`public` pointing to the public repository. Preserve both histories and
+verify the merge settings before reopening development.
 
 ```bash
-# From the shipper checkout
-FINAL_SOURCE_SHA=<recorded-final-shipper-main-sha>
+# From the public checkout, after approval for the backfill
+set -euo pipefail
+: "${SWARM_SHA:?}" "${FINAL_SOURCE_SHA:?}"
 
 git fetch origin --prune --tags
-git fetch swarm --prune
+git fetch swarm --prune --no-tags
 
-test "$(git rev-parse origin/main)" = "$FINAL_SOURCE_SHA"
-git merge-base --is-ancestor swarm/main "$FINAL_SOURCE_SHA"
-git push swarm "$FINAL_SOURCE_SHA":main
+test "$(git rev-parse refs/remotes/origin/main)" = "$FINAL_SOURCE_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$SWARM_SHA"
+git merge-base --is-ancestor "$SWARM_SHA" "$FINAL_SOURCE_SHA"
+git push --no-follow-tags swarm "$FINAL_SOURCE_SHA:refs/heads/main"
+git fetch swarm --prune --no-tags
+test "$(git ls-remote --exit-code swarm refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$FINAL_SOURCE_SHA"
+test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$FINAL_SOURCE_SHA"
 ```
 
 Do not force push. If swarm advanced after freeze, use the source-backfill merge procedure in [SWARM_OPERATION.md](status/SWARM_OPERATION.md) instead of overwriting development commits.
@@ -701,7 +812,8 @@ Do not tag or publish when:
 - rehearsal, binaries, interruption/resume, auth, or package evidence is failed or unavailable;
 - release workflow is being invoked from swarm;
 - credentials have moved into swarm or are exposed to untrusted code;
-- workspace version, tag, approved SHA, and tag SHA disagree;
+- the workspace version and tag name disagree, the annotated object changed
+  or the tag does not directly target the approved commit,
 - publication state is ambiguous and registry truth has not reconciled it.
 
 The correct result of an incomplete checklist is **no release**, not an inferred pass.
