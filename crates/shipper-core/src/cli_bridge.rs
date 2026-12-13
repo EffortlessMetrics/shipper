@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::types::{
     ControlledStopReason, ExecutionResult, ExecutionState, PlannedWorkspace, ReconciliationReport,
-    ReleaseSpec, RuntimeOptions,
+    ReleasePlan, ReleaseSpec, RuntimeOptions,
 };
 
 /// Workspace metadata captured before the CLI resolves workspace configuration.
@@ -90,6 +90,12 @@ pub enum RunObservation {
     },
 }
 
+/// Check for unresolved ambiguity in an already verified history. Only the
+/// last reconciliation per package version describes its current outcome.
+pub fn has_latest_still_unknown(report: &ReconciliationReport) -> bool {
+    crate::state::consistency::has_latest_still_unknown(report)
+}
+
 /// Detect retryable NotPublished posture without treating it as authorization.
 pub fn has_not_published_retryable_posture(
     state: &ExecutionState,
@@ -117,6 +123,45 @@ pub fn unfinished_evidence_consistent(
         )
         .is_ok(),
     )
+}
+
+/// Identify retained uploads that the executor can only verify for visibility.
+/// The caller must separately establish consistency, identity and liveness.
+pub fn acknowledged_upload_keys(
+    state: &ExecutionState,
+    events: &crate::state::events::EventLog,
+) -> std::collections::BTreeSet<String> {
+    crate::state::upload_evidence::UploadWitness::by_package(events, state)
+        .into_iter()
+        .filter_map(|(key, witness)| {
+            let progress = state.packages.get(key)?;
+            (witness.acknowledges(progress)
+                && crate::runtime::execution::pkg_key(&progress.name, &progress.version) == key)
+                .then(|| key.to_owned())
+        })
+        .collect()
+}
+
+/// Check the engine's necessary upload-witness and controlled-stop predicates
+/// before advising a new attempt. This is read-only and does not reserve a
+/// writer, query a registry, or replace plan/history/liveness validation.
+pub fn resume_evidence_permits_advice(
+    plan: &ReleasePlan,
+    state_dir: &Path,
+    state: &ExecutionState,
+    events: &crate::state::events::EventLog,
+    reconciliation: Option<&ReconciliationReport>,
+    observation: &RunObservation,
+) -> bool {
+    crate::engine::verify_resume_advice_evidence(
+        plan,
+        state_dir,
+        state,
+        events,
+        reconciliation,
+        observation,
+    )
+    .is_ok()
 }
 
 /// Check that a controlled-stop marker agrees with state and reconciliation.

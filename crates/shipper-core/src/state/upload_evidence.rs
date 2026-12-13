@@ -1,7 +1,12 @@
 //! Per-package upload evidence shared by admission, execution, and replay.
 
+pub(super) mod legacy;
+
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::types::{
-    AttemptDetail, ErrorClass, EventType, PackageProgress, PackageState, ReconciliationOutcome,
+    AttemptDetail, ErrorClass, EventType, ExecutionState, PackageProgress, PackageState,
+    ReconciliationOutcome,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -13,7 +18,11 @@ pub(crate) enum UploadWitness {
         legacy: bool,
         output_recorded: bool,
     },
-    Unconfirmed(Option<u32>),
+    Unconfirmed {
+        number: Option<u32>,
+        ambiguous: bool,
+    },
+    Disposed,
     NotLaunched(u32),
     Uploaded,
     LegacyUploaded {
@@ -21,6 +30,7 @@ pub(crate) enum UploadWitness {
         retry: LegacyRetry,
     },
     LegacyVisibilityFailed(u32),
+    ConflictingAttempt,
     Terminal,
 }
 
@@ -125,9 +135,122 @@ impl LegacyRetry {
     }
 }
 
+// An absent limit can identify the v0.4 format only in the historical
+// prefix. All packages in the log share the writer boundary.
+pub(super) fn marks_modern_writer(event: &EventType) -> bool {
+    matches!(
+        event,
+        EventType::PackageAttempted {
+            max_attempts: 1..,
+            ..
+        } | EventType::PackageUploaded
+            | EventType::PackageNotLaunched { .. }
+            | EventType::PackageUploadUnconfirmed { .. }
+            | EventType::PackageCleanupIncomplete { .. }
+            | EventType::ExecutionStopped { .. }
+            | EventType::RegistryPolicyApplied { .. }
+            | EventType::ReadinessError { .. }
+    )
+}
+
 impl UploadWitness {
+    pub(crate) fn by_package<'a>(
+        log: &'a super::events::EventLog,
+        state: &ExecutionState,
+    ) -> BTreeMap<&'a str, Self> {
+        let mut witnesses = BTreeMap::<&str, Self>::new();
+        // The current writer must record completion before a resume can
+        // repeat it. Keep this independent of intermediate upload outcomes
+        // (including ambiguous failures) and of legacy snapshot-only skips.
+        let mut awaiting_completion = BTreeSet::new();
+        let mut modern = false;
+        let historical = legacy::continuations(log);
+        for event in log.all_events() {
+            let key = event.package.as_str();
+            let witness = witnesses.entry(key).or_default();
+            modern |= marks_modern_writer(&event.event_type);
+            match &event.event_type {
+                EventType::PackageAttempted {
+                    max_attempts: 0, ..
+                } if modern => {
+                    *witness = Self::ConflictingAttempt;
+                    continue;
+                }
+                // Rebuild still describes the second call. Its result,
+                // including proof it never launched, cannot settle the first.
+                EventType::PackageAttempted { attempt, .. }
+                    if matches!(witness, Self::Attempted { .. } | Self::Unconfirmed { .. }) =>
+                {
+                    let prior = attempt.saturating_sub(1);
+                    let supported = !modern
+                        && match (*witness, historical.get(&(key, prior))) {
+                            (
+                                Self::Attempted {
+                                    number,
+                                    legacy: true,
+                                    output_recorded: true,
+                                },
+                                Some(legacy::Continuation::Retry),
+                            ) => number == prior,
+                            (
+                                Self::Unconfirmed {
+                                    number: None,
+                                    ambiguous: true,
+                                },
+                                Some(legacy::Continuation::ReconciledRetry),
+                            ) => true,
+                            _ => false,
+                        };
+                    if !supported {
+                        *witness = Self::ConflictingAttempt;
+                        continue;
+                    }
+                }
+                EventType::PackageAttempted {
+                    max_attempts: 1.., ..
+                }
+                | EventType::PackageUploadUnconfirmed { .. }
+                | EventType::PackageUploaded
+                | EventType::PackageNotLaunched { .. } => {
+                    awaiting_completion.insert(key);
+                }
+                EventType::PackagePublished { .. }
+                | EventType::PublishReconciled {
+                    outcome: ReconciliationOutcome::Published { .. },
+                } => {
+                    awaiting_completion.remove(key);
+                }
+                EventType::PackageSkipped { reason } if reason == "already published" => {
+                    awaiting_completion.remove(key);
+                }
+                EventType::PackageSkipped { .. } if awaiting_completion.contains(key) => {
+                    *witness = Self::ConflictingAttempt;
+                    continue;
+                }
+                _ => {}
+            }
+            *witness = witness.observe(&event.event_type);
+        }
+        for key in awaiting_completion {
+            if state.packages.get(key).is_some_and(|progress| {
+                matches!(
+                    progress.state,
+                    PackageState::Published | PackageState::Skipped { .. }
+                )
+            }) {
+                witnesses.insert(key, Self::ConflictingAttempt);
+            }
+        }
+        witnesses
+    }
+
     pub(crate) fn observe(self, event: &EventType) -> Self {
         match (self, event) {
+            // Later completion or registry visibility cannot establish
+            // that starting the conflicting attempt was safe at the time.
+            (Self::ConflictingAttempt, _) => self,
+            // A skip records prior completion. It cannot settle a newer call.
+            (Self::Terminal, EventType::PackageAttempted { .. }) => Self::ConflictingAttempt,
             (
                 _,
                 EventType::PackagePublished { .. }
@@ -137,7 +260,19 @@ impl UploadWitness {
                 },
             ) => Self::Terminal,
             (Self::Terminal, _) => self,
+            // An acceptance belongs to an open call. Keep compatibility
+            // with a standalone checkpoint when no attempt was recorded.
+            (
+                Self::Disposed | Self::NotLaunched(_) | Self::Unconfirmed { .. },
+                EventType::PackageUploaded,
+            ) => Self::ConflictingAttempt,
             (_, EventType::PackageUploaded) => Self::Uploaded,
+            // A second Cargo attempt cannot borrow the previous acceptance.
+            // Keep the admission hold through diagnostic and retry events.
+            (
+                Self::Uploaded | Self::LegacyUploaded { .. } | Self::LegacyVisibilityFailed(_),
+                EventType::PackageAttempted { .. },
+            ) => Self::ConflictingAttempt,
             (
                 Self::LegacyUploaded { number, .. },
                 EventType::PackageFailed {
@@ -191,6 +326,16 @@ impl UploadWitness {
                 number,
                 retry: LegacyRetry::Checking,
             },
+            // An ordinary Cargo failure can close its provisional checkpoint.
+            // A later failure label cannot downgrade an ambiguous upload
+            // without a conclusive reconciliation for this package.
+            (
+                Self::Unconfirmed {
+                    ambiguous: true, ..
+                },
+                EventType::PackageFailed { class, .. }
+                | EventType::PackageUploadUnconfirmed { class, .. },
+            ) if *class != ErrorClass::Ambiguous => Self::ConflictingAttempt,
             (
                 _,
                 EventType::PackageUploadUnconfirmed { .. }
@@ -201,18 +346,27 @@ impl UploadWitness {
                 | EventType::PublishReconciled {
                     outcome: ReconciliationOutcome::StillUnknown { .. },
                 },
-            ) => Self::Unconfirmed(match self {
-                Self::Attempted { number, .. } => Some(number),
-                Self::Unconfirmed(attempt) => attempt,
-                _ => None,
-            }),
+            ) => Self::Unconfirmed {
+                number: match self {
+                    Self::Attempted { number, .. } => Some(number),
+                    Self::Unconfirmed { number, .. } => number,
+                    _ => None,
+                },
+                ambiguous: !matches!(
+                    event,
+                    EventType::PackageUploadUnconfirmed {
+                        class: ErrorClass::Retryable | ErrorClass::Permanent,
+                        ..
+                    }
+                ),
+            },
             (
                 _,
                 EventType::PackageFailed { .. }
                 | EventType::PublishReconciled {
                     outcome: ReconciliationOutcome::NotPublished { .. },
                 },
-            ) => Self::None,
+            ) => Self::Disposed,
             _ => self,
         }
     }
@@ -231,13 +385,33 @@ impl UploadWitness {
             )
     }
 
+    /// Positive evidence that a retained upload can only check visibility.
+    /// Missing evidence may be compatible with admission but proves nothing.
+    pub(crate) fn acknowledges(self, progress: &PackageProgress) -> bool {
+        match self {
+            Self::Uploaded => progress.state == PackageState::Uploaded,
+            // The v0.4 writer could save Uploaded just before ReadinessStarted.
+            Self::LegacyUploaded { number, .. }
+            | Self::Attempted {
+                number,
+                legacy: true,
+                output_recorded: true,
+            } => number == progress.attempts && progress.state == PackageState::Uploaded,
+            Self::LegacyVisibilityFailed(_) => self.requires_legacy_visibility_check(progress),
+            _ => false,
+        }
+    }
+
     pub(crate) fn permits(
         self,
         progress: Option<&PackageProgress>,
         attempt_history: &[AttemptDetail],
     ) -> bool {
-        if matches!(self, Self::None) {
+        if matches!(self, Self::None | Self::Disposed) {
             return true;
+        }
+        if matches!(self, Self::ConflictingAttempt) {
+            return false;
         }
         let Some(progress) = progress else {
             return false;
@@ -251,8 +425,8 @@ impl UploadWitness {
             return true;
         }
         match self {
-            Self::Unconfirmed(attempt) => {
-                attempt.is_none_or(|number| number == progress.attempts)
+            Self::Unconfirmed { number, .. } => {
+                number.is_none_or(|number| number == progress.attempts)
                     && matches!(
                         progress.state,
                         PackageState::Ambiguous { .. }
@@ -280,19 +454,7 @@ impl UploadWitness {
                             && detail.redacted_message.as_ref() == Some(message)
                     })
             }
-            Self::Uploaded => progress.state == PackageState::Uploaded,
-            Self::LegacyUploaded { number, .. } => {
-                number == progress.attempts && progress.state == PackageState::Uploaded
-            }
-            Self::LegacyVisibilityFailed(_) => self.requires_legacy_visibility_check(progress),
-            // An authentic v0.4 snapshot could commit immediately before
-            // ReadinessStarted. It can still verify visibility safely.
-            Self::Attempted {
-                number,
-                legacy: true,
-                output_recorded: true,
-            } => number == progress.attempts && progress.state == PackageState::Uploaded,
-            _ => false,
+            _ => self.acknowledges(progress),
         }
     }
 }

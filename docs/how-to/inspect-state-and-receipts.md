@@ -32,10 +32,11 @@ identity, cross-host liveness, or an unavailable process probe can remain
 `unknown`. A `NotLive` observation by itself is not permission to resume; use
 the reported rerun posture and reason.
 
-Corrupt JSON or JSONL is a command error, not an `unknown` status. Evidence
-loading stops before the durable envelope is rendered: the command exits `1`,
-keeps stdout empty, and reports the parse failure on stderr. Preserve the
-original file for diagnosis instead of expecting a rerun posture.
+A malformed lock record leaves liveness uncertain. For an otherwise
+consistent unfinished run, expect `unknown` with `inspect_events` and no
+resume command. If Shipper cannot parse the run evidence, such as a complete
+invalid line in `events.jsonl`, it exits with code `1`, keeps stdout empty
+and reports the failure on stderr. Preserve the original file for diagnosis.
 
 ## Reading events
 

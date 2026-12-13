@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use shipper_types::{
     ErrorClass, EventType, ReadinessMethod, ReconciliationEvidenceKind,
-    ReconciliationEvidenceSource, ReconciliationOperatorAction, ReconciliationRecord,
-    ReconciliationReport, ReconciliationTrigger, Registry,
+    ReconciliationEvidenceSource, ReconciliationOperatorAction, ReconciliationOutcome,
+    ReconciliationRecord, ReconciliationReport, ReconciliationTrigger, Registry,
 };
 
 use super::events::EventLog;
@@ -72,6 +72,18 @@ pub fn write_report_from_events(
     Ok(Some(report))
 }
 
+pub(super) fn operator_action_for(outcome: &ReconciliationOutcome) -> ReconciliationOperatorAction {
+    match outcome {
+        ReconciliationOutcome::Published { .. } => {
+            ReconciliationOperatorAction::MarkPublishedContinue
+        }
+        ReconciliationOutcome::NotPublished { .. } => ReconciliationOperatorAction::RetryAllowed,
+        ReconciliationOutcome::StillUnknown { .. } => {
+            ReconciliationOperatorAction::OperatorActionRequired
+        }
+    }
+}
+
 fn records_from_event_log(log: &EventLog) -> Vec<ReconciliationRecord> {
     let mut methods: BTreeMap<String, ReadinessMethod> = BTreeMap::new();
     let mut ambiguous_cargo_failures = BTreeSet::new();
@@ -99,17 +111,6 @@ fn records_from_event_log(log: &EventLog) -> Vec<ReconciliationRecord> {
                     ReconciliationTrigger::CargoAmbiguousExit => Some(ErrorClass::Ambiguous),
                     ReconciliationTrigger::ResumeAmbiguousState => None,
                 };
-                let operator_action = match outcome {
-                    shipper_types::ReconciliationOutcome::Published { .. } => {
-                        ReconciliationOperatorAction::MarkPublishedContinue
-                    }
-                    shipper_types::ReconciliationOutcome::NotPublished { .. } => {
-                        ReconciliationOperatorAction::RetryAllowed
-                    }
-                    shipper_types::ReconciliationOutcome::StillUnknown { .. } => {
-                        ReconciliationOperatorAction::OperatorActionRequired
-                    }
-                };
                 let (name, version) = split_package_label(&event.package);
                 records.push(ReconciliationRecord {
                     package: event.package.clone(),
@@ -119,7 +120,7 @@ fn records_from_event_log(log: &EventLog) -> Vec<ReconciliationRecord> {
                     method: methods.get(&event.package).copied(),
                     cargo_exit_class,
                     outcome: outcome.clone(),
-                    operator_action,
+                    operator_action: operator_action_for(outcome),
                 });
             }
             _ => {}
@@ -139,9 +140,7 @@ fn split_package_label(package: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use shipper_types::{
-        ErrorClass, EventType, PublishEvent, ReadinessMethod, ReconciliationOutcome,
-    };
+    use shipper_types::{ErrorClass, EventType, PublishEvent, ReadinessMethod};
     use tempfile::tempdir;
 
     use super::*;

@@ -486,6 +486,22 @@ fn apply_event(
             if let Some(active) = active_attempt_for_key_mut(active_attempts, &event.package)
                 && active.attempt == *attempt
             {
+                // v0.4 sequential transient failures had no PackageFailed.
+                // The schedule is the first recorded result, after output.
+                // Never move an end already supplied by a failure/checkpoint.
+                if matches!(
+                    upload_transition.0,
+                    UploadWitness::Attempted {
+                        legacy: true,
+                        output_recorded: true,
+                        ..
+                    }
+                ) && matches!(reason, ErrorClass::Retryable)
+                    && matches!(event.event_type, EventType::RetryScheduled { .. })
+                    && active.error_class.is_none()
+                {
+                    active.ended_at = event.timestamp;
+                }
                 apply_retry_wait(
                     active,
                     *max_attempts,

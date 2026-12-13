@@ -362,6 +362,10 @@ fn assert_pair(
         ensure!(value["outcome"]["next_action"].get("command").is_none());
         ensure!(value["outcome"]["safe_to_resume"]["value"] == true);
         ensure!(human_text.contains("Safe to resume: yes"));
+    } else if status == "unknown" {
+        ensure!(value["outcome"]["next_action"].get("command").is_none());
+        ensure!(value["outcome"]["safe_to_resume"]["value"].is_null());
+        ensure!(human_text.contains("Safe to resume: unknown"));
     } else {
         ensure!(value["outcome"]["next_action"].get("command").is_none());
         ensure!(value["outcome"]["safe_to_resume"]["value"] == false);
@@ -682,6 +686,20 @@ fn durable_status_process_matrix_is_fail_closed_and_side_effect_free() -> Result
         None,
     )?;
     live_lock.release()?;
+
+    let uncertain = td.path().join("malformed-lock");
+    write_events(&uncertain, &plan.plan_id, [])?;
+    save_state(&uncertain, &pending_state(&plan, PackageState::Pending))?;
+    write(&lock_path(&uncertain, Some(td.path())), b"not-json\n")?;
+    assert_pair(
+        td.path(),
+        &base_url,
+        "malformed-lock",
+        "unknown",
+        "inspect_events",
+        &plan.plan_id,
+        None,
+    )?;
 
     let corrupt = td.path().join("corrupt-state");
     write(&events_path(&corrupt), b"not-json\n")?;

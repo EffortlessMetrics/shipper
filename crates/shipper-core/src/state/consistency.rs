@@ -26,6 +26,11 @@ pub(crate) use receipt_counts::verify_retained_receipt_counts;
 
 use super::events::EventLog;
 use super::rebuild::{StateRebuildOptions, rebuild_state_from_log};
+use super::upload_evidence::{
+    UploadWitness,
+    legacy::{Continuation, continuations},
+    marks_modern_writer,
+};
 
 /// Verify that `events.jsonl` and the in-memory `ExecutionState` agree on which
 /// packages are Published.
@@ -287,7 +292,7 @@ pub(crate) fn verify_reconciliation_record_identities(report: &ReconciliationRep
     Ok(())
 }
 
-fn has_latest_still_unknown(report: &ReconciliationReport) -> bool {
+pub(crate) fn has_latest_still_unknown(report: &ReconciliationReport) -> bool {
     let mut seen = BTreeSet::new();
     report.records.iter().rev().any(|record| {
         seen.insert(&record.package)
@@ -414,8 +419,6 @@ pub(crate) fn has_superseding_retry(
 /// and its retryable failure. A package start alone proves nothing.
 /// Use the same no-launch witness as replay and upload admission.
 fn newer_retry_failed(log: &EventLog, key: &str, attempts: u32) -> bool {
-    use super::upload_evidence::UploadWitness;
-
     let mut attempted = None;
     let mut absent_at = None;
     let mut retried = false;
@@ -624,6 +627,13 @@ pub fn verify_finalization_consistency(
         &event_log,
         &mut findings,
     );
+    // Matching counts and a replayed resume skip can agree even when
+    // the journal never established the attempted upload's outcome.
+    for (key, witness) in UploadWitness::by_package(&event_log, state) {
+        if matches!(witness, UploadWitness::ConflictingAttempt) {
+            findings.push(format!("{key}: conflicting upload evidence"));
+        }
+    }
     verify_receipt_matches_state(state, receipt, &mut findings);
     if let Err(error) = verify_retained_receipt_counts(events_path, &event_log, state, receipt) {
         findings.push(error.to_string());
@@ -786,21 +796,7 @@ fn legacy_attempt_timings(
     let mut modern = false;
     for event in event_log.all_events() {
         let package = event.package.as_str();
-        if !modern
-            && matches!(
-                event.event_type,
-                EventType::PackageAttempted {
-                    max_attempts: 1..,
-                    ..
-                } | EventType::PackageUploaded
-                    | EventType::PackageNotLaunched { .. }
-                    | EventType::PackageUploadUnconfirmed { .. }
-                    | EventType::PackageCleanupIncomplete { .. }
-                    | EventType::ExecutionStopped { .. }
-                    | EventType::RegistryPolicyApplied { .. }
-                    | EventType::ReadinessError { .. }
-            )
-        {
+        if !modern && marks_modern_writer(&event.event_type) {
             modern = true;
             active.clear();
         }
@@ -860,6 +856,16 @@ fn legacy_attempt_timings(
                 }
             }
             _ => {}
+        }
+    }
+    // A complete old retry proves its scheduled failure. An upload
+    // saved immediately before a crash can instead be verified by the
+    // first modern visibility-only operation on that same package.
+    for (key, proof) in continuations(event_log) {
+        if matches!(proof, Continuation::Retry | Continuation::Visibility)
+            && let Some(Some(timing)) = timings.get_mut(&key)
+        {
+            timing.saw_outcome = true;
         }
     }
     timings
@@ -1286,6 +1292,10 @@ fn verify_reconciliation_evidence(
         return;
     };
 
+    if let Err(error) = verify_reconciliation_record_identities(report) {
+        findings.push(error.to_string());
+    }
+
     if report.plan_id != expected_plan_id {
         findings.push(format!(
             "reconciliation plan_id {} does not match expected plan_id {}",
@@ -1300,6 +1310,12 @@ fn verify_reconciliation_evidence(
         .collect();
     let mut report_outcomes: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for record in &report.records {
+        if record.operator_action != super::reconciliation::operator_action_for(&record.outcome) {
+            findings.push(format!(
+                "{} reconciliation drift: operator action disagrees with the recorded outcome",
+                record.package
+            ));
+        }
         report_outcomes
             .entry(record.package.clone())
             .or_default()
@@ -1341,6 +1357,8 @@ fn state_name(state: &PackageState) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    mod legacy_continuations;
+
     use std::collections::BTreeMap;
 
     use chrono::{Duration, Utc};
@@ -1384,6 +1402,163 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn terminal_snapshot_after_modern_attempt_needs_independent_completion() {
+        let state = make_state(vec![pkg_progress("a", "1.0.0", PackageState::Published)]);
+        let event = |event_type| PublishEvent {
+            timestamp: Utc::now(),
+            package: "a@1.0.0".into(),
+            event_type,
+        };
+        let attempt = |max_attempts| {
+            event(EventType::PackageAttempted {
+                attempt: 1,
+                max_attempts,
+                command: "cargo publish -p a".into(),
+            })
+        };
+        let marker = || {
+            event(EventType::PackageSkipped {
+                reason: "resume: state already published".into(),
+            })
+        };
+        let witness = |log: &EventLog| UploadWitness::by_package(log, &state)["a@1.0.0"];
+        let mut legacy = EventLog::new();
+        legacy.record(attempt(0));
+        legacy.record(marker());
+        assert!(matches!(witness(&legacy), UploadWitness::Terminal));
+
+        for completion in [
+            EventType::PackagePublished { duration_ms: 20 },
+            EventType::PackageSkipped {
+                reason: "already published".into(),
+            },
+            EventType::PublishReconciled {
+                outcome: ReconciliationOutcome::Published {
+                    attempts: 1,
+                    elapsed_ms: 20,
+                },
+            },
+        ] {
+            let mut log = EventLog::new();
+            log.record(attempt(2));
+            assert!(matches!(witness(&log), UploadWitness::ConflictingAttempt));
+            log.record(event(completion));
+            log.record(marker());
+            log.record(marker());
+            assert!(matches!(witness(&log), UploadWitness::Terminal));
+        }
+    }
+
+    #[test]
+    fn completing_a_later_attempt_cannot_repair_an_earlier_upload_conflict() -> Result<()> {
+        let key = "a@1.0.0";
+        let event = |event_type| PublishEvent {
+            timestamp: Utc::now(),
+            package: key.into(),
+            event_type,
+        };
+        let attempt = |attempt| {
+            event(EventType::PackageAttempted {
+                attempt,
+                max_attempts: 2,
+                command: "cargo publish -p a".into(),
+            })
+        };
+        for disposed in [true, false] {
+            let td = tempdir()?;
+            let path = td.path().join(EVENTS_FILE);
+            let mut events = vec![plan_created_event(), attempt(1)];
+            if disposed {
+                events.push(event(EventType::PackageFailed {
+                    class: ErrorClass::Retryable,
+                    message: "connection refused".into(),
+                }));
+            }
+            events.extend([
+                attempt(2),
+                event(EventType::PackageUploaded),
+                published_event("a", "1.0.0"),
+            ]);
+            write_events(td.path(), events);
+            let mut package = package_receipt("a", "1.0.0", PackageState::Published);
+            package.attempts = 2;
+            let receipt = receipt(vec![package]);
+            let mut log = EventLog::read_from_file(&path)?;
+            let state = rebuild_state_from_log(
+                &path,
+                &log,
+                StateRebuildOptions::new(receipt.registry.clone()),
+            )?;
+            assert_eq!(state.packages[key].attempts, 2);
+            assert_eq!(state.packages[key].state, PackageState::Published);
+            let result = verify_finalization_consistency(&path, &state, &receipt, None);
+            if disposed {
+                result?;
+            } else {
+                let error = result.expect_err("the first attempt has no disposition");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("a@1.0.0: conflicting upload evidence"),
+                    "{error:#}"
+                );
+                log.record(event(EventType::PublishReconciled {
+                    outcome: ReconciliationOutcome::Published {
+                        attempts: 1,
+                        elapsed_ms: 1,
+                    },
+                }));
+                assert!(matches!(
+                    UploadWitness::by_package(&log, &state)[key],
+                    UploadWitness::ConflictingAttempt
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_cannot_finish_an_unconfirmed_attempt_with_a_resume_marker() -> Result<()> {
+        let td = tempdir()?;
+        let path = td.path().join(EVENTS_FILE);
+        let event = |event_type| PublishEvent {
+            timestamp: Utc::now(),
+            package: "a@1.0.0".into(),
+            event_type,
+        };
+        write_events(
+            td.path(),
+            vec![
+                plan_created_event(),
+                event(EventType::PackageAttempted {
+                    attempt: 1,
+                    max_attempts: 2,
+                    command: "cargo publish -p a".into(),
+                }),
+                event(EventType::PackageSkipped {
+                    reason: "resume: state already published".into(),
+                }),
+            ],
+        );
+        let receipt = receipt(vec![package_receipt("a", "1.0.0", PackageState::Published)]);
+        let state = rebuild_state_from_log(
+            &path,
+            &EventLog::read_from_file(&path)?,
+            StateRebuildOptions::new(receipt.registry.clone()),
+        )?;
+        assert!(state.packages["a@1.0.0"].state == PackageState::Published);
+        let error = verify_finalization_consistency(&path, &state, &receipt, None)
+            .expect_err("repeating a snapshot cannot establish success");
+        assert!(
+            error
+                .to_string()
+                .contains("a@1.0.0: conflicting upload evidence"),
+            "{error:#}"
+        );
+        Ok(())
     }
 
     fn write_events(dir: &Path, events: Vec<PublishEvent>) {
@@ -1554,6 +1729,7 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("missing reconciliation record"))?;
         let mut unknown_record = published_record.clone();
         unknown_record.outcome = unknown;
+        unknown_record.operator_action = ReconciliationOperatorAction::OperatorActionRequired;
         let mut final_record = published_record;
         final_record.outcome = ReconciliationOutcome::Published {
             attempts: 2,
@@ -1566,6 +1742,7 @@ mod tests {
             .records
             .get_mut(0)
             .ok_or_else(|| anyhow::anyhow!("missing reconciliation record"))?;
+        record.operator_action = ReconciliationOperatorAction::MarkPublishedContinue;
         record.outcome = ReconciliationOutcome::Published {
             attempts: 2,
             elapsed_ms: 20,

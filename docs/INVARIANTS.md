@@ -129,7 +129,7 @@ recognize that the old writer sampled Cargo's completion before appending
 derives its completion from later outcome events. A differing end is
 compatible only for the same package, version, attempt number and start time,
 with a unique attempt that omits the ceiling and a single Cargo output
-preceding its outcome in the pre-0.5 journal prefix. Output without a fresh
+in the pre-0.5 journal prefix preceding its outcome. Output without a fresh
 attempt invalidates that exception even across executions. A standalone
 `still_unknown` reconciliation can close replay, but it cannot replace the
 `package_failed` event that v0.4.0 wrote before reconciling a Cargo failure.
@@ -138,7 +138,17 @@ output no later than the replayed end. A missing old retry ceiling
 can use the replay fallback only if the journal did not record a retry
 schedule. Outcome, class, redacted message, and retry time still have to
 agree. Appending a 0.5 attempt does not revoke the earlier evidence or
-rewrite its timestamps; 0.5 attempts still require exact agreement.
+rewrite its timestamps. Version 0.5 attempts still require exact agreement.
+
+The sequential 0.4.0 writer could schedule a transient retry without a
+separate failure event. Replay uses the schedule time for that attempt.
+The original Cargo end remains valid only with matching retry, wait and
+backoff records and the next numbered attempt for the same version.
+After confirmed absence at exhaustion, the old writer could repeat its
+ambiguous failure before a later invocation retried. The two failure
+messages, intervening reconciliation and next legacy invocation must
+agree. An unresolved upload cannot borrow a later attempt's outcome or
+proof that Cargo did not launch.
 
 A checkpointed attempt keeps the history slot of its first durable detail.
 Later reconciliation and retry events refine the same slot in live state and
@@ -186,6 +196,14 @@ only when the package's current `PackageAttempted` has no recorded attempt
 ceiling, a `PackageOutput` follows it, and the active attempt in replay still
 matches. A modern diagnostic registry visibility probe alone cannot establish
 Cargo acceptance.
+
+If the 0.4.0 writer saved `Uploaded` and stopped just before readiness,
+the first modern invocation can verify that saved upload. Its new
+execution header, package start and readiness probe for the same version
+allow receipt verification to retain the original completion time.
+An unrelated package or a bare publication marker cannot substitute for
+that probe. Until the journal and state agree, durable status can still
+report an evidence disagreement.
 
 ## Persistence boundary and failure model
 

@@ -674,9 +674,10 @@ shipper doctor                         # check environment, auth, tools
 ```
 
 `inspect-events` is authoritative history, not process-liveness proof.
-`inspect-receipt` fails when no finalized receipt exists. Durable status is the
-read-only local classifier; malformed evidence exits `1` before it can render a
-durable result.
+`inspect-receipt` fails when no finalized receipt exists. Durable status reads
+local evidence. A malformed lock record can leave liveness `unknown`. If
+Shipper cannot load the run evidence, it exits with code `1` before it can
+render a durable result.
 
 ### Cleaning up
 
