@@ -1200,7 +1200,12 @@ pub(crate) fn init_state(ws: &PlannedWorkspace, state_dir: &Path) -> Result<Exec
 }
 
 #[cfg(test)]
+#[path = "tests/http.rs"]
+mod test_http;
+
+#[cfg(test)]
 mod tests {
+    use super::test_http::{Webhooks, spawn_registry_server};
     mod capture_reconciliation;
     mod cleanup_hold;
     mod file_sync;
@@ -1390,70 +1395,6 @@ mod tests {
         let err = init_registry_client(registry, td.path(), &opts)
             .expect_err("new or unvalidated runs must require explicit index_base");
         assert!(err.to_string().contains("explicit index_base"));
-    }
-
-    struct TestRegistryServer {
-        base_url: String,
-        #[allow(clippy::type_complexity)]
-        seen: Arc<Mutex<Vec<(String, Option<String>)>>>,
-        handle: thread::JoinHandle<()>,
-    }
-
-    impl TestRegistryServer {
-        fn join(self) {
-            self.handle.join().expect("join server");
-        }
-    }
-
-    fn spawn_registry_server(
-        mut routes: std::collections::BTreeMap<String, Vec<(u16, String)>>,
-        expected_requests: usize,
-    ) -> TestRegistryServer {
-        let server = Server::http("127.0.0.1:0").expect("server");
-        let base_url = format!("http://{}", server.server_addr());
-        let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
-        let seen_thread = Arc::clone(&seen);
-
-        let handle = thread::spawn(move || {
-            for _ in 0..expected_requests {
-                let req = match server.recv_timeout(Duration::from_secs(30)) {
-                    Ok(Some(r)) => r,
-                    _ => break,
-                };
-                let path = req.url().to_string();
-                let auth = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv("Authorization"))
-                    .map(|h| h.value.as_str().to_string());
-                seen_thread.lock().expect("lock").push((path.clone(), auth));
-
-                let response = if let Some(list) = routes.get_mut(&path) {
-                    if list.is_empty() {
-                        (404, "{}".to_string())
-                    } else if list.len() == 1 {
-                        list[0].clone()
-                    } else {
-                        list.remove(0)
-                    }
-                } else {
-                    (404, "{}".to_string())
-                };
-
-                let resp = Response::from_string(response.1)
-                    .with_status_code(StatusCode(response.0))
-                    .with_header(
-                        Header::from_bytes("Content-Type", "application/json").expect("header"),
-                    );
-                req.respond(resp).expect("respond");
-            }
-        });
-
-        TestRegistryServer {
-            base_url,
-            seen,
-            handle,
-        }
     }
 
     fn planned_workspace(workspace_root: &Path, api_base: String) -> PlannedWorkspace {
@@ -1932,6 +1873,26 @@ mod tests {
                 "attempt {attempt}: scheduling event must precede the poll it schedules"
             );
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "registry requests:")]
+    fn registry_server_rejects_a_missing_request() {
+        spawn_registry_server(BTreeMap::new(), 1).join();
+    }
+
+    #[test]
+    #[should_panic(expected = "registry requests:")]
+    fn registry_server_rejects_an_unexpected_request() {
+        let server = spawn_registry_server(BTreeMap::new(), 0);
+        let client = test_registry_client(Registry {
+            name: "crates-io".to_string(),
+            api_base: server.base_url.clone(),
+            index_base: None,
+        })
+        .expect("client");
+        assert!(!client.version_exists("demo", "0.1.0").expect("probe"));
+        server.join();
     }
 
     #[test]
@@ -2590,9 +2551,8 @@ mod tests {
             ("CARGO_REGISTRY_TOKEN", Some("token-abc".to_string())),
         ]);
         temp_env::with_vars(env_vars, || {
-            // Run 1: new crate (404 on crate lookup) â†’ NotProven (no
-            // ownership possible for new crates when strict=false and
-            // token present).
+            // Run 1: non-strict ownership probes even a new crate. An
+            // unavailable owner list keeps the first audit unproven.
             let server1 = spawn_registry_server(
                 std::collections::BTreeMap::from([
                     (
@@ -2603,8 +2563,12 @@ mod tests {
                         "/api/v1/crates/demo".to_string(),
                         vec![(404, "{}".to_string())],
                     ),
+                    (
+                        "/api/v1/crates/demo/owners".to_string(),
+                        vec![(404, "{}".to_string())],
+                    ),
                 ]),
-                2,
+                3,
             );
 
             let ws1 = planned_workspace(td.path(), server1.base_url.clone());
@@ -2623,6 +2587,7 @@ mod tests {
             .expect("preflight 1");
             assert_eq!(rep1.finishability, Finishability::NotProven);
             assert!(rep1.packages[0].is_new_crate);
+            assert!(!rep1.packages[0].ownership_verified);
             server1.join();
 
             // Authoritative events.jsonl must not exist after a fresh
@@ -2634,7 +2599,7 @@ mod tests {
                 authoritative_events.display()
             );
 
-            // Run 2: established crate with confirmed owners â†’ Proven.
+            // Run 2: an established crate with confirmed owners is proven.
             // Same workspace, different registry reality. Fresh audit
             // must pick up the new state, not cache the previous run.
             let server2 = spawn_registry_server(
@@ -2672,6 +2637,7 @@ mod tests {
                 "fresh_audit must reflect current registry state, not cached"
             );
             assert!(!rep2.packages[0].is_new_crate);
+            assert!(rep2.packages[0].ownership_verified);
             server2.join();
 
             // Still no authoritative events.jsonl after two fresh runs.
@@ -2931,9 +2897,9 @@ mod tests {
             let server = spawn_registry_server(
                 std::collections::BTreeMap::from([(
                     "/api/v1/crates/demo/0.1.0".to_string(),
-                    vec![(200, "{}".to_string()), (200, "{}".to_string())],
+                    vec![(200, "{}".to_string())],
                 )]),
-                2,
+                1,
             );
             let ws = planned_workspace(td.path(), server.base_url.clone());
             let opts = default_opts(PathBuf::from(".shipper"));
@@ -2949,6 +2915,20 @@ mod tests {
             let state_dir = td.path().join(".shipper");
             assert!(state::state_path(&state_dir).exists());
             assert!(state::receipt_path(&state_dir).exists());
+            assert!(!cargo_log.try_exists().expect("Cargo invocation log"));
+            let log =
+                events::EventLog::read_from_file(&events::events_path(&state_dir)).expect("events");
+            assert!(
+                !log.all_events()
+                    .iter()
+                    .any(|event| matches!(event.event_type, EventType::PackageAttempted { .. }))
+            );
+            assert!(
+                log.all_events()
+                    .iter()
+                    .any(|event| event.package == "demo@0.1.0"
+                        && matches!(event.event_type, EventType::PackageSkipped { .. }))
+            );
             server.join();
         });
     }
@@ -2966,18 +2946,11 @@ mod tests {
         write_fake_tools(&bin);
         let env_vars = fake_program_env_vars(&bin);
         temp_env::with_vars(env_vars, || {
-            let server = spawn_registry_server(
-                std::collections::BTreeMap::from([(
-                    "/api/v1/crates/demo/0.1.0".to_string(),
-                    vec![(404, "{}".to_string())],
-                )]),
-                1,
-            );
+            let server = spawn_registry_server(BTreeMap::new(), 0);
             let ws = planned_workspace(td.path(), server.base_url.clone());
             let state_dir = td.path().join(".shipper");
 
-            // Seed: existing state says demo@0.1.0 is Published. Resume
-            // should recognize it and skip â€” but crucially, emit the event.
+            // Resume should trust the saved terminal state and record why.
             let mut packages = BTreeMap::new();
             packages.insert(
                 "demo@0.1.0".to_string(),
@@ -3002,21 +2975,33 @@ mod tests {
 
             let opts = default_opts(PathBuf::from(".shipper"));
             let mut reporter = CollectingReporter::default();
-            let _receipt = run_publish(&ws, &opts, &mut reporter).expect("publish resumes");
+            let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish resumes");
+            server.join();
+            let [package] = receipt.packages.as_slice() else {
+                panic!("expected a single resumed package");
+            };
+            assert_eq!(package.name, "demo");
+            assert_eq!(package.version, "0.1.0");
+            assert_eq!(package.attempts, 1);
+            assert!(matches!(package.state, PackageState::Published));
+            assert!(package.evidence.attempts.is_empty());
 
-            // Read events.jsonl and assert a PackageSkipped event exists.
-            let events_path = events::events_path(&state_dir);
-            let raw = std::fs::read_to_string(&events_path).expect("events.jsonl");
-            let skipped_count = raw
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .filter(|l| l.contains(r#""type":"package_skipped""#))
-                .count();
-            assert!(
-                skipped_count >= 1,
-                "expected at least one PackageSkipped event for the already-Published package; \
-                 events.jsonl was:\n{raw}"
-            );
+            let log = events::EventLog::read_from_file(&events::events_path(&state_dir))
+                .expect("read resume journal");
+            let skipped: Vec<_> = log
+                .all_events()
+                .iter()
+                .filter_map(|event| match &event.event_type {
+                    EventType::PackageSkipped { reason } => {
+                        Some((event.package.as_str(), reason.as_str()))
+                    }
+                    EventType::PackageAttempted { .. } => {
+                        panic!("unexpected attempt for {}", event.package)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(skipped, [("demo@0.1.0", "resume: state already published")]);
         });
     }
 
@@ -3880,36 +3865,12 @@ mod tests {
         });
     }
 
-    #[test]
-    #[serial]
-    fn run_publish_sequential_webhooks_send_started_and_completed_once() {
+    fn check_skipped_package_webhooks(parallel: bool) {
         let td = tempdir().expect("tempdir");
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
 
-        let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-        let webhook_url = format!("http://{}", webhook_server.server_addr());
-        let webhook_received = Arc::new(Mutex::new(Vec::<String>::new()));
-        let webhook_received_clone = Arc::clone(&webhook_received);
-        let webhook_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let webhook_done_clone = std::sync::Arc::clone(&webhook_done);
-
-        let webhook_handle = std::thread::spawn(move || {
-            while !webhook_done_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_millis(100)) {
-                    let mut body = Vec::new();
-                    let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                    webhook_received_clone
-                        .lock()
-                        .expect("webhook lock")
-                        .push(String::from_utf8_lossy(&body).to_string());
-                    req.respond(Response::from_string("ok")).expect("respond");
-                    if webhook_received_clone.lock().expect("webhook lock").len() >= 2 {
-                        break;
-                    }
-                }
-            }
-        });
+        let hooks = Webhooks::listen();
 
         let mut env_vars = fake_program_env_vars(&bin);
         env_vars.extend([
@@ -3928,182 +3889,43 @@ mod tests {
             let ws = planned_workspace(td.path(), registry_server.base_url.clone());
             let state_dir = td.path().join(".shipper");
             let mut opts = default_opts(state_dir.clone());
-            opts.parallel.enabled = false;
+            opts.parallel.enabled = parallel;
             opts.webhook = crate::webhook::WebhookConfig {
-                url: webhook_url.clone(),
+                url: hooks.url.clone(),
                 ..Default::default()
             };
 
             let mut reporter = CollectingReporter::default();
             let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
             assert_eq!(receipt.packages.len(), 1);
+            assert!(matches!(
+                receipt.packages[0].state,
+                PackageState::Skipped { .. }
+            ));
             let event_log =
                 events::EventLog::read_from_file(&events::events_path(&state_dir)).expect("events");
-            assert!(
-                event_log
-                    .all_events()
-                    .iter()
-                    .any(|event| matches!(event.event_type, EventType::ExecutionFinished { .. })),
-                "execution did not finish"
-            );
+            let finished = event_log
+                .all_events()
+                .iter()
+                .filter(|event| matches!(event.event_type, EventType::ExecutionFinished { .. }))
+                .count();
+            assert_eq!(finished, 1, "one terminal event for the skipped plan");
 
-            std::thread::sleep(Duration::from_secs(2));
-            webhook_done.store(true, std::sync::atomic::Ordering::Release);
-            webhook_handle.join().expect("webhook thread");
             registry_server.join();
         });
+        hooks.finish(&["publish_started", "publish_completed"]);
+    }
 
-        let received = webhook_received.lock().unwrap();
-        let mut started_count = 0usize;
-        let mut completed_count = 0usize;
-        for payload in received.iter() {
-            let parsed: serde_json::Value =
-                serde_json::from_str(payload).expect("webhook payload should be JSON");
-
-            let legacy_event = parsed
-                .get("extra")
-                .and_then(|extra| extra.get("legacy"))
-                .and_then(|legacy| legacy.get("event"))
-                .and_then(|event| event.as_str());
-            let legacy_event = legacy_event.or_else(|| {
-                parsed
-                    .get("legacy")
-                    .and_then(|legacy| legacy.get("event"))
-                    .and_then(|event| event.as_str())
-            });
-            if matches!(legacy_event, Some("publish_started")) {
-                started_count += 1;
-            }
-            if matches!(legacy_event, Some("publish_completed")) {
-                completed_count += 1;
-            }
-        }
-        assert_eq!(
-            received.len(),
-            2,
-            "expected started and completed webhook events; got {received:?}"
-        );
-        assert_eq!(
-            started_count, 1,
-            "expected exactly one started webhook; got {started_count} started and {completed_count} completed; payloads: {received:?}"
-        );
-        assert_eq!(
-            completed_count, 1,
-            "expected exactly one completed webhook; got {started_count} started and {completed_count} completed; payloads: {received:?}"
-        );
+    #[test]
+    #[serial]
+    fn run_publish_sequential_webhooks_send_started_and_completed_once() {
+        check_skipped_package_webhooks(false);
     }
 
     #[test]
     #[serial]
     fn run_publish_parallel_webhooks_send_started_and_completed_once() {
-        let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        write_fake_tools(&bin);
-
-        let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-        let webhook_url = format!("http://{}", webhook_server.server_addr());
-        let webhook_received = Arc::new(Mutex::new(Vec::<String>::new()));
-        let webhook_received_clone = Arc::clone(&webhook_received);
-        let webhook_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let webhook_done_clone = std::sync::Arc::clone(&webhook_done);
-
-        let webhook_handle = std::thread::spawn(move || {
-            while !webhook_done_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_millis(100)) {
-                    let mut body = Vec::new();
-                    let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                    webhook_received_clone
-                        .lock()
-                        .expect("webhook lock")
-                        .push(String::from_utf8_lossy(&body).to_string());
-                    req.respond(Response::from_string("ok")).expect("respond");
-                    if webhook_received_clone.lock().expect("webhook lock").len() >= 2 {
-                        break;
-                    }
-                }
-            }
-        });
-
-        let mut env_vars = fake_program_env_vars(&bin);
-        env_vars.extend([
-            ("SHIPPER_CARGO_STDOUT", Some("cargo publish".to_string())),
-            ("SHIPPER_CARGO_STDERR", Some(String::new())),
-            ("SHIPPER_CARGO_EXIT", Some("0".to_string())),
-        ]);
-        temp_env::with_vars(env_vars, || {
-            let registry_server = spawn_registry_server(
-                std::collections::BTreeMap::from([(
-                    "/api/v1/crates/demo/0.1.0".to_string(),
-                    vec![(200, "{}".to_string())],
-                )]),
-                1,
-            );
-            let ws = planned_workspace(td.path(), registry_server.base_url.clone());
-            let state_dir = td.path().join(".shipper");
-            let mut opts = default_opts(state_dir.clone());
-            opts.parallel.enabled = true;
-            opts.webhook = crate::webhook::WebhookConfig {
-                url: webhook_url.clone(),
-                ..Default::default()
-            };
-
-            let mut reporter = CollectingReporter::default();
-            let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
-            assert_eq!(receipt.packages.len(), 1);
-            let event_log =
-                events::EventLog::read_from_file(&events::events_path(&state_dir)).expect("events");
-            assert!(
-                event_log
-                    .all_events()
-                    .iter()
-                    .any(|event| matches!(event.event_type, EventType::ExecutionFinished { .. })),
-                "execution did not finish"
-            );
-
-            std::thread::sleep(Duration::from_secs(2));
-            webhook_done.store(true, std::sync::atomic::Ordering::Release);
-            webhook_handle.join().expect("webhook thread");
-            registry_server.join();
-        });
-
-        let received = webhook_received.lock().unwrap();
-        let mut started_count = 0usize;
-        let mut completed_count = 0usize;
-        for payload in received.iter() {
-            let parsed: serde_json::Value =
-                serde_json::from_str(payload).expect("webhook payload should be JSON");
-
-            let legacy_event = parsed
-                .get("extra")
-                .and_then(|extra| extra.get("legacy"))
-                .and_then(|legacy| legacy.get("event"))
-                .and_then(|event| event.as_str());
-            let legacy_event = legacy_event.or_else(|| {
-                parsed
-                    .get("legacy")
-                    .and_then(|legacy| legacy.get("event"))
-                    .and_then(|event| event.as_str())
-            });
-            if matches!(legacy_event, Some("publish_started")) {
-                started_count += 1;
-            }
-            if matches!(legacy_event, Some("publish_completed")) {
-                completed_count += 1;
-            }
-        }
-        assert_eq!(
-            received.len(),
-            2,
-            "expected started and completed webhook events; got {received:?}"
-        );
-        assert_eq!(
-            started_count, 1,
-            "expected exactly one started webhook; got {started_count} started and {completed_count} completed; payloads: {received:?}"
-        );
-        assert_eq!(
-            completed_count, 1,
-            "expected exactly one completed webhook; got {started_count} started and {completed_count} completed; payloads: {received:?}"
-        );
+        check_skipped_package_webhooks(true);
     }
 
     #[test]
@@ -4113,26 +3935,7 @@ mod tests {
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
 
-        let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-        let webhook_url = format!("http://{}", webhook_server.server_addr());
-        let webhook_received = Arc::new(Mutex::new(Vec::<String>::new()));
-        let webhook_received_clone = Arc::clone(&webhook_received);
-        let webhook_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let webhook_done_clone = Arc::clone(&webhook_done);
-        let webhook_handle = thread::spawn(move || {
-            while !webhook_done_clone.load(std::sync::atomic::Ordering::Acquire) {
-                if let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_millis(100)) {
-                    let mut body = Vec::new();
-                    let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                    webhook_received_clone
-                        .lock()
-                        .expect("webhook lock")
-                        .push(String::from_utf8_lossy(&body).to_string());
-                    req.respond(Response::from_string("ok")).expect("respond");
-                }
-            }
-        });
-
+        let hooks = Webhooks::listen();
         let mut env_vars = fake_program_env_vars(&bin);
         env_vars.extend([
             ("SHIPPER_CARGO_STDOUT", Some("cargo publish".to_string())),
@@ -4193,7 +3996,7 @@ mod tests {
             opts.parallel.enabled = true;
             opts.resume_from = Some("beta".to_string());
             opts.webhook = crate::webhook::WebhookConfig {
-                url: webhook_url.clone(),
+                url: hooks.url.clone(),
                 ..Default::default()
             };
 
@@ -4203,25 +4006,11 @@ mod tests {
             registry_server.join();
         });
 
-        thread::sleep(Duration::from_secs(2));
-        webhook_done.store(true, std::sync::atomic::Ordering::Release);
-        webhook_handle.join().expect("webhook thread");
-
-        let received = webhook_received.lock().expect("webhook lock");
-        let completed = received
+        let events = hooks.finish(&["publish_started", "publish_succeeded", "publish_completed"]);
+        let completed = events
             .iter()
-            .map(|payload| serde_json::from_str::<serde_json::Value>(payload).expect("JSON"))
-            .find_map(|payload| {
-                let legacy = payload
-                    .get("extra")
-                    .and_then(|extra| extra.get("legacy"))
-                    .or_else(|| payload.get("legacy"))?;
-                ((legacy.get("event")).and_then(serde_json::Value::as_str)
-                    == Some("publish_completed"))
-                .then(|| legacy.clone())
-            })
-            .unwrap_or_else(|| panic!("completion webhook; payloads: {received:?}"));
-
+            .find(|event| event["event"] == "publish_completed")
+            .expect("completion webhook");
         assert_eq!(completed["total_packages"], 2);
         assert_eq!(completed["success_count"], 2);
         assert_eq!(completed["skipped_count"], 0);
@@ -4237,35 +4026,7 @@ mod tests {
             let bin = td.path().join("bin");
             write_fake_tools(&bin);
             let cargo_log = td.path().join("cargo.log");
-            let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-            let webhook_url = format!("http://{}", webhook_server.server_addr());
-            let (completed_tx, completed_rx) = std::sync::mpsc::sync_channel(1);
-            let webhook_handle = thread::spawn(move || {
-                while let Ok(Some(mut request)) =
-                    webhook_server.recv_timeout(Duration::from_secs(3))
-                {
-                    let mut body = String::new();
-                    std::io::Read::read_to_string(request.as_reader(), &mut body)
-                        .expect("webhook body");
-                    let payload: serde_json::Value =
-                        serde_json::from_str(&body).expect("webhook JSON");
-                    request
-                        .respond(Response::from_string("ok"))
-                        .expect("respond");
-                    let legacy = payload
-                        .get("extra")
-                        .and_then(|extra| extra.get("legacy"))
-                        .or_else(|| payload.get("legacy"));
-                    if let Some(completed) =
-                        legacy.filter(|value| value["event"] == "publish_completed")
-                    {
-                        completed_tx
-                            .send(completed.clone())
-                            .expect("completion receiver");
-                        break;
-                    }
-                }
-            });
+            let hooks = Webhooks::listen();
             let mut env_vars = fake_program_env_vars(&bin);
             env_vars.extend([
                 ("SHIPPER_CARGO_EXIT", Some("71".into())),
@@ -4297,7 +4058,7 @@ mod tests {
                 opts.parallel.enabled = parallel;
                 opts.resume_from = Some("beta".into());
                 opts.webhook = crate::webhook::WebhookConfig {
-                    url: webhook_url,
+                    url: hooks.url.clone(),
                     ..Default::default()
                 };
                 let mut reporter = CollectingReporter::default();
@@ -4320,10 +4081,11 @@ mod tests {
                 );
                 registry.join();
             });
-            let completed = completed_rx
-                .recv_timeout(Duration::from_secs(5))
+            let events = hooks.finish(&["publish_started", "publish_completed"]);
+            let completed = events
+                .iter()
+                .find(|event| event["event"] == "publish_completed")
                 .expect("completion webhook");
-            webhook_handle.join().expect("webhook worker");
             assert_eq!(completed["result"], "partial_failure");
             assert_eq!(completed["total_packages"], 2);
             assert_eq!(completed["success_count"], 0);
@@ -7787,7 +7549,7 @@ mod tests {
                             vec![(404, "{}".to_string()), (404, "{}".to_string())],
                         ),
                     ]),
-                    4,
+                    3,
                 );
                 let ws = multi_package_workspace(
                     td.path(),
@@ -7830,63 +7592,39 @@ mod tests {
                     err.to_string().contains("beta"),
                     "expected failure to mention beta, got {err}"
                 );
-                assert!(
-                    matches!(
-                        st.packages.get("beta@2.0.0"),
-                        Some(PackageProgress {
-                            state: PackageState::Failed { .. },
-                            ..
-                        })
-                    ),
-                    "expected beta to be failed after stop (in-memory), got {:?}",
-                    st.packages
-                        .get("beta@2.0.0")
-                        .expect("beta package state")
-                        .state
-                );
-                assert!(
-                    matches!(
-                        st.packages.get("alpha@1.0.0"),
-                        Some(PackageProgress {
-                            state: PackageState::Published,
-                            ..
-                        })
-                    ),
-                    "expected alpha to remain published after partial progress, got {:?}",
-                    st.packages
-                        .get("alpha@1.0.0")
-                        .expect("alpha package state")
-                        .state
-                );
-                assert!(
-                    matches!(
-                        persisted.packages.get("beta@2.0.0"),
-                        Some(PackageProgress {
-                            state: PackageState::Failed { .. },
-                            ..
-                        })
-                    ),
-                    "expected beta to be failed after stop (on disk), got {:?}",
-                    persisted
-                        .packages
-                        .get("beta@2.0.0")
-                        .expect("beta package state")
-                        .state
-                );
-                assert!(
-                    matches!(
-                        persisted.packages.get("alpha@1.0.0"),
-                        Some(PackageProgress {
-                            state: PackageState::Published,
-                            ..
-                        })
-                    ),
-                    "expected persisted alpha to remain published, got {:?}",
-                    persisted
-                        .packages
-                        .get("alpha@1.0.0")
-                        .expect("alpha package state")
-                        .state
+                for (source, state) in [("memory", &st), ("disk", &persisted)] {
+                    let alpha = &state.packages["alpha@1.0.0"];
+                    let beta = &state.packages["beta@2.0.0"];
+                    assert!(
+                        matches!(alpha.state, PackageState::Published),
+                        "alpha in {source}: {:?}",
+                        alpha.state
+                    );
+                    assert_eq!(alpha.attempts, 1, "must not retry alpha in {source}");
+                    assert!(
+                        matches!(beta.state, PackageState::Failed { .. }),
+                        "beta in {source}: {:?}",
+                        beta.state
+                    );
+                    assert_eq!(beta.attempts, 1, "one beta attempt in {source}");
+                }
+                // Successful flushes drain the in-memory batch. Check the journal
+                // for retries across both packages, including any unexpected one.
+                let journal = events::EventLog::read_from_file(&events_path).expect("journal");
+                let attempted: Vec<_> = journal
+                    .all_events()
+                    .iter()
+                    .filter(|event| matches!(event.event_type, EventType::PackageAttempted { .. }))
+                    .map(|event| event.package.as_str())
+                    .collect();
+                assert_eq!(attempted, ["beta@2.0.0"]);
+                assert_eq!(
+                    server.seen.lock().expect("requests").as_slice(),
+                    [
+                        "/api/v1/crates/alpha/1.0.0",
+                        "/api/v1/crates/beta/2.0.0",
+                        "/api/v1/crates/beta/2.0.0"
+                    ]
                 );
 
                 server.join();

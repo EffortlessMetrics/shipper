@@ -471,7 +471,7 @@ fn indexed_retry(
             );
             let requested = server.seen.lock().unwrap().clone();
             assert_eq!(requested.len(), expected);
-            assert_eq!(requested[if index_first { 3 } else { 4 }].0, "/de/mo/demo");
+            assert_eq!(requested[if index_first { 3 } else { 4 }], "/de/mo/demo");
             server.join();
         },
     );

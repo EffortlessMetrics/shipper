@@ -357,54 +357,46 @@ mod tests {
 
     // ---- record_terminal_resume_skip_event ----
 
-    #[test]
-    fn record_terminal_resume_skip_event_persists_package_skipped() {
+    #[track_caller]
+    fn assert_persisted_skip(state: PackageState, expected_reason: &str) {
         let dir = TempDir::new().expect("tempdir");
         let events_path = dir.path().join("events.jsonl");
         let mut event_log = events::EventLog::new();
-
         record_terminal_resume_skip_event(
-            &progress(PackageState::Published),
+            &progress(state),
             "a@1.2.3",
             &events_path,
             &mut event_log,
         )
         .expect("write events");
 
-        // Event was persisted and cleared from the in-memory log.
-        let contents = std::fs::read_to_string(&events_path).expect("read events");
-        assert!(!contents.is_empty(), "events file should be written");
         assert!(
-            contents.contains("PackageSkipped") || contents.contains("package_skipped"),
-            "expected PackageSkipped event, got: {contents}"
+            event_log.all_events().is_empty(),
+            "flush must clear buffered events"
         );
-        assert!(
-            contents.contains("a@1.2.3"),
-            "event should carry the package label"
-        );
+        let log = events::EventLog::read_from_file(&events_path).expect("read events");
+        let [event] = log.all_events() else {
+            panic!("expected one persisted skip");
+        };
+        assert_eq!(event.package, "a@1.2.3");
+        let EventType::PackageSkipped { reason } = &event.event_type else {
+            panic!("unexpected event: {:?}", event.event_type);
+        };
+        assert_eq!(reason, expected_reason);
+    }
+
+    #[test]
+    fn record_terminal_resume_skip_event_persists_package_skipped() {
+        assert_persisted_skip(PackageState::Published, "resume: state already published");
     }
 
     #[test]
     fn record_terminal_resume_skip_event_writes_skipped_reason_with_state_short_form() {
-        let dir = TempDir::new().expect("tempdir");
-        let events_path = dir.path().join("events.jsonl");
-        let mut event_log = events::EventLog::new();
-
-        record_terminal_resume_skip_event(
-            &progress(PackageState::Skipped {
-                reason: "irrelevant".into(),
-            }),
-            "a@1.2.3",
-            &events_path,
-            &mut event_log,
-        )
-        .expect("write events");
-
-        // The reason in the recorded event should include "resume: state already <short-state>"
-        let contents = std::fs::read_to_string(&events_path).expect("read events");
-        assert!(
-            contents.contains("resume: state already"),
-            "expected resume-skip reason prefix, got: {contents}"
+        assert_persisted_skip(
+            PackageState::Skipped {
+                reason: "prior reason".into(),
+            },
+            "resume: state already skipped",
         );
     }
 }

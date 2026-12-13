@@ -612,18 +612,7 @@ mod tests {
 
     use super::*;
 
-    fn with_server<F>(handler: F) -> (String, thread::JoinHandle<()>)
-    where
-        F: FnOnce(tiny_http::Request) + Send + 'static,
-    {
-        let server = Server::http("127.0.0.1:0").expect("server");
-        let addr = format!("http://{}", server.server_addr());
-        let handle = thread::spawn(move || {
-            let req = server.recv().expect("request");
-            handler(req);
-        });
-        (addr, handle)
-    }
+    use crate::test_server::{with_multi_server, with_server, with_statuses};
 
     fn test_registry(api_base: String) -> Registry {
         Registry {
@@ -648,43 +637,18 @@ mod tests {
         RegistryClient::with_policy(registry, RegistryPolicy::rehearsal())
     }
 
+    // Parsing, backoff and path construction never need a listening socket.
+    const OFFLINE_BASE: &str = "http://127.0.0.1:0";
+
+    fn offline_client() -> RegistryClient {
+        test_registry_client(test_registry(OFFLINE_BASE.to_owned())).expect("offline client")
+    }
+
     fn closed_loopback_url() -> String {
         let server = Server::http("127.0.0.1:0").expect("server");
         let base_url = format!("http://{}", server.server_addr());
         drop(server);
         base_url
-    }
-
-    fn with_multi_server<F>(handler: F, request_count: usize) -> (String, thread::JoinHandle<()>)
-    where
-        F: Fn(tiny_http::Request) + Send + Sync + 'static,
-    {
-        // Concurrent test clients hit the loopback socket simultaneously; if
-        // the accept loop blocks on `handler(req)` until the response is
-        // written, the remaining clients can sit in the kernel's TCP backlog
-        // long enough to exceed reqwest's default OS-level timeout on slow
-        // CI runners. Accept and dispatch each request so handlers do not
-        // block the receiver. A short idle timeout is only a fallback for
-        // tests that intentionally receive fewer requests than their bound.
-        let handler = std::sync::Arc::new(handler);
-        let server = Server::http("127.0.0.1:0").expect("server");
-        let addr = format!("http://{}", server.server_addr());
-        let handle = thread::spawn(move || {
-            let mut workers: Vec<thread::JoinHandle<()>> = Vec::with_capacity(request_count);
-            for _ in 0..request_count {
-                match server.recv_timeout(Duration::from_secs(2)) {
-                    Ok(Some(req)) => {
-                        let handler = handler.clone();
-                        workers.push(thread::spawn(move || handler(req)));
-                    }
-                    _ => break,
-                }
-            }
-            for w in workers {
-                let _ = w.join();
-            }
-        });
-        (addr, handle)
     }
 
     #[test]
@@ -838,12 +802,7 @@ mod tests {
 
     #[test]
     fn calculate_backoff_delay_is_bounded_with_jitter() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let base = Duration::from_millis(100);
         let max = Duration::from_millis(500);
         let jitter_factor = 0.5;
@@ -899,12 +858,7 @@ mod tests {
 
     #[test]
     fn calculate_index_path_for_standard_crate() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         // Test standard crate names (4+ chars use first_two/chars_2_4/name)
         assert_eq!(cli.calculate_index_path("serde"), "se/rd/serde");
@@ -915,12 +869,7 @@ mod tests {
 
     #[test]
     fn calculate_index_path_for_short_crate() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         // Test single-character crate name
         assert_eq!(cli.calculate_index_path("a"), "1/a");
@@ -934,12 +883,7 @@ mod tests {
 
     #[test]
     fn calculate_index_path_for_special_chars() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         // Test crate names with special characters (lowercased, using length-based scheme)
         assert_eq!(cli.calculate_index_path("_serde"), "_s/er/_serde");
@@ -950,12 +894,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_finds_version() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let index_content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.1\"}\n{\"name\":\"demo\",\"vers\":\"2.0.0\"}\n";
 
@@ -966,12 +905,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_returns_false_for_missing_version() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let index_content =
             "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.1\"}\n";
@@ -983,12 +917,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_handles_invalid_json() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let invalid_json = "not valid json";
 
@@ -1214,18 +1143,15 @@ mod tests {
     fn check_index_visibility_with_multiple_versions_finds_correct() {
         let index_content = "{\"name\":\"demo\",\"vers\":\"0.1.0\"}\n{\"name\":\"demo\",\"vers\":\"0.2.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n{\"name\":\"demo\",\"vers\":\"1.1.0\"}\n";
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let resp = Response::from_string(index_content)
-                    .with_status_code(StatusCode(200))
-                    .with_header(
-                        tiny_http::Header::from_bytes("Content-Type", "application/json")
-                            .expect("header"),
-                    );
-                req.respond(resp).expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let resp = Response::from_string(index_content)
+                .with_status_code(StatusCode(200))
+                .with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json")
+                        .expect("header"),
+                );
+            req.respond(resp).expect("respond");
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
 
@@ -1238,7 +1164,7 @@ mod tests {
         // Check non-existent version
         assert!(!cli.check_index_visibility("demo", "2.0.0").expect("check"));
 
-        handle.join().expect("join");
+        handle.assert_requests(5);
     }
 
     #[test]
@@ -1331,14 +1257,7 @@ mod tests {
 
     #[test]
     fn is_version_visible_with_backoff_returns_false_on_timeout() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                // Always return 404
-                let resp = Response::empty(StatusCode(404));
-                req.respond(resp).expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_statuses([404]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1359,7 +1278,7 @@ mod tests {
         assert!(!visible);
         assert!(!evidence.is_empty());
         assert!(evidence.iter().all(|e| !e.visible));
-        handle.join().expect("join");
+        handle.assert_requests(evidence.len());
     }
 
     #[test]
@@ -1550,13 +1469,7 @@ mod tests {
 
     #[test]
     fn api_mode_never_visible_times_out() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(Response::empty(StatusCode(404)))
-                    .expect("respond");
-            },
-            20,
-        );
+        let (api_base, handle) = with_statuses([404]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1580,27 +1493,12 @@ mod tests {
             "should poll multiple times before timeout"
         );
         assert!(evidence.iter().all(|e| !e.visible));
-        handle.join().expect("join");
+        handle.assert_requests(evidence.len());
     }
 
     #[test]
     fn api_mode_intermittent_failures_then_success() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                // First 2 requests return 500 (error), third returns 200
-                let status = if n < 2 { 500 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([500, 500, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1623,7 +1521,7 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].attempt, 3);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     #[test]
@@ -1661,14 +1559,11 @@ mod tests {
 
     #[test]
     fn index_mode_stale_empty_index() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                // Return empty body (stale/empty index)
-                req.respond(Response::from_string("").with_status_code(StatusCode(200)))
-                    .expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            // Return empty body (stale/empty index)
+            req.respond(Response::from_string("").with_status_code(StatusCode(200)))
+                .expect("respond");
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1690,20 +1585,15 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     #[test]
     fn index_mode_parse_errors_remain_unknown() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(
-                    Response::from_string("<<<not json>>>").with_status_code(StatusCode(200)),
-                )
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            req.respond(Response::from_string("<<<not json>>>").with_status_code(StatusCode(200)))
                 .expect("respond");
-            },
-            10,
-        );
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1725,35 +1615,24 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     #[test]
     fn both_mode_api_succeeds_index_fails() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
         // Both mode with prefer_index: index is checked first (fails), then API (succeeds)
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let url = req.url().to_string();
-                if url.contains("/api/v1/crates/") {
-                    // API succeeds
-                    req.respond(Response::empty(StatusCode(200)))
-                        .expect("respond");
-                } else {
-                    // Index returns 404 (not found)
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                }
-                let _ = n;
-            },
-            5,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                // API succeeds
+                req.respond(Response::empty(StatusCode(200)))
+                    .expect("respond");
+            } else {
+                // Index returns 404 (not found)
+                req.respond(Response::empty(StatusCode(404)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base.clone())).expect("client");
         let config = ReadinessConfig {
@@ -1774,7 +1653,7 @@ mod tests {
         assert!(visible);
         assert_eq!(evidence.len(), 1);
         assert!(evidence[0].visible);
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     #[test]
@@ -1782,23 +1661,18 @@ mod tests {
         let index_content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
         // Both mode with prefer_index=false: API is checked first (fails), then index (succeeds)
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                if url.contains("/api/v1/crates/") {
-                    // API returns 404
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                } else {
-                    // Index returns the version
-                    req.respond(
-                        Response::from_string(index_content).with_status_code(StatusCode(200)),
-                    )
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                // API returns 404
+                req.respond(Response::empty(StatusCode(404)))
                     .expect("respond");
-                }
-            },
-            5,
-        );
+            } else {
+                // Index returns the version
+                req.respond(Response::from_string(index_content).with_status_code(StatusCode(200)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base.clone())).expect("client");
         let config = ReadinessConfig {
@@ -1819,7 +1693,7 @@ mod tests {
         assert!(visible);
         assert_eq!(evidence.len(), 1);
         assert!(evidence[0].visible);
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     #[test]
@@ -1859,22 +1733,7 @@ mod tests {
 
     #[test]
     fn evidence_records_populated_correctly() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                // Not visible on first two attempts, visible on third
-                let status = if n < 2 { 404 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([404, 404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -1916,17 +1775,12 @@ mod tests {
         assert!(evidence[0].timestamp <= evidence[1].timestamp);
         assert!(evidence[1].timestamp <= evidence[2].timestamp);
 
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     #[test]
     fn backoff_delays_increase_exponentially() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let base = Duration::from_millis(100);
         let max = Duration::from_secs(10);
 
@@ -1953,12 +1807,7 @@ mod tests {
 
     #[test]
     fn backoff_delays_capped_at_max() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let base = Duration::from_millis(100);
         let max = Duration::from_millis(500);
 
@@ -2004,14 +1853,7 @@ mod tests {
 
     #[test]
     fn both_mode_both_fail_times_out() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                // Both API and index return 404
-                req.respond(Response::empty(StatusCode(404)))
-                    .expect("respond");
-            },
-            20,
-        );
+        let (api_base, handle) = with_statuses([404]);
 
         let cli = test_registry_client(test_registry_with_index(api_base.clone())).expect("client");
         let config = ReadinessConfig {
@@ -2032,7 +1874,7 @@ mod tests {
         assert!(!visible);
         assert!(evidence.len() >= 2);
         assert!(evidence.iter().all(|e| !e.visible));
-        handle.join().expect("join");
+        handle.assert_requests(2 * evidence.len());
     }
 
     // ── HTTP error code tests ────────────────────────────────────────
@@ -2174,12 +2016,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_exact_match_only() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.10\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0-beta.1\"}\n";
 
@@ -2203,12 +2040,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_prerelease_versions() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0-alpha.1\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0-beta.2\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0-rc.1\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
@@ -2238,12 +2070,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_empty_content() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         assert!(cli.parse_version_from_index("", "demo", "1.0.0").is_err());
         assert!(
@@ -2273,13 +2100,7 @@ mod tests {
 
     #[test]
     fn api_mode_500_remain_unknown_in_backoff() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(Response::empty(StatusCode(500)))
-                    .expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_statuses([500]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2301,18 +2122,12 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     #[test]
     fn index_mode_502_remain_unknown_in_backoff() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(Response::empty(StatusCode(502)))
-                    .expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_statuses([502]);
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2334,33 +2149,22 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     #[test]
     fn both_mode_prefer_index_true_checks_index_first() {
-        use std::sync::Arc;
-
-        let call_order = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let call_order_clone = call_order.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                let mut order = call_order_clone.lock().unwrap();
-                if url.contains("/api/v1/crates/") {
-                    order.push("api".to_string());
-                    req.respond(Response::empty(StatusCode(200)))
-                        .expect("respond");
-                } else {
-                    order.push("index".to_string());
-                    // Index returns 404 so it falls back to API
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                }
-            },
-            5,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                req.respond(Response::empty(StatusCode(200)))
+                    .expect("respond");
+            } else {
+                // Index returns 404 so it falls back to API
+                req.respond(Response::empty(StatusCode(404)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2380,41 +2184,24 @@ mod tests {
             .expect("backoff");
         assert!(visible);
 
-        let order = call_order.lock().unwrap();
-        // With prefer_index=true, index is tried first, then API fallback
-        assert!(order.len() >= 2);
-        assert_eq!(order[0], "index");
-        assert_eq!(order[1], "api");
-        handle.join().expect("join");
+        assert_eq!(handle.paths(), ["/de/mo/demo", "/api/v1/crates/demo/1.0.0"]);
     }
 
     #[test]
     fn both_mode_prefer_index_false_checks_api_first() {
-        use std::sync::Arc;
-
-        let call_order = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let call_order_clone = call_order.clone();
         let index_content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                let mut order = call_order_clone.lock().unwrap();
-                if url.contains("/api/v1/crates/") {
-                    order.push("api".to_string());
-                    // API returns 404, so falls back to index
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                } else {
-                    order.push("index".to_string());
-                    req.respond(
-                        Response::from_string(index_content).with_status_code(StatusCode(200)),
-                    )
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                // API returns 404, so falls back to index
+                req.respond(Response::empty(StatusCode(404)))
                     .expect("respond");
-                }
-            },
-            5,
-        );
+            } else {
+                req.respond(Response::from_string(index_content).with_status_code(StatusCode(200)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2434,11 +2221,7 @@ mod tests {
             .expect("backoff");
         assert!(visible);
 
-        let order = call_order.lock().unwrap();
-        assert!(order.len() >= 2);
-        assert_eq!(order[0], "api");
-        assert_eq!(order[1], "index");
-        handle.join().expect("join");
+        assert_eq!(handle.paths(), ["/api/v1/crates/demo/1.0.0", "/de/mo/demo"]);
     }
 
     // ── Snapshot tests ───────────────────────────────────────────────
@@ -2669,13 +2452,7 @@ mod tests {
 
     #[test]
     fn rate_limit_429_remain_unknown_in_api_backoff() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(Response::empty(StatusCode(429)))
-                    .expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_statuses([429]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2697,26 +2474,12 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     #[test]
     fn rate_limit_429_then_success_in_backoff() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let status = if n < 2 { 429 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([429, 429, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -2738,7 +2501,7 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].attempt, 3);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     // ── Malformed / empty response body tests ────────────────────────
@@ -2887,12 +2650,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_with_large_content() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let mut lines = Vec::new();
         for i in 0..1000 {
@@ -3129,23 +2887,13 @@ mod tests {
 
     #[test]
     fn calculate_index_path_for_hyphenated_crate() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         assert_eq!(cli.calculate_index_path("my-crate"), "my/-c/my-crate");
     }
 
     #[test]
     fn calculate_index_path_lowercases_mixed_case() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         assert_eq!(cli.calculate_index_path("MyLib"), "my/li/mylib");
         assert_eq!(cli.calculate_index_path("UPPER"), "up/pe/upper");
     }
@@ -3156,13 +2904,7 @@ mod tests {
     fn concurrent_version_exists_checks() {
         const CONCURRENT_REQUESTS: usize = 2;
 
-        let (api_base, handle) = with_multi_server(
-            |req| {
-                req.respond(Response::empty(StatusCode(200)))
-                    .expect("respond");
-            },
-            CONCURRENT_REQUESTS,
-        );
+        let (api_base, handle) = with_statuses([200]);
 
         let cli =
             std::sync::Arc::new(test_registry_client(test_registry(api_base)).expect("client"));
@@ -3177,27 +2919,24 @@ mod tests {
 
         for h in handles {
             let result = h.join().expect("thread join");
-            assert!(result.expect("version_exists").eq(&true));
+            assert!(result.expect("version_exists"));
         }
 
-        handle.join().expect("server join");
+        handle.assert_requests(CONCURRENT_REQUESTS);
     }
 
     #[test]
     fn concurrent_crate_exists_checks() {
-        let (api_base, handle) = with_multi_server(
-            |req| {
-                let url = req.url().to_string();
-                if url.contains("missing") {
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                } else {
-                    req.respond(Response::empty(StatusCode(200)))
-                        .expect("respond");
-                }
-            },
-            4,
-        );
+        let (api_base, handle) = with_multi_server(|_, req| {
+            let url = req.url().to_string();
+            if url.contains("missing") {
+                req.respond(Response::empty(StatusCode(404)))
+                    .expect("respond");
+            } else {
+                req.respond(Response::empty(StatusCode(200)))
+                    .expect("respond");
+            }
+        });
 
         let cli =
             std::sync::Arc::new(test_registry_client(test_registry(api_base)).expect("client"));
@@ -3222,7 +2961,7 @@ mod tests {
             }
         }
 
-        handle.join().expect("server join");
+        handle.assert_requests(names.len());
     }
 
     // ── verify_ownership edge cases ──────────────────────────────────
@@ -3329,12 +3068,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_only_whitespace_lines() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let content = "   \n  \n\t\n";
         assert!(
             cli.parse_version_from_index(content, "demo", "1.0.0")
@@ -3344,12 +3078,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_mixed_valid_and_garbage_lines() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let content = "garbage\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n<<invalid>>\n{\"name\":\"demo\",\"vers\":\"2.0.0\"}\nnull\n";
 
         assert!(
@@ -3368,12 +3097,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_json_array_instead_of_jsonl() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         // A JSON array is not valid JSONL format for sparse index
         let content = r#"[{"name":"demo","vers":"1.0.0"},{"name":"demo","vers":"2.0.0"}]"#;
         assert!(
@@ -3384,12 +3108,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_extra_fields_ignored() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let content = r#"{"name":"demo","vers":"1.0.0","cksum":"abc123","deps":[],"features":{},"yanked":false}"#;
         // Even with extra fields, version should still be found
         assert!(
@@ -3402,36 +3121,21 @@ mod tests {
 
     #[test]
     fn calculate_backoff_delay_zero_base() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let delay = cli.calculate_backoff_delay(Duration::ZERO, Duration::from_secs(10), 5, 0.0);
         assert_eq!(delay, Duration::ZERO);
     }
 
     #[test]
     fn calculate_backoff_delay_zero_max() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let delay = cli.calculate_backoff_delay(Duration::from_millis(100), Duration::ZERO, 3, 0.0);
         assert_eq!(delay, Duration::ZERO);
     }
 
     #[test]
     fn calculate_backoff_delay_attempt_overflow_is_safe() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         // u32::MAX attempt should not panic due to saturating arithmetic
         let delay = cli.calculate_backoff_delay(
             Duration::from_millis(100),
@@ -3444,12 +3148,7 @@ mod tests {
 
     #[test]
     fn calculate_backoff_delay_full_jitter_stays_in_range() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         // With 100% jitter, delay should be 0..2× base
         for _ in 0..50 {
             let delay = cli.calculate_backoff_delay(
@@ -3521,26 +3220,7 @@ mod tests {
 
     #[test]
     fn backoff_handles_alternating_404_and_500_then_success() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let status = match n {
-                    0 => 404,
-                    1 => 500,
-                    2 => 404,
-                    _ => 200,
-                };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            6,
-        );
+        let (api_base, handle) = with_statuses([404, 500, 404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -3567,44 +3247,44 @@ mod tests {
         assert!(!evidence[0].visible);
         assert!(!evidence[1].visible);
         assert!(evidence[2].visible);
-        handle.join().expect("join");
+        handle.assert_requests(4);
     }
 
     // ── Index mode backoff with 304 + cache ──────────────────────────
 
     #[test]
     fn index_mode_backoff_uses_cached_content_on_304() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
         let cache_dir = tempfile::tempdir().expect("tempdir");
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    // First request: return index without the target version
-                    let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"0.9.0\"}\n")
-                        .with_status_code(StatusCode(200))
-                        .with_header(
-                            tiny_http::Header::from_bytes("ETag", "\"v1\"").expect("header"),
-                        );
-                    req.respond(resp).expect("respond");
-                } else {
-                    // Subsequent requests: return updated content with target version
-                    let resp =
+        let (api_base, handle) = with_multi_server(|n, req| {
+            let validator = req
+                .headers()
+                .iter()
+                .find(|h| h.field.equiv("If-None-Match"))
+                .map(|h| h.value.as_str());
+            if n == 0 {
+                assert_eq!(validator, None);
+                // First request: return index without the target version
+                let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"0.9.0\"}\n")
+                    .with_status_code(StatusCode(200))
+                    .with_header(tiny_http::Header::from_bytes("ETag", "\"v1\"").expect("header"));
+                req.respond(resp).expect("respond");
+            } else if n == 1 {
+                assert_eq!(validator, Some(r#""v1""#));
+                req.respond(Response::empty(StatusCode(304))).expect("304");
+            } else {
+                // A cached negative requires an unconditional fresh read
+                // in this poll before the client can claim absence.
+                assert_eq!(validator, None);
+                let resp =
                         Response::from_string("{\"name\":\"demo\",\"vers\":\"0.9.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
                             .with_status_code(StatusCode(200))
                             .with_header(
                                 tiny_http::Header::from_bytes("ETag", "\"v2\"").expect("header"),
                             );
-                    req.respond(resp).expect("respond");
-                }
-            },
-            5,
-        );
+                req.respond(resp).expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base))
             .expect("client")
@@ -3626,10 +3306,11 @@ mod tests {
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect("backoff");
         assert!(visible);
-        assert!(evidence.len() >= 2);
+        assert_eq!(evidence.len(), 2);
+        assert_eq!(evidence[1].attempt, 2);
         assert!(!evidence[0].visible);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     // ── Registry client builder ──────────────────────────────────────
@@ -3645,11 +3326,7 @@ mod tests {
 
     #[test]
     fn registry_accessor_returns_correct_values() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
+        let api_base = OFFLINE_BASE.to_owned();
         let expected_index = format!("{api_base}/index");
         let registry = Registry {
             name: "custom-registry".to_string(),
@@ -3897,12 +3574,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_build_metadata_versions() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0+build.1\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0+build.2\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
@@ -3927,12 +3599,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_leading_v_not_matched() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
         // "v1.0.0" should NOT match "1.0.0" — exact string match
@@ -3944,12 +3611,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_yanked_field_does_not_affect_match() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0\",\"yanked\":true}\n{\"name\":\"demo\",\"vers\":\"2.0.0\",\"yanked\":false}\n";
         // Both yanked and unyanked versions should be found
@@ -3965,12 +3627,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_many_prerelease_identifiers() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":\"1.0.0-alpha.1.beta.2.rc.3\"}\n";
         assert!(
@@ -3985,12 +3642,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_null_vers_field_skipped() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         let content = "{\"name\":\"demo\",\"vers\":null}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
         assert!(
@@ -4005,12 +3657,7 @@ mod tests {
 
     #[test]
     fn parse_version_from_index_numeric_vers_field_skipped() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         // vers as a number instead of string; should not match "100"
         let content = "{\"name\":\"demo\",\"vers\":100}\n{\"name\":\"demo\",\"vers\":\"2.0.0\"}\n";
@@ -4152,32 +3799,23 @@ mod tests {
 
     #[test]
     fn index_cache_populated_on_first_200_used_on_subsequent_304() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
         let cache_dir = tempfile::tempdir().expect("tempdir");
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    // First request: return full content with ETag
-                    let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
-                        .with_status_code(StatusCode(200))
-                        .with_header(
-                            tiny_http::Header::from_bytes("ETag", "\"first\"").expect("header"),
-                        );
-                    req.respond(resp).expect("respond");
-                } else {
-                    // Subsequent: 304 Not Modified
-                    req.respond(Response::empty(StatusCode(304)))
-                        .expect("respond");
-                }
-            },
-            2,
-        );
+        let (api_base, handle) = with_multi_server(|n, req| {
+            if n == 0 {
+                // First request: return full content with ETag
+                let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
+                    .with_status_code(StatusCode(200))
+                    .with_header(
+                        tiny_http::Header::from_bytes("ETag", "\"first\"").expect("header"),
+                    );
+                req.respond(resp).expect("respond");
+            } else {
+                // Subsequent: 304 Not Modified
+                req.respond(Response::empty(StatusCode(304)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base))
             .expect("client")
@@ -4188,32 +3826,14 @@ mod tests {
         // Second call uses cache via 304
         assert!(cli.check_index_visibility("demo", "1.0.0").expect("2nd"));
 
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     // ── Readiness: backoff with mixed errors ─────────────────────────
 
     #[test]
     fn backoff_429_then_500_then_success() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let status = match n {
-                    0 => 429, // rate limited
-                    1 => 500, // server error
-                    _ => 200, // success
-                };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([429, 500, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4236,19 +3856,12 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].attempt, 3);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     #[test]
     fn backoff_index_mode_with_server_errors_remain_unknown() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                // All requests return 502
-                req.respond(Response::empty(StatusCode(502)))
-                    .expect("respond");
-            },
-            10,
-        );
+        let (api_base, handle) = with_statuses([502]);
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4272,28 +3885,14 @@ mod tests {
             .expect("typed observation error");
         assert!(error.attempts() >= 1);
         assert!(error.evidence().is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     // ── Snapshot tests ───────────────────────────────────────────────
 
     #[test]
     fn snapshot_readiness_evidence_multi_attempt() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let status = if n < 2 { 404 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([404, 404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4328,7 +3927,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
-        handle.join().expect("join");
+        handle.assert_requests(3);
     }
 
     #[test]
@@ -4397,22 +3996,7 @@ mod tests {
 
     #[test]
     fn rate_limit_429_backoff_retries_multiple_times_before_success() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                // Return 429 for first 4 requests, then 200
-                let status = if n < 4 { 429 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            8,
-        );
+        let (api_base, handle) = with_statuses([429, 429, 429, 429, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4435,25 +4019,12 @@ mod tests {
         assert_eq!(evidence.len(), 1);
         assert_eq!(evidence[0].attempt, 5);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(5);
     }
 
     #[test]
     fn rate_limit_429_continuous_remains_unknown() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let request_count = Arc::new(AtomicU32::new(0));
-        let request_count_clone = request_count.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                request_count_clone.fetch_add(1, Ordering::SeqCst);
-                req.respond(Response::empty(StatusCode(429)))
-                    .expect("respond");
-            },
-            30,
-        );
+        let (api_base, handle) = with_statuses([429]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4473,16 +4044,9 @@ mod tests {
             .expect_err("rate limits remain unknown")
             .downcast::<ReadinessObservationError>()
             .expect("typed error");
-        // Should have retried multiple times
-        let total_requests = request_count.load(Ordering::SeqCst);
-        assert!(
-            total_requests >= 2,
-            "expected at least 2 requests during rate limiting, got {}",
-            total_requests
-        );
+        assert!(error.attempts() >= 2, "expected rate limit retries");
         assert!(error.evidence().is_empty());
-        assert_eq!(error.attempts(), total_requests);
-        handle.join().expect("join");
+        handle.assert_requests(error.attempts() as usize);
     }
 
     // ── 2. 500/502/503 retry classification ──────────────────────────
@@ -4490,13 +4054,7 @@ mod tests {
     #[test]
     fn server_errors_500_502_503_all_preserved_as_unknown_in_backoff() {
         for error_code in [500u16, 502, 503] {
-            let (api_base, handle) = with_multi_server(
-                move |req| {
-                    req.respond(Response::empty(StatusCode(error_code)))
-                        .expect("respond");
-                },
-                10,
-            );
+            let (api_base, handle) = with_statuses([error_code]);
 
             let cli = test_registry_client(test_registry(api_base)).expect("client");
             let config = ReadinessConfig {
@@ -4518,28 +4076,14 @@ mod tests {
                 .expect("typed observation error");
             assert!(error.attempts() >= 1);
             assert!(error.evidence().is_empty());
-            handle.join().expect("join");
+            handle.assert_requests(error.attempts() as usize);
         }
     }
 
     #[test]
     fn server_error_then_recovery_succeeds_for_each_5xx() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
         for error_code in [500u16, 502, 503] {
-            let counter = Arc::new(AtomicU32::new(0));
-            let counter_clone = counter.clone();
-
-            let (api_base, handle) = with_multi_server(
-                move |req| {
-                    let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                    let status = if n < 1 { error_code } else { 200 };
-                    req.respond(Response::empty(StatusCode(status)))
-                        .expect("respond");
-                },
-                5,
-            );
+            let (api_base, handle) = with_statuses([error_code, 200]);
 
             let cli = test_registry_client(test_registry(api_base)).expect("client");
             let config = ReadinessConfig {
@@ -4561,7 +4105,7 @@ mod tests {
             assert_eq!(evidence.len(), 1);
             assert_eq!(evidence[0].attempt, 2);
             assert!(evidence.last().unwrap().visible);
-            handle.join().expect("join");
+            handle.assert_requests(2);
         }
     }
 
@@ -4648,22 +4192,7 @@ mod tests {
 
     #[test]
     fn backoff_version_appears_after_initial_not_found() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                // First 3 requests: 404 (not published yet), then 200 (appeared)
-                let status = if n < 3 { 404 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            6,
-        );
+        let (api_base, handle) = with_statuses([404, 404, 404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4687,19 +4216,14 @@ mod tests {
             assert!(!e.visible, "should be not-found before appearing");
         }
         assert!(evidence[3].visible, "should become visible on 4th attempt");
-        handle.join().expect("join");
+        handle.assert_requests(4);
     }
 
     // ── 5. Crate names with hyphens vs underscores ───────────────────
 
     #[test]
     fn index_path_normalizes_hyphens_and_underscores_independently() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
 
         // Hyphens and underscores produce distinct paths (Cargo treats them differently in index)
         let hyphen_path = cli.calculate_index_path("my-crate-lib");
@@ -4776,12 +4300,7 @@ mod tests {
 
     #[test]
     fn calculate_index_path_for_long_crate_name() {
-        let (api_base, _handle) = with_server(|req| {
-            req.respond(Response::empty(StatusCode(200)))
-                .expect("respond");
-        });
-
-        let cli = test_registry_client(test_registry(api_base)).expect("client");
+        let cli = offline_client();
         let long_name = "abcdefghijklmnopqrstuvwxyz01234567890123456789012345678901234567";
         let path = cli.calculate_index_path(long_name);
 
@@ -4846,21 +4365,7 @@ mod tests {
 
     #[test]
     fn backoff_with_prerelease_version_succeeds() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                let status = if n < 1 { 404 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            5,
-        );
+        let (api_base, handle) = with_statuses([404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -4880,7 +4385,7 @@ mod tests {
             .expect("backoff");
         assert!(visible);
         assert!(evidence.len() >= 2);
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     // ── 8. Empty owner list ──────────────────────────────────────────
@@ -4980,22 +4485,7 @@ mod tests {
 
     #[test]
     fn backoff_poll_interval_increases_between_attempts() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
-
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                // Return 404 for first 3 requests, then 200
-                let status = if n < 3 { 404 } else { 200 };
-                req.respond(Response::empty(StatusCode(status)))
-                    .expect("respond");
-            },
-            6,
-        );
+        let (api_base, handle) = with_statuses([404, 404, 404, 200]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -5026,18 +4516,12 @@ mod tests {
         assert_eq!(evidence[1].delay_before, Duration::from_millis(10));
         assert_eq!(evidence[2].delay_before, Duration::from_millis(20));
         assert_eq!(evidence[3].delay_before, Duration::from_millis(40));
-        handle.join().expect("join");
+        handle.assert_requests(4);
     }
 
     #[test]
     fn backoff_total_elapsed_time_respects_max_total_wait() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                req.respond(Response::empty(StatusCode(404)))
-                    .expect("respond");
-            },
-            30,
-        );
+        let (api_base, handle) = with_statuses([404]);
 
         let cli = test_registry_client(test_registry(api_base)).expect("client");
         let max_wait = Duration::from_millis(200);
@@ -5054,7 +4538,7 @@ mod tests {
         };
 
         let start = Instant::now();
-        let (visible, _evidence) = cli
+        let (visible, evidence) = cli
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect("backoff");
         let elapsed = start.elapsed();
@@ -5067,7 +4551,7 @@ mod tests {
             elapsed,
             max_wait
         );
-        handle.join().expect("join");
+        handle.assert_requests(evidence.len());
     }
 
     #[test]
@@ -5212,26 +4696,18 @@ mod tests {
     /// again (because no etag means no `If-None-Match` header is sent).
     #[test]
     fn index_200_without_etag_does_not_send_if_none_match_next_call() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let cache_dir = tempfile::tempdir().expect("tempdir");
-        let saw_inm = Arc::new(AtomicBool::new(false));
-        let saw_inm_clone = saw_inm.clone();
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let inm_present = req.headers().iter().any(|h| h.field.equiv("If-None-Match"));
-                if inm_present {
-                    saw_inm_clone.store(true, Ordering::SeqCst);
-                }
-                // Always 200 with body and NO ETag header.
-                let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
-                    .with_status_code(StatusCode(200));
-                req.respond(resp).expect("respond");
-            },
-            2,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            assert!(
+                !req.headers().iter().any(|h| h.field.equiv("If-None-Match")),
+                "must not send a validator when the server supplied none"
+            );
+            // Always 200 with body and NO ETag header.
+            let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
+                .with_status_code(StatusCode(200));
+            req.respond(resp).expect("respond");
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base))
             .expect("client")
@@ -5240,12 +4716,7 @@ mod tests {
         assert!(cli.check_index_visibility("demo", "1.0.0").expect("1st"));
         assert!(cli.check_index_visibility("demo", "1.0.0").expect("2nd"));
 
-        // No ETag was ever stored, so no If-None-Match header should be sent.
-        assert!(
-            !saw_inm.load(Ordering::SeqCst),
-            "client should not send If-None-Match without a stored ETag"
-        );
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     /// `is_version_visible_with_backoff` with `enabled=false` and the
@@ -5327,30 +4798,19 @@ mod tests {
     /// match arm of the `Both` branch.
     #[test]
     fn both_mode_prefer_index_true_returns_immediately_when_index_visible() {
-        use std::sync::Arc;
-        use std::sync::Mutex;
-
-        let urls = Arc::new(Mutex::new(Vec::<String>::new()));
-        let urls_clone = urls.clone();
         let index_content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                urls_clone.lock().unwrap().push(url.clone());
-                if url.contains("/api/v1/crates/") {
-                    // Should NOT be called — but respond defensively.
-                    req.respond(Response::empty(StatusCode(200)))
-                        .expect("respond");
-                } else {
-                    req.respond(
-                        Response::from_string(index_content).with_status_code(StatusCode(200)),
-                    )
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                // Should NOT be called — but respond defensively.
+                req.respond(Response::empty(StatusCode(200)))
                     .expect("respond");
-                }
-            },
-            1,
-        );
+            } else {
+                req.respond(Response::from_string(index_content).with_status_code(StatusCode(200)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -5371,13 +4831,7 @@ mod tests {
         assert!(visible);
         assert_eq!(evidence.len(), 1);
 
-        let recorded = urls.lock().unwrap().clone();
-        // Only index should have been called — no API fallback.
-        assert!(
-            recorded.iter().all(|u| !u.contains("/api/v1/crates/")),
-            "API fallback should not be invoked when index returns Ok(true); urls={recorded:?}"
-        );
-        handle.join().expect("join");
+        assert_eq!(handle.paths(), ["/de/mo/demo"], "no API fallback");
     }
 
     /// A real HTTP 401 response remains a graceful not-verified result.
@@ -5395,44 +4849,33 @@ mod tests {
     }
 
     /// Backoff loop with cache_dir enabled and `Index` method: the
-    /// internal cache I/O (write on first 200, read on 304) is exercised
+    /// internal cache I/O (writing two responses with distinct ETags) is exercised
     /// through multiple polling rounds. Different from the existing
     /// `index_mode_backoff_uses_cached_content_on_304` because we cap at
     /// `max_delay = poll_interval` — exercising the
     /// `exponential_delay.min(config.max_delay)` capped-equal branch.
     #[test]
     fn backoff_index_mode_with_capped_max_delay_equal_to_poll_interval() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU32, Ordering};
-
         let cache_dir = tempfile::tempdir().expect("tempdir");
-        let counter = Arc::new(AtomicU32::new(0));
-        let counter_clone = counter.clone();
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let n = counter_clone.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    // First request: full content WITHOUT the target version.
-                    let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"0.5.0\"}\n")
-                        .with_status_code(StatusCode(200))
-                        .with_header(
-                            tiny_http::Header::from_bytes("ETag", "\"v1\"").expect("header"),
-                        );
-                    req.respond(resp).expect("respond");
-                } else {
-                    // Subsequent requests: include the target version.
-                    let resp =
+        let (api_base, handle) = with_multi_server(|n, req| {
+            if n == 0 {
+                // First request: full content WITHOUT the target version.
+                let resp = Response::from_string("{\"name\":\"demo\",\"vers\":\"0.5.0\"}\n")
+                    .with_status_code(StatusCode(200))
+                    .with_header(tiny_http::Header::from_bytes("ETag", "\"v1\"").expect("header"));
+                req.respond(resp).expect("respond");
+            } else {
+                // Subsequent requests: include the target version.
+                let resp =
                         Response::from_string("{\"name\":\"demo\",\"vers\":\"0.5.0\"}\n{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n")
                             .with_status_code(StatusCode(200))
                             .with_header(
                                 tiny_http::Header::from_bytes("ETag", "\"v2\"").expect("header"),
                             );
-                    req.respond(resp).expect("respond");
-                }
-            },
-            2,
-        );
+                req.respond(resp).expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base))
             .expect("client")
@@ -5455,10 +4898,11 @@ mod tests {
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect("backoff");
         assert!(visible);
-        assert!(evidence.len() >= 2);
+        assert_eq!(evidence.len(), 2);
+        assert_eq!(evidence[1].delay_before, config.max_delay);
         assert!(!evidence[0].visible);
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     /// Index file fetch where the cache file's parent directory creation
@@ -5513,20 +4957,17 @@ mod tests {
     /// observation takes precedence over the index's negative observation.
     #[test]
     fn both_mode_prefer_index_with_index_404_uses_api_fallback() {
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                if url.contains("/api/v1/crates/") {
-                    req.respond(Response::empty(StatusCode(200)))
-                        .expect("respond");
-                } else {
-                    // A negative index observation still permits a positive API result.
-                    req.respond(Response::empty(StatusCode(404)))
-                        .expect("respond");
-                }
-            },
-            2,
-        );
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                req.respond(Response::empty(StatusCode(200)))
+                    .expect("respond");
+            } else {
+                // A negative index observation still permits a positive API result.
+                req.respond(Response::empty(StatusCode(404)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -5546,7 +4987,7 @@ mod tests {
             .expect("backoff");
         assert!(visible);
         assert!(!evidence.is_empty());
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     /// `is_version_visible_with_backoff` with `Both` and `prefer_index =
@@ -5556,22 +4997,17 @@ mod tests {
     fn both_mode_prefer_api_with_api_500_uses_index_fallback() {
         let index_content = "{\"name\":\"demo\",\"vers\":\"1.0.0\"}\n";
 
-        let (api_base, handle) = with_multi_server(
-            move |req| {
-                let url = req.url().to_string();
-                if url.contains("/api/v1/crates/") {
-                    // The API is unknown; a positive index can still prove publication.
-                    req.respond(Response::empty(StatusCode(500)))
-                        .expect("respond");
-                } else {
-                    req.respond(
-                        Response::from_string(index_content).with_status_code(StatusCode(200)),
-                    )
+        let (api_base, handle) = with_multi_server(move |_, req| {
+            let url = req.url().to_string();
+            if url.contains("/api/v1/crates/") {
+                // The API is unknown; a positive index can still prove publication.
+                req.respond(Response::empty(StatusCode(500)))
                     .expect("respond");
-                }
-            },
-            2,
-        );
+            } else {
+                req.respond(Response::from_string(index_content).with_status_code(StatusCode(200)))
+                    .expect("respond");
+            }
+        });
 
         let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
@@ -5592,7 +5028,7 @@ mod tests {
         assert!(visible);
         assert!(!evidence.is_empty());
         assert!(evidence.last().unwrap().visible);
-        handle.join().expect("join");
+        handle.assert_requests(2);
     }
 
     /// Index visibility check against an endpoint that returns an unexpected
@@ -6290,19 +5726,12 @@ mod tests {
 
     #[test]
     fn unknown_observation_transport_timeout_is_not_absence() {
-        let server = Server::http("127.0.0.1:0").expect("server");
-        let base = format!("http://{}", server.server_addr());
-        let worker = thread::spawn(move || {
-            let request = server
-                .recv_timeout(Duration::from_secs(2))
-                .expect("request wait")
-                .expect("request");
-            thread::sleep(Duration::from_millis(100));
-            let _ = request.respond(Response::empty(StatusCode(404)));
-        });
+        let (base, finish) = crate::test_server::stalled_server("/api/v1/crates/demo/1.0.0");
         let mut cli = test_registry_client(test_registry(base)).expect("client");
+        // Let the loopback request reach the server even during parallel builds.
+        // The server deliberately holds it past the client deadline.
         cli.http = Client::builder()
-            .timeout(Duration::from_millis(20))
+            .timeout(Duration::from_millis(250))
             .no_proxy()
             .build()
             .expect("bounded test client");
@@ -6311,8 +5740,12 @@ mod tests {
         let error = cli
             .is_version_visible_with_backoff("demo", "1.0.0", &cfg)
             .expect_err("timeout must be unknown");
-        assert!(error.downcast_ref::<ReadinessObservationError>().is_some());
-        worker.join().expect("server");
+        finish();
+        let timeout = error
+            .downcast_ref::<ReadinessObservationError>()
+            .expect("unknown observation");
+        assert_eq!(timeout.attempts(), 1);
+        assert!(timeout.evidence().is_empty());
     }
 
     #[test]
@@ -6362,22 +5795,19 @@ mod tests {
         // validator. A 304 must not turn those stale bytes into absence proof.
         std::fs::write(&path, r#"{"name":"demo","vers":"0.9.0"}"#).expect("old cache");
         std::fs::write(path.with_extension("etag"), "\"new-version\"").expect("new validator");
-        let (base, worker) = with_multi_server(
-            |request| {
-                let conditional = request
-                    .headers()
-                    .iter()
-                    .any(|header| header.field.equiv("If-None-Match"));
-                let response = if conditional {
-                    Response::from_string("").with_status_code(StatusCode(304))
-                } else {
-                    Response::from_string(r#"{"name":"demo","vers":"1.0.0"}"#)
-                        .with_status_code(StatusCode(200))
-                };
-                request.respond(response).expect("response");
-            },
-            2,
-        );
+        let (base, handle) = with_multi_server(|_, request| {
+            let conditional = request
+                .headers()
+                .iter()
+                .any(|header| header.field.equiv("If-None-Match"));
+            let response = if conditional {
+                Response::from_string("").with_status_code(StatusCode(304))
+            } else {
+                Response::from_string(r#"{"name":"demo","vers":"1.0.0"}"#)
+                    .with_status_code(StatusCode(200))
+            };
+            request.respond(response).expect("response");
+        });
         let cli = test_registry_client(test_registry_with_index(base))
             .expect("client")
             .with_cache_dir(td.path().to_path_buf());
@@ -6388,6 +5818,6 @@ mod tests {
                 .expect("fresh positive")
                 .0
         );
-        worker.join().expect("server");
+        handle.assert_requests(2);
     }
 }

@@ -1131,17 +1131,16 @@ mod tests {
 
     #[test]
     fn timeout_triggers_on_slow_server() {
-        let (server, base) = mock_server();
-        let handle = std::thread::spawn(move || {
-            let req = server.recv().expect("req");
-            // Sleep longer than the client timeout
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = req.respond(tiny_http::Response::from_string("{}"));
-        });
+        let (base, finish) = crate::test_server::stalled_server("/api/v1/crates/slow");
         let client = test_client(&base).with_timeout(Duration::from_millis(200));
-        let result = client.crate_exists("slow");
-        assert!(result.is_err());
-        handle.join().expect("join");
+        let error = client.crate_exists("slow").expect_err("expected timeout");
+        finish();
+        assert!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout),
+            "{error:#}"
+        );
     }
 
     // ── connection error ─────────────────────────────────────────────

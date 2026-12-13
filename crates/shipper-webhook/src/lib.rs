@@ -313,6 +313,10 @@ pub fn publish_failure_payload(package: &str, version: &str, error: &str) -> Web
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1483,11 +1487,8 @@ mod tests {
 
         // -- Timeout behavior --
 
-        #[test]
-        fn send_webhook_timeout_with_slow_server() {
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let addr = server.server_addr().to_ip().unwrap();
-
+        fn slow_webhook() -> (WebhookConfig, WebhookPayload, impl FnOnce()) {
+            let (addr, finish) = crate::support::stalled_server();
             let config = WebhookConfig {
                 url: format!("http://{addr}/slow"),
                 timeout_secs: 1,
@@ -1497,51 +1498,25 @@ mod tests {
                 message: "timeout test".to_string(),
                 ..Default::default()
             };
+            (config, payload, finish)
+        }
 
-            let handle = std::thread::spawn(move || {
-                let req = server.recv().unwrap();
-                // Delay longer than the client timeout
-                std::thread::sleep(Duration::from_secs(3));
-                let response = tiny_http::Response::from_string("too late");
-                let _ = req.respond(response);
-            });
-
-            let result = send_webhook(&config, &payload);
-            assert!(result.is_err());
-            let err_msg = format!("{:#}", result.unwrap_err());
-            assert!(
-                err_msg.contains("timed out")
-                    || err_msg.contains("timeout")
-                    || err_msg.contains("Timeout")
-                    || err_msg.contains("operation")
-            );
-            handle.join().unwrap();
+        #[test]
+        fn send_webhook_timeout_with_slow_server() {
+            let (config, payload, finish) = slow_webhook();
+            let error = send_webhook(&config, &payload).expect_err("timeout");
+            finish();
+            assert_eq!(error.to_string(), "webhook delivery failed: timeout");
         }
 
         #[tokio::test]
         async fn send_webhook_async_timeout_with_slow_server() {
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let addr = server.server_addr().to_ip().unwrap();
-
-            let config = WebhookConfig {
-                url: format!("http://{addr}/slow"),
-                timeout_secs: 1,
-                ..Default::default()
-            };
-            let payload = WebhookPayload {
-                message: "async timeout test".to_string(),
-                ..Default::default()
-            };
-
-            let handle = std::thread::spawn(move || {
-                let req = server.recv().unwrap();
-                std::thread::sleep(Duration::from_secs(3));
-                let _ = req.respond(tiny_http::Response::from_string("too late"));
-            });
-
-            let result = send_webhook_async(&config, &payload).await;
-            assert!(result.is_err());
-            handle.join().unwrap();
+            let (config, payload, finish) = slow_webhook();
+            let error = send_webhook_async(&config, &payload)
+                .await
+                .expect_err("timeout");
+            finish();
+            assert_eq!(error.to_string(), "webhook delivery failed: timeout");
         }
 
         // -- Large payload body (>100KB) --
@@ -2683,17 +2658,25 @@ mod tests {
 
     #[test]
     fn config_zero_timeout_still_creates_client() {
+        // A zero deadline can expire before a request reaches the server.
+        // Keep the port open so a connection refusal cannot satisfy the test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("socket");
         let config = WebhookConfig {
-            url: "http://127.0.0.1:1/zero-timeout".to_string(),
+            url: format!("http://{addr}/zero-timeout"),
             timeout_secs: 0,
             ..Default::default()
         };
-        let payload = WebhookPayload {
-            message: "test".to_string(),
-            ..Default::default()
-        };
-        // Should fail (connection refused or timeout), but not panic
-        let _ = send_webhook(&config, &payload);
+        let (release, done) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done.recv_timeout(Duration::from_secs(5))
+                .expect("zero deadline");
+            drop(listener);
+        });
+        let error = send_webhook(&config, &WebhookPayload::default()).expect_err("timeout");
+        let _ = release.send(());
+        worker.join().expect("listener");
+        assert_eq!(error.to_string(), "webhook delivery failed: timeout");
     }
 
     // --- Hardened snapshot tests ---

@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::engine::test_http::{Webhooks, spawn_registry_server};
 use chrono::Utc;
 use serial_test::serial;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
 
 use super::policy::policy_effects;
 use super::publish::{emit_retry_backoff, publish_package, run_publish_level};
@@ -309,64 +309,6 @@ fn fake_cargo_path(bin_dir: &Path) -> PathBuf {
 #[cfg(not(windows))]
 fn fake_cargo_path(bin_dir: &Path) -> PathBuf {
     bin_dir.join("cargo")
-}
-
-struct TestRegistryServer {
-    base_url: String,
-    handle: std::thread::JoinHandle<()>,
-}
-
-impl TestRegistryServer {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
-fn spawn_registry_server(
-    mut routes: BTreeMap<String, Vec<(u16, String)>>,
-    expected_requests: usize,
-) -> TestRegistryServer {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-
-    let handle = std::thread::spawn(move || {
-        for request_index in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(10)) {
-                Ok(Some(request)) => request,
-                Ok(None) => panic!(
-                    "registry request {}/{} did not arrive within 10 seconds",
-                    request_index + 1,
-                    expected_requests
-                ),
-                Err(error) => panic!(
-                    "registry request {}/{} failed before receipt: {error}",
-                    request_index + 1,
-                    expected_requests
-                ),
-            };
-            let path = req.url().to_string();
-            let response = if let Some(list) = routes.get_mut(&path) {
-                if list.is_empty() {
-                    (404, "{}".to_string())
-                } else if list.len() == 1 {
-                    list[0].clone()
-                } else {
-                    list.remove(0)
-                }
-            } else {
-                (404, "{}".to_string())
-            };
-
-            let resp = Response::from_string(response.1)
-                .with_status_code(StatusCode(response.0))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-
-    TestRegistryServer { base_url, handle }
 }
 
 fn planned_workspace(workspace_root: &Path, api_base: String) -> PlannedWorkspace {
@@ -2844,37 +2786,14 @@ fn test_webhook_events_sent_on_publish() {
     // The public parallel entry point announces the run start. The outer
     // publish finalizer owns PublishCompleted so serial and parallel terminal
     // notifications stay in one place.
-    let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-    let webhook_url = format!("http://{}", webhook_server.server_addr());
-    let webhook_received = Arc::new(Mutex::new(Vec::<String>::new()));
-    let webhook_received_clone = Arc::clone(&webhook_received);
-
-    let webhook_handle = std::thread::spawn(move || {
-        if let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_secs(2)) {
-            let mut body = Vec::new();
-            let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-            let text = String::from_utf8_lossy(&body).to_string();
-            webhook_received_clone.lock().unwrap().push(text);
-            req.respond(Response::from_string("ok")).expect("respond");
-        }
-        while let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_millis(50)) {
-            let mut body = Vec::new();
-            let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-            let text = String::from_utf8_lossy(&body).to_string();
-            webhook_received_clone.lock().unwrap().push(text);
-            req.respond(Response::from_string("ok")).expect("respond");
-            if webhook_received_clone.lock().unwrap().len() > 1 {
-                break;
-            }
-        }
-    });
+    let hooks = Webhooks::listen();
 
     let ws = planned_workspace(td.path(), registry_server.base_url.clone());
     let reg = test_registry_client(&ws);
     let state_dir = td.path().join(".shipper");
     let mut opts = default_opts(state_dir.clone());
     opts.webhook = shipper_webhook::WebhookConfig {
-        url: webhook_url,
+        url: hooks.url.clone(),
         ..Default::default()
     };
 
@@ -2891,14 +2810,8 @@ fn test_webhook_events_sent_on_publish() {
         },
     );
 
-    // Give the async webhook thread time to deliver
-    std::thread::sleep(Duration::from_millis(500));
-    webhook_handle.join().expect("webhook thread");
     registry_server.join();
-
-    let received = webhook_received.lock().unwrap();
-    assert_eq!(received.len(), 1, "expected only PublishStarted");
-    assert!(received[0].contains("PublishStarted") || received[0].contains("publish_started"));
+    hooks.finish(&["publish_started"]);
 }
 
 #[test]
@@ -2908,37 +2821,7 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
     let bin = td.path().join("bin");
     write_fake_tools(&bin);
 
-    let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-    let webhook_url = format!("http://{}", webhook_server.server_addr());
-    let webhook_received = Arc::new(Mutex::new(Vec::<String>::new()));
-    let webhook_received_clone = Arc::clone(&webhook_received);
-    let webhook_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let webhook_done_clone = std::sync::Arc::clone(&webhook_done);
-    let (release_webhooks, await_publish) = std::sync::mpsc::channel();
-
-    let webhook_handle = std::thread::spawn(move || {
-        // A valid late-delivery schedule: neither scheduler may require this
-        // notification endpoint to accept requests before returning success.
-        await_publish
-            .recv_timeout(Duration::from_secs(5))
-            .expect("publish schedulers must finish before webhook delivery");
-        let mut total = 0usize;
-        while !webhook_done_clone.load(std::sync::atomic::Ordering::Acquire) {
-            if let Ok(Some(mut req)) = webhook_server.recv_timeout(Duration::from_millis(100)) {
-                let mut body = Vec::new();
-                let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                let text = String::from_utf8_lossy(&body).to_string();
-                webhook_received_clone.lock().unwrap().push(text);
-                total = total.saturating_add(1);
-                req.respond(Response::from_string("down").with_status_code(StatusCode(503)))
-                    .expect("respond");
-                if total >= 8 {
-                    break;
-                }
-            }
-        }
-    });
-
+    let (hooks, release_webhooks) = Webhooks::deferred_failure();
     let registry_server = spawn_registry_server(
         BTreeMap::from([(
             "/api/v1/crates/demo/0.1.0".to_string(),
@@ -2958,7 +2841,7 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
     fs::create_dir_all(&state_dir_seq).expect("mkdir");
     let mut opts_seq = default_opts(state_dir_seq.clone());
     opts_seq.webhook = shipper_webhook::WebhookConfig {
-        url: webhook_url.clone(),
+        url: hooks.url.clone(),
         ..Default::default()
     };
     opts_seq.readiness.enabled = false;
@@ -2974,7 +2857,7 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
     fs::create_dir_all(&state_dir_par).expect("mkdir");
     let mut opts_par = default_opts(state_dir_par.clone());
     opts_par.webhook = shipper_webhook::WebhookConfig {
-        url: webhook_url,
+        url: hooks.url.clone(),
         ..Default::default()
     };
     opts_par.readiness.enabled = false;
@@ -3032,50 +2915,19 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
     );
 
     release_webhooks.send(()).expect("release webhook fixture");
-    // Delivery guards are registered before detached threads are spawned. Both
-    // schedulers have returned, so zero now means every queued sender finished;
-    // keep the HTTP fixture alive until then instead of racing its shutdown.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while crate::webhook::active_test_deliveries() != 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let remaining_deliveries = crate::webhook::active_test_deliveries();
-    webhook_done.store(true, std::sync::atomic::Ordering::Release);
     registry_server.join();
-    webhook_handle.join().expect("webhook thread");
-    assert_eq!(
-        remaining_deliveries, 0,
-        "all queued webhook attempts must finish before checking delivery counts"
-    );
-
-    let received = webhook_received.lock().unwrap();
-    assert_eq!(
-        received.len(),
-        4,
-        "each scheduler must attempt its run-start and package-success notifications"
-    );
-    let mut counts = BTreeMap::<String, usize>::new();
-    for body in received.iter() {
-        let payload: shipper_webhook::WebhookPayload =
-            serde_json::from_str(body).expect("complete webhook payload");
-        let event = payload.extra["legacy"]["event"]
-            .as_str()
-            .expect("typed notification kind");
-        *counts.entry(event.to_string()).or_default() += 1;
-    }
-    assert_eq!(
-        counts,
-        BTreeMap::from([
-            ("publish_started".to_string(), 2),
-            ("publish_succeeded".to_string(), 2),
-        ])
-    );
+    hooks.finish(&[
+        "publish_started",
+        "publish_succeeded",
+        "publish_started",
+        "publish_succeeded",
+    ]);
 }
 
 #[test]
 #[serial]
 fn test_public_publish_webhook_counts_match_between_modes() {
-    fn run_case(root: &Path, parallel: bool) -> Vec<String> {
+    fn run_case(root: &Path, parallel: bool) {
         let bin = root.join("bin");
         write_fake_tools(&bin);
         let registry_server = spawn_registry_server(
@@ -3085,48 +2937,7 @@ fn test_public_publish_webhook_counts_match_between_modes() {
             )]),
             2,
         );
-        let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-        let webhook_url = format!("http://{}", webhook_server.server_addr());
-        let received = Arc::new(Mutex::new(Vec::<String>::new()));
-        let received_by_server = Arc::clone(&received);
-        let webhook_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let webhook_done_by_server = Arc::clone(&webhook_done);
-        let webhook_handle = std::thread::spawn(move || {
-            while !webhook_done_by_server.load(std::sync::atomic::Ordering::Acquire) {
-                if let Ok(Some(mut request)) =
-                    webhook_server.recv_timeout(Duration::from_millis(50))
-                {
-                    let mut body = Vec::new();
-                    std::io::Read::read_to_end(request.as_reader(), &mut body)
-                        .expect("read webhook body");
-                    received_by_server
-                        .lock()
-                        .expect("webhook bodies lock")
-                        .push(String::from_utf8_lossy(&body).to_string());
-                    request
-                        .respond(Response::from_string("ok"))
-                        .expect("respond to webhook");
-                }
-            }
-            let drain_deadline = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < drain_deadline {
-                if let Ok(Some(mut request)) =
-                    webhook_server.recv_timeout(Duration::from_millis(50))
-                {
-                    let mut body = Vec::new();
-                    std::io::Read::read_to_end(request.as_reader(), &mut body)
-                        .expect("read webhook body");
-                    received_by_server
-                        .lock()
-                        .expect("webhook bodies lock")
-                        .push(String::from_utf8_lossy(&body).to_string());
-                    request
-                        .respond(Response::from_string("ok"))
-                        .expect("respond to webhook");
-                }
-            }
-        });
-
+        let hooks = Webhooks::listen();
         let ws = planned_workspace(root, registry_server.base_url.clone());
         let state_dir = root.join(".shipper");
         let mut opts = default_opts(state_dir);
@@ -3134,7 +2945,7 @@ fn test_public_publish_webhook_counts_match_between_modes() {
         opts.readiness.enabled = false;
         opts.max_attempts = 1;
         opts.webhook = shipper_webhook::WebhookConfig {
-            url: webhook_url,
+            url: hooks.url.clone(),
             ..Default::default()
         };
         opts.registry_policies.insert(
@@ -3165,116 +2976,28 @@ fn test_public_publish_webhook_counts_match_between_modes() {
             },
         );
 
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while crate::webhook::active_test_deliveries() != 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(
-            crate::webhook::active_test_deliveries(),
-            0,
-            "all webhook senders must finish before count assertions"
-        );
-        webhook_done.store(true, std::sync::atomic::Ordering::Release);
         registry_server.join();
-        webhook_handle.join().expect("webhook thread");
-        Arc::try_unwrap(received)
-            .expect("webhook capture has one owner")
-            .into_inner()
-            .expect("webhook bodies lock")
-    }
-
-    fn webhook_event_count(bodies: &[String], event: &str) -> usize {
-        bodies
-            .iter()
-            .filter(|body| body.contains(&format!("\"{event}\"")))
-            .count()
+        // Delivery order is asynchronous. Both modes must send exactly the
+        // same three semantic events, once each.
+        hooks.finish(&["publish_started", "publish_succeeded", "publish_completed"]);
     }
 
     let td = tempdir().expect("tempdir");
-    let sequential = run_case(&td.path().join("sequential"), false);
-    let parallel = run_case(&td.path().join("parallel"), true);
-    for (mode, bodies) in [("sequential", &sequential), ("parallel", &parallel)] {
-        assert_eq!(
-            bodies.len(),
-            3,
-            "{mode}: expected one start, package, and completion webhook: {bodies:?}"
-        );
-        assert_eq!(
-            webhook_event_count(bodies, "publish_started"),
-            1,
-            "{mode}: run-start webhook count"
-        );
-        assert_eq!(
-            webhook_event_count(bodies, "publish_succeeded"),
-            1,
-            "{mode}: package-success webhook count"
-        );
-        assert_eq!(
-            webhook_event_count(bodies, "publish_completed"),
-            1,
-            "{mode}: run-completion webhook count"
-        );
-    }
-
-    let sequential_events = sequential
-        .iter()
-        .map(|body| {
-            ["publish_started", "publish_succeeded", "publish_completed"]
-                .into_iter()
-                .find(|event| body.contains(&format!("\"{event}\"")))
-                .expect("known webhook event")
-        })
-        .collect::<Vec<_>>();
-    let parallel_events = parallel
-        .iter()
-        .map(|body| {
-            ["publish_started", "publish_succeeded", "publish_completed"]
-                .into_iter()
-                .find(|event| body.contains(&format!("\"{event}\"")))
-                .expect("known webhook event")
-        })
-        .collect::<Vec<_>>();
-    let mut sequential_events = sequential_events;
-    let mut parallel_events = parallel_events;
-    sequential_events.sort_unstable();
-    parallel_events.sort_unstable();
-    assert_eq!(
-        sequential_events, parallel_events,
-        "sequential and parallel webhook event multisets"
-    );
+    run_case(&td.path().join("sequential"), false);
+    run_case(&td.path().join("parallel"), true);
 }
 
 #[test]
 #[serial]
 fn test_publish_preparation_failure_emits_no_start_webhook() {
     let td = tempdir().expect("tempdir");
-    let webhook_server = Server::http("127.0.0.1:0").expect("webhook server");
-    let webhook_url = format!("http://{}", webhook_server.server_addr());
-    let received = Arc::new(Mutex::new(Vec::<String>::new()));
-    let received_by_server = Arc::clone(&received);
-    let webhook_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let webhook_done_by_server = Arc::clone(&webhook_done);
-    let webhook_handle = std::thread::spawn(move || {
-        while !webhook_done_by_server.load(std::sync::atomic::Ordering::Acquire) {
-            if let Ok(Some(mut request)) = webhook_server.recv_timeout(Duration::from_millis(50)) {
-                let mut body = Vec::new();
-                std::io::Read::read_to_end(request.as_reader(), &mut body)
-                    .expect("read webhook body");
-                received_by_server
-                    .lock()
-                    .expect("webhook bodies lock")
-                    .push(String::from_utf8_lossy(&body).to_string());
-                request
-                    .respond(Response::from_string("unexpected webhook"))
-                    .expect("respond to webhook");
-            }
-        }
-    });
-    let ws = planned_workspace(td.path(), "http://127.0.0.1:9".to_string());
+    let hooks = Webhooks::listen();
+    let registry = spawn_registry_server(BTreeMap::new(), 0);
+    let ws = planned_workspace(td.path(), registry.base_url.clone());
     let mut opts = default_opts(td.path().join(".shipper"));
     opts.resume_from = Some("missing".to_string());
     opts.webhook = shipper_webhook::WebhookConfig {
-        url: webhook_url,
+        url: hooks.url.clone(),
         ..Default::default()
     };
     let mut reporter = CollectingReporter::default();
@@ -3286,12 +3009,8 @@ fn test_publish_preparation_failure_emits_no_start_webhook() {
             .contains("resume-from package 'missing' not found"),
         "unexpected preparation error: {error:#}"
     );
-    webhook_done.store(true, std::sync::atomic::Ordering::Release);
-    webhook_handle.join().expect("webhook thread");
-    assert!(
-        received.lock().expect("webhook bodies lock").is_empty(),
-        "preparation failure must not emit a run-start webhook"
-    );
+    hooks.finish(&[]);
+    registry.join();
 }
 
 // ---------------------------------------------------------------------------
@@ -4109,7 +3828,7 @@ fn test_execution_result_all_skipped_is_success() {
 }
 
 // ---------------------------------------------------------------------------
-// Resume from nonexistent package: all levels should still be processed
+// A missing resume point skips every level.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -4119,15 +3838,7 @@ fn test_resume_from_nonexistent_skips_all_levels() {
     let bin = td.path().join("bin");
     write_fake_tools(&bin);
 
-    // Single package, already published
-    let server = spawn_registry_server(
-        BTreeMap::from([(
-            "/api/v1/crates/demo/0.1.0".to_string(),
-            vec![(200, "{}".to_string())],
-        )]),
-        0, // no requests expected (level is skipped before resume point)
-    );
-
+    let server = spawn_registry_server(BTreeMap::new(), 0);
     let ws = planned_workspace(td.path(), server.base_url.clone());
     let reg = test_registry_client(&ws);
     let state_dir = td.path().join(".shipper");
@@ -4145,17 +3856,19 @@ fn test_resume_from_nonexistent_skips_all_levels() {
                 run_publish_parallel(&ws, &opts, &mut st, &state_dir, &reg, &mut reporter)
                     .expect("parallel publish");
 
-            // The package's level is skipped (before a resume point that's never found)
-            // so it appears as a receipt from the skip path but is never actually published
+            assert!(receipts.is_empty());
+            let progress = &st.packages["demo@0.1.0"];
+            assert!(matches!(progress.state, PackageState::Pending));
+            assert_eq!(progress.attempts, 0);
             assert!(
-                receipts.is_empty() || receipts.iter().all(|r| r.duration_ms == 0),
-                "skipped-level receipts should have zero duration"
+                reporter
+                    .warns
+                    .iter()
+                    .any(|msg| msg.contains("nonexistent-pkg"))
             );
         },
     );
-    // Server receives 0 requests, no join needed for tiny_http server thread
-    // (it would block forever waiting for requests)
-    drop(server);
+    server.join();
 }
 
 // ---------------------------------------------------------------------------
@@ -5276,7 +4989,7 @@ fn test_empty_plan_produces_no_receipts() {
             assert!(receipts.is_empty(), "empty plan should produce no receipts");
         },
     );
-    drop(server);
+    server.join();
 }
 
 // ---------------------------------------------------------------------------
@@ -7452,15 +7165,9 @@ fn run_mode_parity_case(
     cargo_bin: &str,
 ) -> ModeRunOutcome {
     let (routes, expected_requests) = mode_parity_routes(scenario);
-    let server = if expected_requests == 0 {
-        None
-    } else {
-        Some(spawn_registry_server(routes, expected_requests))
-    };
-    let api_base = server
-        .as_ref()
-        .map(|s| s.base_url.clone())
-        .unwrap_or_else(|| "http://127.0.0.1:9".to_string());
+    // A discarded error from an unexpected probe must also fail a zero-call case.
+    let server = spawn_registry_server(routes, expected_requests);
+    let api_base = server.base_url.clone();
 
     let label = if parallel { "par" } else { "seq" };
     let state_dir = workspace_root.join(format!(".shipper-{label}"));
@@ -7541,9 +7248,7 @@ fn run_mode_parity_case(
     let ok = result.is_ok();
     let receipts = result.as_ref().ok().cloned().unwrap_or_default();
 
-    if let Some(server) = server {
-        server.join();
-    }
+    server.join();
 
     ModeRunOutcome {
         ok,
