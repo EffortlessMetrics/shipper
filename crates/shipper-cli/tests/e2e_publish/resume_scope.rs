@@ -96,6 +96,27 @@ impl ScopeFixture {
             "no Cargo publication is authorized by these registry-only fixtures"
         );
     }
+    // Each case must retain its own matching receipt, journal and history.
+    // Restoring just the journal strands the receipt of a later invocation.
+    fn with_prefix(
+        parallel: bool,
+        prior_event: Option<shipper_core::types::EventType>,
+    ) -> Result<Self> {
+        use shipper_core::types::Receipt;
+        let registry = spawn_bounded_registry(vec![200], 1);
+        let fixture = ScopeFixture::new(&registry.base_url, true)?;
+        let initial = fixture
+            .command(parallel, true)
+            .args(["--resume-from", "beta", "publish"])
+            .output()?;
+        ensure!(initial.status.code() == Some(2));
+        registry.finish(Duration::from_secs(2))?;
+        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
+        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
+        fixture.seed_prefix_event(&original_events, &original_receipt, prior_event)?;
+        Ok(fixture)
+    }
+
     fn seed_prefix_event(
         &self,
         original_events: &str,
@@ -548,20 +569,9 @@ fn resume_scope_parallel_includes_the_targets_whole_dependency_level() -> Result
 #[test]
 #[serial_test::serial]
 fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() -> Result<()> {
-    use shipper_core::types::{ErrorClass, EventType, Receipt, ReconciliationOutcome};
+    use shipper_core::types::{ErrorClass, EventType, ReconciliationOutcome};
 
     for parallel in [false, true] {
-        let registry = spawn_bounded_registry(vec![200], 1);
-        let fixture = ScopeFixture::new(&registry.base_url, true)?;
-        let initial = fixture
-            .command(parallel, true)
-            .args(["--resume-from", "beta", "publish"])
-            .output()?;
-        ensure!(initial.status.code() == Some(2));
-        registry.finish(Duration::from_secs(2))?;
-        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
-        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
-
         for (prior_event, state_name, action) in [
             (None, "pending", "resume"),
             (
@@ -597,7 +607,7 @@ fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() 
                 "reconcile",
             ),
         ] {
-            fixture.seed_prefix_event(&original_events, &original_receipt, prior_event)?;
+            let fixture = ScopeFixture::with_prefix(parallel, prior_event)?;
             let output = fixture
                 .command(parallel, true)
                 .args(["--resume-from", "beta", "publish"])
@@ -669,19 +679,9 @@ fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() 
 #[test]
 #[serial_test::serial]
 fn resume_scope_omitted_prefix_messages_are_not_printed() -> Result<()> {
-    use shipper_core::types::{ErrorClass, EventType, Receipt, ReconciliationOutcome};
+    use shipper_core::types::{ErrorClass, EventType, ReconciliationOutcome};
     const SECRET: &str = "OMITTED_PREFIX_SECRET_415_MUST_STAY_PRIVATE";
     for parallel in [false, true] {
-        let registry = spawn_bounded_registry(vec![200], 1);
-        let fixture = ScopeFixture::new(&registry.base_url, true)?;
-        let initial = fixture
-            .command(parallel, true)
-            .args(["--resume-from", "beta", "publish"])
-            .output()?;
-        ensure!(initial.status.code() == Some(2));
-        registry.finish(Duration::from_secs(2))?;
-        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
-        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
         for (prior_event, expected_state) in [
             (
                 EventType::PackageFailed {
@@ -701,7 +701,7 @@ fn resume_scope_omitted_prefix_messages_are_not_printed() -> Result<()> {
                 "ambiguous",
             ),
         ] {
-            fixture.seed_prefix_event(&original_events, &original_receipt, Some(prior_event))?;
+            let fixture = ScopeFixture::with_prefix(parallel, Some(prior_event))?;
             ensure!(
                 fs::read_to_string(fixture.state_dir.join("state.json"))?.contains(SECRET),
                 "the fixture must retain the sensitive payload"

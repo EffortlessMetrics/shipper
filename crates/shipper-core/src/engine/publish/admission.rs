@@ -166,6 +166,11 @@ fn load_retained_state(
             // During precheck another publisher can still be between writes.
             // Judge its retained attempt only once we own the reservation.
             ensure_upload_checkpoint_is_safe(ws, &existing, &log)?;
+            consistency::verify_retained_attempt_counts(
+                &events::events_path(state_dir),
+                &existing,
+                &log,
+            )?;
             run_observation::observe_run_with_prior_lock(state_dir, prior)?
         }
         None => run_observation::observe_run(state_dir, Some(&ws.workspace_root))?,

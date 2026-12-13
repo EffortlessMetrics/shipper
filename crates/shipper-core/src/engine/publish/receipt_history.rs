@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-use crate::state::{events, execution_state as state};
+use crate::state::{consistency, events, execution_state as state};
 use crate::types::{
     EventType, ExecutionResult, ExecutionState, PackageState, Receipt, ReleasePlan, RuntimeOptions,
 };
@@ -25,7 +25,7 @@ pub(super) enum PriorReceipt {
 // Do not run local Cargo/rustc version probes to fill a legacy fingerprint
 // during admission. This view is never written back or shown to the operator.
 fn decode(bytes: &[u8]) -> Option<Receipt> {
-    if let Ok(receipt) = serde_json::from_slice::<Receipt>(bytes) {
+    if let Ok(receipt) = state::decode_receipt(bytes) {
         return Some(receipt);
     }
     let mut legacy = serde_json::from_slice::<serde_json::Value>(bytes).ok()?;
@@ -102,12 +102,6 @@ impl<'a> JournalTail<'a> {
     }
 }
 
-fn matching_segment(dir: &Path, receipt: &Receipt) -> Result<bool> {
-    let log = events::EventLog::read_from_file(&events::events_path(dir))
-        .map_err(|_| anyhow::anyhow!("cannot verify the prior receipt against events"))?;
-    Ok(JournalTail::from_log(&log).matches(receipt))
-}
-
 /// Older versions kept the first plan ID in state across explicit
 /// overrides. Check that any newer identity is independently confirmed
 /// by the journal, before projecting it in memory for consistency checks.
@@ -181,10 +175,14 @@ impl PriorReceipt {
         );
         let prior = retained.context("a receipt requires retained execution state")?;
         super::bootstrap::validate_same_registry(&prior.registry, &receipt.registry, opts)?;
+        let path = events::events_path(dir);
+        let log = events::EventLog::read_from_file(&path)
+            .context("cannot verify the prior receipt against events")?;
         ensure!(
-            receipt.plan_id == prior.plan_id || matching_segment(dir, &receipt)?,
+            receipt.plan_id == prior.plan_id || JournalTail::from_log(&log).matches(&receipt),
             "the prior receipt disagrees with the retained plan"
         );
+        consistency::verify_retained_receipt_counts(&path, &log, prior, &receipt)?;
         // Preserve a completed receipt through a failed skip on the same
         // plan. A direct parallel call can change the plan without writing
         // a new receipt, even when its selected packages are all terminal.

@@ -114,7 +114,7 @@ fn pending_state(plan: &ReleasePlan, state: PackageState) -> ExecutionState {
             PackageProgress {
                 name: "demo".into(),
                 version: "0.1.0".into(),
-                attempts: 1,
+                attempts: u32::from(state != PackageState::Pending),
                 state,
                 last_updated_at: now,
             },
@@ -407,6 +407,47 @@ fn snapshot(root: &Path) -> Result<BTreeMap<PathBuf, Vec<u8>>> {
 }
 
 #[test]
+#[serial_test::serial]
+fn durable_status_rejects_attempt_count_drift_even_when_state_and_receipt_agree() -> Result<()> {
+    let td = tempdir()?;
+    create_workspace(td.path())?;
+    let server =
+        Server::http("127.0.0.1:0").map_err(|_| anyhow::anyhow!("bind zero-request registry"))?;
+    let base_url = format!("http://{}", server.server_addr());
+    let plan = plan(td.path(), &base_url)?;
+
+    // The journal records a terminal outcome without a Cargo attempt. Neither
+    // projection can invent a count, even if the other file repeats it.
+    for (state_count, receipt_count) in [(8, 0), (0, 8), (8, 8)] {
+        let name = format!("counts-{state_count}-{receipt_count}");
+        let dir = td.path().join(&name);
+        let (mut state, mut receipt) = terminal_evidence(&dir, &plan)?;
+        for progress in state.packages.values_mut() {
+            progress.attempts = state_count;
+        }
+        for package in &mut receipt.packages {
+            package.attempts = receipt_count;
+        }
+        save_state(&dir, &state)?;
+        write(
+            &dir.join(RECEIPT_FILE),
+            serde_json::to_vec_pretty(&receipt)?,
+        )?;
+        assert_pair(
+            td.path(),
+            &base_url,
+            &name,
+            "evidence_disagreement",
+            "stop_and_investigate",
+            &plan.plan_id,
+            Some("success"),
+        )?;
+    }
+    ensure!(server.try_recv()?.is_none());
+    Ok(())
+}
+
+#[test]
 fn durable_status_process_matrix_is_fail_closed_and_side_effect_free() -> Result<()> {
     let td = tempdir()?;
     create_workspace(td.path())?;
@@ -520,6 +561,24 @@ fn durable_status_process_matrix_is_fail_closed_and_side_effect_free() -> Result
         "resumable-state",
         "interrupted",
         "resume",
+        &plan.plan_id,
+        None,
+    )?;
+
+    // A real execution header with no package events admits Pending/0 only.
+    let mut altered = pending_state(&plan, PackageState::Pending);
+    altered
+        .packages
+        .get_mut("demo@0.1.0")
+        .context("demo")?
+        .attempts = 1;
+    save_state(&resumable, &altered)?;
+    assert_pair(
+        td.path(),
+        &base_url,
+        "resumable-state",
+        "evidence_disagreement",
+        "stop_and_investigate",
         &plan.plan_id,
         None,
     )?;

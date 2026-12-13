@@ -1,6 +1,8 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
+mod attempt_order;
+mod counts;
 mod overrides;
 
 fn two_levels(parallel: bool) -> Fixture {
@@ -68,6 +70,45 @@ fn seed_partial(fixture: &Fixture) -> Result<(Vec<u8>, PathBuf)> {
         .state_dir
         .join(format!("receipt.prior.{digest}.json"));
     Ok((bytes, archive))
+}
+
+#[test]
+#[serial]
+fn active_partial_receipt_count_drift_refuses_before_history_or_workers() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = two_levels(parallel);
+        let (bytes, _) = seed_partial(&fixture)?;
+        let mut receipt: Receipt = serde_json::from_slice(&bytes)?;
+        let later = receipt
+            .packages
+            .iter_mut()
+            .find(|p| p.name == "later-sibling")
+            .context("later-sibling")?;
+        ensure!(later.attempts == 0);
+        later.attempts = 8;
+        let forged = serde_json::to_vec(&receipt)?;
+        fs::write(state::receipt_path(&fixture.state_dir), &forged)?;
+        let archive = fixture.state_dir.join(format!(
+            "receipt.prior.{}.json",
+            hex::encode(Sha256::digest(&forged))
+        ));
+        let original = fixture.snapshot()?;
+        let mut supplied = fixture.retained()?;
+        for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+            let result = invoke(&fixture, entry, &fixture.opts, &mut supplied);
+            ensure!(
+                fixture.snapshot()? == original && !archive.exists(),
+                "{entry:?} replaced contradictory receipt"
+            );
+            ensure!(fixture.registry.hits() == 1 && fixture.cargo_calls() == 0);
+            let error = result.expect_err("a partial receipt cannot contradict retained attempts");
+            ensure!(
+                format!("{error:#}").contains("attempt count drift"),
+                "{error:#}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

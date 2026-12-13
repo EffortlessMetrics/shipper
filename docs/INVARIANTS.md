@@ -8,7 +8,7 @@ Three files in `.shipper/` carry execution data. They have a strict ordering of 
 Append-only. Every state transition emits exactly one event with timestamp, package context, and event-type-specific payload. Never replayed-and-rewritten. Never compacted (events are bounded by package count × attempt count, both small).
 
 ### `state.json` — projection
-A serialized view of the current `ExecutionState`, rewritten after every package state change. Equivalent to a fold over `events.jsonl` followed by snapshotting. Used by `shipper resume` for fast recovery without replaying the full event log.
+A serialized view of the current `ExecutionState`, rewritten after every package state change. Before resuming, Shipper checks retained evidence against the journal under the publication lock.
 
 ### `receipt.json` — summary
 Written once at end-of-run. Summarizes packages, plan, registry, environment, and event log location. Intended for CI artifacts and audit consumers.
@@ -31,6 +31,58 @@ the snapshot and any verified reconciliation projection with the current
 plan ID and equivalent index spelling. Attempts remain cumulative. A
 retained package outside the new plan must already be complete. Its
 resume skip records the omission without adding a receipt entry.
+
+### Which attempt count to compare
+
+For each `name@version`, read `package_attempted` in append order across all
+executions. The first recorded number may exceed one if older history is
+unavailable. Zero, repeated or decreasing numbers block further work, even
+when the largest number matches `attempts` in state and the active receipt.
+For ordinary Cargo attempts, compare the last number with both counts.
+A precheck that finds a version already visible can skip it at zero attempts.
+A retry that succeeds on attempt two has a cumulative count of two even if
+the current receipt's `evidence.attempts` lists just one call. Readiness and
+reconciliation poll counts measure registry observations separately.
+A Pending package with no matching journal row has zero attempts. A positive
+count in that position blocks admission even with a higher retry limit.
+Without a numbered attempt, only a conclusive `NotPublished` reconciliation
+can explain a positive historical count on a Pending package. A visibility
+check alone cannot justify another upload.
+Retryable and permanent failures with a positive count require a numbered
+attempt. A package start alone cannot justify another registry check or
+Cargo invocation for such a failure.
+
+Shipper 0.4.0 also counted another pass through its visibility loop after
+a successful upload. Replay recognizes the old Cargo output and readiness
+events followed by a timeout or the parallel runner's `readiness check failed`
+error, a matching retry schedule, wait, backoff and new readiness check.
+The old count survives without creating extra Cargo
+history. Shipper 0.4.0 omitted the receipt result, so Shipper reconstructs
+partial failure from its nonterminal receipt rows and checks that result
+against the journal. It preserves the original receipt bytes.
+
+A historical upload can predate the journal. A trusted terminal resume skip
+or recovery that only checks visibility cannot reconstruct that earlier
+count. After a timeout or an interruption, an already accepted upload can
+check visibility again without spending another attempt. This exception
+preserves its historical count and cannot prove that Cargo accepted an upload.
+A resume skip must say exactly `resume: state already published` or
+`resume: state already skipped` for the corresponding terminal state.
+The state and current receipt must agree. A later skip never resets a
+recorded attempt number.
+
+Before moving a prior receipt into history, Shipper checks its counts
+against the whole journal through the corresponding completion. A later
+execution start cannot excuse drift. If several executions share the same
+plan, start time and result, their histories must agree on the counts.
+When an old count predates the available journal, the retained state can
+confirm it only if no later numbered attempt could have changed it.
+Preserve the original files before offline recovery. Rebuilding from a
+journal that starts after an upload cannot restore that earlier count.
+
+If `shipper status --durable` reports
+`evidence_disagreement`, preserve the files and inspect the journal before
+retrying. Do not edit the counters or raise the retry limit to hide drift.
 
 ## Event order and wall-clock time
 
@@ -96,7 +148,9 @@ end of replay. The history array need not be globally chronological.
 
 ## The invariant
 
-> The set of `package_published` events in `events.jsonl` MUST equal the set of packages with `state.state == "published"` in `state.json`.
+> Published package identities in `state.json` must match the union of
+> `package_published` events and trusted `package_skipped` events with the
+> exact reason `resume: state already published`. Other skips do not count.
 
 Drift between events and state is a bug. Per [#93](https://github.com/EffortlessMetrics/shipper/issues/93), an end-of-run consistency check enforces this and emits `state_event_drift_detected` on mismatch.
 
@@ -104,7 +158,7 @@ Drift between events and state is a bug. Per [#93](https://github.com/Effortless
 
 `shipper resume` reads `state.json` to decide which packages to skip. If state.json drifts from events, resume could either re-publish duplicates (state under-reports success) or refuse to continue valid work (state over-reports success).
 
-The contract guarantees: even if `state.json` is corrupted or deleted, the run can be reconstructed from `events.jsonl` alone (per [#101](https://github.com/EffortlessMetrics/shipper/issues/101)'s state-rebuild capability).
+The [state rebuild API](https://github.com/EffortlessMetrics/shipper/issues/101) replays recorded transitions with the supplied registry identity. Fields missing from a historical journal can remain unknown. Preserve the original evidence before attempting recovery.
 
 ## Field-name caveat
 
