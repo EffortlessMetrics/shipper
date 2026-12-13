@@ -144,6 +144,20 @@ execution does not define another JSON result envelope.
 | `shipper completion <shell>` | Generate shell completion scripts | No |
 | `shipper ci <platform>` | Print a CI workflow template | No |
 
+`config init` and `config validate` use `.shipper.toml` in the current
+directory by default. To work on a separate file, use the same path for
+both commands. The parent directory must exist.
+
+```sh
+shipper config init --output "release settings.toml"
+shipper config validate --path "release settings.toml"
+```
+
+Both commands accept `-q` / `--quiet` to omit the success message.
+Initialization still creates the file and refuses to overwrite an existing
+path, even with `--force`. Failures exit nonzero and print diagnostics to
+stderr, including in quiet mode.
+
 `shipper rehearse` requires the rehearsal catalog entry to have a different
 name and a distinct normalized API/index authority from the live target. It
 also rejects `crates.io` and every `.crates.io` host regardless of URL path or

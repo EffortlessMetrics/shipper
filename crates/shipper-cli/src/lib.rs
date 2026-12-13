@@ -2021,7 +2021,7 @@ pub fn run() -> Result<std::process::ExitCode> {
 
     // Handle Config commands early (they don't need workspace plan)
     if let Some(Commands::Config(config_cmd)) = &cli.cmd {
-        run_config_with_loopback(config_cmd.clone(), cli.allow_loopback)?;
+        run_config_with_loopback(config_cmd.clone(), cli.allow_loopback, cli.quiet)?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -6831,7 +6831,7 @@ fn clean_single_dir(
     Ok(actions)
 }
 
-fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool) -> Result<()> {
+fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bool) -> Result<()> {
     match cmd {
         ConfigCommands::Init { output } => {
             let template = ShipperConfig::default_toml_template();
@@ -6855,16 +6855,27 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool) -> Result
                         output.display()
                     )
                 })?;
-            println!("Created configuration file: {}", output.display());
-            println!();
-            println!("Edit the file to customize shipper settings for your workspace.");
-            println!("Run `shipper config validate` to check the configuration.");
+            if !quiet {
+                println!("Created configuration file: {}", output.display());
+                println!();
+                println!("Edit the file to customize shipper settings for your workspace.");
+                if output == Path::new(".shipper.toml") {
+                    println!("Run `shipper config validate` to check the configuration.");
+                } else {
+                    println!(
+                        "Run `shipper config validate --path <file>` with the path shown above."
+                    );
+                }
+            }
         }
         ConfigCommands::Validate { path } => {
-            if !path.exists() {
+            if !path
+                .try_exists()
+                .with_context(|| format!("Failed to access config file: {}", path.display()))?
+            {
                 bail!(
                     "Config file not found: {}\n  \
-                     * run `shipper config init` to write a documented default there\n  \
+                     * run `shipper config init --output <file>` with that path to create a default\n  \
                      * or point at an existing file with `shipper config validate --path <file>`\n  \
                      Shipper runs fine without a config file — every setting has a default \
                      and CLI flags override both.",
@@ -6878,7 +6889,9 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool) -> Result
                 .with_context(|| {
                     format!("Configuration validation failed for {}", path.display())
                 })?;
-            println!("Configuration file is valid: {}", path.display());
+            if !quiet {
+                println!("Configuration file is valid: {}", path.display());
+            }
         }
     }
     Ok(())
@@ -8219,6 +8232,7 @@ mod tests {
                 output: config_path.clone(),
             },
             false,
+            false,
         )
         .expect("config init should succeed");
 
@@ -8276,6 +8290,7 @@ timeout = "1h"
                 path: config_path.clone(),
             },
             false,
+            false,
         )
         .expect("config validate should succeed for valid file");
     }
@@ -8297,6 +8312,7 @@ lines = 0
             ConfigCommands::Validate {
                 path: config_path.clone(),
             },
+            false,
             false,
         );
 
@@ -8322,6 +8338,7 @@ lines = 0
             ConfigCommands::Validate {
                 path: config_path.clone(),
             },
+            false,
             false,
         );
 
