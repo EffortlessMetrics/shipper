@@ -397,28 +397,51 @@ fn uses_catalog_targets(cli: &Cli) -> bool {
     )
 }
 
-// Clap has already validated option syntax, but a repeated global option on
-// the other side of the command replaces its earlier value in ArgMatches.
-// Reject this ambiguity before interpreting the surviving destination.
-fn validate_destination_occurrences(
+// Clap validates each level separately, then replaces the parent's global
+// values with the child's, even for Append. Check the original occurrences
+// before planning so a wrapper and its caller cannot silently change targets.
+fn global_package_selection(
+    command: &Command,
     args: impl Iterator<Item = std::ffi::OsString>,
-) -> std::result::Result<(), clap::Error> {
+) -> std::result::Result<Vec<String>, clap::Error> {
+    let single: BTreeSet<_> = command
+        .get_arguments()
+        .filter(|arg| arg.is_global_set() && matches!(arg.get_action(), clap::ArgAction::Set))
+        .filter_map(|arg| arg.get_long())
+        .collect();
     let mut seen = BTreeSet::new();
-    for arg in args.take_while(|arg| arg != "--") {
-        let Some(value) = arg.to_str() else { continue };
-        let flag = value.split_once('=').map_or(value, |(flag, _)| flag);
-        if matches!(
-            flag,
-            "--registry" | "--registries" | "--api-base" | "--rehearsal-registry"
-        ) && !seen.insert(flag.to_owned())
-        {
+    let mut packages = Vec::new();
+    let mut args = args.take_while(|arg| arg != "--");
+    while let Some(arg) = args.next() {
+        // Keep non-UTF-8 path values opaque. Only the ASCII flag name is
+        // compared, and errors never include the supplied value.
+        let arg = arg.to_string_lossy();
+        let Some(option) = arg.strip_prefix("--") else {
+            continue;
+        };
+        let (name, attached) = option
+            .split_once('=')
+            .map_or((option, None), |(name, value)| (name, Some(value)));
+        if name == "package" {
+            // Both forms have already passed Clap's required String parser.
+            let package = attached
+                .map(String::from)
+                .or_else(|| args.next()?.into_string().ok())
+                .ok_or_else(|| {
+                    cli_command().error(
+                        clap::error::ErrorKind::InvalidValue,
+                        "expected --package <name>",
+                    )
+                })?;
+            packages.push(package);
+        } else if single.contains(name) && !seen.insert(name.to_owned()) {
             return Err(cli_command().error(
                 clap::error::ErrorKind::ArgumentConflict,
-                format!("{flag} cannot be used multiple times"),
+                format!("--{name} cannot be used multiple times"),
             ));
         }
     }
-    Ok(())
+    Ok(packages)
 }
 
 fn validate_cli_combinations(cli: &Cli) -> std::result::Result<(), clap::Error> {
@@ -1981,17 +2004,18 @@ pub fn run() -> Result<std::process::ExitCode> {
     // help flags) so the manual Command can carry long_help-only arg scoping
     // that derive-only Cli::parse() cannot express. Return ExitCode (PR #417:
     // exit-code vocabulary) so the process can exit 2 on PartialFailure.
-    let matches = cli_command().get_matches();
-    let cli = Cli::from_arg_matches(&matches)?;
+    let mut command = cli_command();
+    let matches = command.get_matches_mut();
+    let mut cli = Cli::from_arg_matches(&matches)?;
 
     if cli.version {
         print_version(cli.verbose);
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
-    if let Err(error) = validate_destination_occurrences(std::env::args_os().skip(1))
-        .and_then(|()| validate_cli_combinations(&cli))
-    {
+    cli.packages = global_package_selection(&command, std::env::args_os().skip(1))
+        .unwrap_or_else(|error| error.exit());
+    if let Err(error) = validate_cli_combinations(&cli) {
         error.exit();
     }
 
@@ -7458,7 +7482,10 @@ mod tests {
             "--",
             "--registry=other",
         ];
-        assert!(validate_destination_occurrences(args.into_iter().map(Into::into)).is_ok());
+        assert_eq!(
+            global_package_selection(&cli_command(), args.into_iter().map(Into::into)).unwrap(),
+            ["--registry"]
+        );
     }
 
     #[test]

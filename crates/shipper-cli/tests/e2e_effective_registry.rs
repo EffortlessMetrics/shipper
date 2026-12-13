@@ -595,6 +595,121 @@ allow_loopback = true
 
 #[test]
 #[serial_test::serial]
+fn split_package_selection_preserves_the_whole_plan_and_rejects_ineligible_targets() {
+    let fixture = Fixture::new();
+    let public = LocalRegistry::new(&fixture, "crates-io");
+    let private = LocalRegistry::new(&fixture, "private-reg");
+    fixture.catalog(&public.api, &private.api);
+    let plan = |args: &[&str]| {
+        json(
+            fixture
+                .command()
+                .args(["--allow-loopback", "--registries", "private-reg"])
+                .args(args),
+        )
+    };
+    let expected = plan(&["plan", "--package", "private-only", "--package", "common"]);
+    assert_eq!(package_names(&expected), ["common", "private-only"]);
+    for args in [
+        ["--package=private-only", "plan", "--package", "common"],
+        ["--package", "private-only", "plan", "--package=common"],
+        // common alone does not pull in private-only as a dependency.
+        ["--package", "common", "plan", "--package=private-only"],
+    ] {
+        assert_eq!(plan(&args), expected);
+    }
+
+    // The private-only selection must not disappear on the public target.
+    for command in ["preflight", "publish", "resume"] {
+        fixture
+            .command()
+            .args([
+                "--allow-loopback",
+                "--registries",
+                "crates-io",
+                "--package",
+                "private-only",
+                command,
+                "--package=common",
+            ])
+            .assert()
+            .code(1)
+            .stdout(predicates::str::is_empty());
+    }
+    fixture.assert_no_execution();
+    public.assert_no_requests();
+    private.assert_no_requests();
+
+    for (command, first, last) in [
+        ("publish", "--package=common", "private-only"),
+        ("resume", "--package=private-only", "common"),
+    ] {
+        let result = json(fixture.command().args([
+            "--allow-loopback",
+            "--registries",
+            "private-reg",
+            "--verify-mode",
+            "none",
+            first,
+            command,
+            "--package",
+            last,
+        ]));
+        assert_eq!(result["plan_id"], expected["plan_id"]);
+        assert_eq!(package_names(&result), ["common", "private-only"]);
+    }
+    public.assert_no_requests();
+    let uploads = fs::read_to_string(fixture.root().join("cargo.log")).expect("publish log");
+    assert_eq!(
+        uploads.lines().count(),
+        2,
+        "resume must not re-upload: {uploads}"
+    );
+    for name in ["common", "private-only"] {
+        assert!(
+            fixture
+                .root()
+                .join("markers/private-reg")
+                .join(name)
+                .is_file()
+        );
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn repeated_global_inputs_fail_before_workspace_discovery() {
+    let fixture = Fixture::new();
+    let server = LocalRegistry::new(&fixture, "private-reg");
+    fixture.config(&server.api);
+    for (flag, first, last) in [
+        ("--manifest-path", "missing.toml", "Cargo.toml"),
+        ("--config", "missing.toml", "empty.toml"),
+        ("--state-dir", "first", "last"),
+        ("--resume-from", "private-only", "common"),
+        ("--max-attempts", "1", "2"),
+        ("--policy", "safe", "fast"),
+        ("--verify-mode", "workspace", "none"),
+    ] {
+        for command in ["plan", "publish", "resume"] {
+            fixture
+                .command()
+                .arg("--allow-loopback")
+                .args([flag, first, command])
+                .arg(format!("{flag}={last}"))
+                .assert()
+                .code(2)
+                .stdout(predicates::str::is_empty())
+                .stderr(predicates::str::contains(flag));
+        }
+    }
+    assert!(!fixture.root().join("Cargo.lock").exists());
+    fixture.assert_no_execution();
+    server.assert_no_requests();
+}
+
+#[test]
+#[serial_test::serial]
 fn repeated_global_destinations_are_rejected_across_subcommands() {
     let fixture = Fixture::new();
     for (flag, first, second) in [

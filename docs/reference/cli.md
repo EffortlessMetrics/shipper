@@ -156,6 +156,17 @@ DNS, resolved-address, account, namespace, or administrative isolation.
 
 ### Global
 
+Global options can appear before or after the command. Supply each
+single-value option once. A wrapper that sets `--manifest-path`, `--config`,
+`--state-dir` or a policy option must leave that option out of the forwarded
+arguments. Repeating it across the command exits with usage code `2` before
+workspace discovery.
+
+- `--package <name>` — repeat to select several workspace members and their
+  required workspace dependencies. Shipper combines both sides of the command.
+  For example, `shipper --package core-lib plan --package cli` selects the same
+  plan as `shipper plan --package core-lib --package cli`. Each selected name
+  must be publishable on every requested target.
 - `--config <path>` — path to a custom `.shipper.toml`
 - `--manifest-path <path>` — path to the workspace `Cargo.toml`
 - `--registry <name>` — Cargo registry name (default `crates-io`). Shipper passes
