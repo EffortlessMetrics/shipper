@@ -3,6 +3,10 @@
 //! These tests describe the expected behavior of shipper in various scenarios
 //! using Given-When-Then style documentation.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -220,43 +224,22 @@ fn path_sep() -> &'static str {
     if cfg!(windows) { ";" } else { ":" }
 }
 
-struct TestRegistry {
+fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
+    TestRegistry::new(statuses, expected_requests, "{}")
+}
+
+struct IndexRegistry {
     base_url: String,
     handle: thread::JoinHandle<()>,
 }
 
-impl TestRegistry {
+impl IndexRegistry {
     fn join(self) {
         self.handle.join().expect("join server");
     }
 }
 
-fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
-}
-
-fn spawn_index_readiness_registry(crate_name: &str, version: &str) -> TestRegistry {
+fn spawn_index_readiness_registry(crate_name: &str, version: &str) -> IndexRegistry {
     let server = Server::http("127.0.0.1:0").expect("server");
     let base_url = format!("http://{}", server.server_addr());
     let api_path = format!("/api/v1/crates/{crate_name}/{version}");
@@ -307,7 +290,7 @@ fn spawn_index_readiness_registry(crate_name: &str, version: &str) -> TestRegist
         assert_eq!(index_reads, 2, "precheck and post-upload index reads");
     });
 
-    TestRegistry { base_url, handle }
+    IndexRegistry { base_url, handle }
 }
 
 fn shipper_cmd() -> Command {
@@ -1280,7 +1263,7 @@ mod output_sanitization {
         }
         let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
 
-        let registry = spawn_registry(vec![404, 200], 4);
+        let registry = spawn_registry(vec![404, 200], 2);
 
         loopback_shipper_cmd()
             .arg("--manifest-path")

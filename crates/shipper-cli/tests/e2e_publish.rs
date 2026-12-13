@@ -21,6 +21,10 @@ mod resume_scope;
 #[path = "e2e_publish/retained_admission.rs"]
 mod retained_admission;
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -176,40 +180,8 @@ fn fake_cargo_bin_path(bin_dir: &Path) -> String {
     }
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 struct BoundedTestRegistry {
@@ -1868,6 +1840,20 @@ index_base = "{beta}"
         .expect("alpha registry completion");
     beta.finish(Duration::from_secs(2))
         .expect("beta registry completion");
+}
+
+#[test]
+#[should_panic(expected = "mock registry request count mismatch")]
+fn registry_join_rejects_a_missing_request() {
+    spawn_registry(vec![200], 1).join();
+}
+
+#[test]
+#[should_panic(expected = "mock registry request count mismatch")]
+fn registry_join_rejects_a_request_when_none_were_expected() {
+    let registry = spawn_registry(vec![200], 0);
+    send_registry_request(&registry.base_url).expect("unexpected request still gets a response");
+    registry.join();
 }
 
 #[test]

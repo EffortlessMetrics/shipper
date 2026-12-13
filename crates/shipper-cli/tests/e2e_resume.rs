@@ -3,16 +3,19 @@
 //! Tests cover: missing state, valid resume, completed state, plan mismatch,
 //! custom --state-dir, and partial publish resume.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::Path;
-use std::thread;
 use std::time::Duration;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use serial_test::serial;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
+use tiny_http::Server;
 
 #[cfg(target_os = "linux")]
 #[path = "e2e_resume/interruption.rs"]
@@ -138,40 +141,8 @@ fn fake_cargo_bin_path(bin_dir: &Path) -> String {
     }
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 fn setup_fake_cargo(td: &Path) -> (String, String, String) {
@@ -546,9 +517,7 @@ fn resume_with_all_published_state_succeeds() {
     // Single registry for both publish and resume.
     // Publish: version-check 404, readiness 200 → 2 requests
     // Resume: all packages already published in state → 0 requests
-    // Use expected_requests=3 so the server stays alive through the resume command;
-    // the extra slot times out harmlessly via recv_timeout.
-    let registry = spawn_registry(vec![404, 200], 3);
+    let registry = spawn_registry(vec![404, 200], 2);
 
     loopback_shipper_cmd()
         .arg("--manifest-path")

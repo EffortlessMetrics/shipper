@@ -45,6 +45,25 @@ cargo nextest run --workspace --all-features --locked --profile ci
 Nextest runs test binaries; it does not replace the doc-test command below.
 These commands retain the runners' normal ignored-test filters.
 
+### Running inside a Linux container
+
+Use a container init that reaps orphaned children, such as Docker's
+`--init`. Without one, even a stopped subprocess can leave a zombie in
+its process group. The [cleanup checks](failure-modes.md#unix-subprocess-cleanup)
+then correctly refuse to report an empty group.
+
+If the container is already running and Tini is installed, run the tests
+under Tini in subreaper mode. The first command checks the affected cases.
+
+```bash
+tini -s -- cargo test --locked -p shipper-core --lib -- \
+  ops::process::timeout::cleanup_tests cargo_publish_with_timeout_captures_timed_out_flag
+tini -s -- cargo test --workspace --all-features --locked
+```
+
+Keep the original cleanup assertions. If a failure persists, inspect the
+reported child status, process group and captured output.
+
 ### Quick default-member check
 
 ```bash
@@ -296,50 +315,56 @@ fn state_roundtrip() {
 
 ### Mock registry pattern
 
-BDD and E2E tests spin up a `tiny_http::Server` to mock the crates.io API.
-The typical pattern:
+For a CLI integration test, reuse the [loopback registry fixture](../crates/shipper-cli/tests/support/registry.rs).
+It binds an ephemeral port before returning. Pass the URL with
+`--api-base` and opt in with `--allow-loopback`. Use a temporary workspace
+and fake Cargo for any command that could publish.
+
+The [single-crate status scenario](../crates/shipper-cli/tests/bdd_workflow.rs)
+creates a package named `solo` and expects one version lookup. In that
+test binary, the setup and assertion look like this.
 
 ```rust
-use tiny_http::{Server, Response, StatusCode, Header};
-use std::thread;
+let td = tempdir().expect("tempdir");
+create_solo_workspace(td.path());
+let registry = spawn_registry(vec![404], 1);
 
-let server = Server::http("127.0.0.1:0").unwrap();
-let port = server.server_addr().to_ip().unwrap().port();
+loopback_shipper_cmd()
+    .arg("--manifest-path")
+    .arg(td.path().join("Cargo.toml"))
+    .arg("--api-base")
+    .arg(&registry.base_url)
+    .arg("status")
+    .assert()
+    .success()
+    .stdout(contains("solo@0.3.0"));
 
-// Spawn responder thread
-let handle = thread::spawn(move || {
-    while let Ok(req) = server.recv() {
-        let path = req.url().to_string();
-        let resp = if path.contains("/api/v1/crates/") {
-            Response::from_string(r#"{"errors":[{"detail":"Not Found"}]}"#)
-                .with_status_code(StatusCode(404))
-        } else {
-            Response::from_string("ok")
-        };
-        req.respond(resp).ok();
-    }
-});
-
-// Point the CLI at the mock registry
-// ... run assert_cmd with --registry-url http://127.0.0.1:{port}
+registry.join();
 ```
+
+The responses follow the supplied status list, repeating the last status
+if needed. An empty list defaults to 404. Set the expected request count to
+zero for a local refusal.
+Call `join()` after the last command to stop the server and check the
+count. An extra request slot can hide an unexpected registry call.
 
 ### CLI integration tests
 
-Use `assert_cmd::Command` to test the compiled CLI binary:
+Use `assert_cmd::cargo::cargo_bin!` with the binary built for the selected
+package. Tests in `shipper-cli` use `shipper-cli`. The installable façade
+in `shipper` provides `shipper`.
 
 ```rust
 use assert_cmd::Command;
 use predicates::str::contains;
 
 #[test]
-fn plan_shows_packages() {
-    Command::cargo_bin("shipper")
-        .unwrap()
-        .args(["plan", "--manifest-path", "fixtures/Cargo.toml"])
+fn plan_help_shows_order() {
+    Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+        .args(["plan", "--help"])
         .assert()
         .success()
-        .stdout(contains("demo@0.1.0"));
+        .stdout(contains("dependency-first"));
 }
 ```
 

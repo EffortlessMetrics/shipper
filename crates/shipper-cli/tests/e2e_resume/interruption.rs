@@ -8,7 +8,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::thread;
 use std::time::Instant;
+use tiny_http::Response;
 
 const CARGO_FIXTURE: &str = "interruption::interrupted_cargo_fixture";
 

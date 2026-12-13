@@ -5,16 +5,17 @@
 //! with backoff, fails fast on permanent errors, and preserves state for
 //! partially-successful multi-crate publishes.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -211,40 +212,8 @@ fn prepend_fake_bin(bin_dir: &Path) -> (String, String) {
     (new_path, real_cargo)
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 // ============================================================================
@@ -309,7 +278,7 @@ mod auth_failure {
         let (new_path, real_cargo) = prepend_fake_bin(&bin_dir);
 
         // Registry: version-check → 404 (not published yet)
-        let registry = spawn_registry(vec![404], 4);
+        let registry = spawn_registry(vec![404], 2);
 
         loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -387,7 +356,7 @@ mod rate_limiting {
         // Preflight sees the crate as existing (version absent, crate present)
         // so this retry-focused test does not take the crates.io first-publish
         // 10-minute backoff floor.
-        let registry = spawn_registry(vec![404, 404, 200, 404, 404], 20);
+        let registry = spawn_registry(vec![404, 404, 200, 404, 404], 5);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -505,7 +474,7 @@ mod network_timeout {
         let fake_cargo = create_fake_cargo_with_stderr(&bin_dir);
         let (new_path, real_cargo) = prepend_fake_bin(&bin_dir);
 
-        let registry = spawn_registry(vec![404], 20);
+        let registry = spawn_registry(vec![404], 4);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -708,7 +677,7 @@ mod mixed_success_failure_state {
         // Registry mock: 1st request (core pre-check) → 404,
         // 2nd request (core readiness) → 200 so core is confirmed as Published,
         // remaining requests (utils) → 404 so utils stays unverified.
-        let registry = spawn_registry(vec![404, 200, 404], 20);
+        let registry = spawn_registry(vec![404, 200, 404], 4);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -789,7 +758,7 @@ mod mixed_success_failure_state {
         let fake_cargo = create_fake_cargo_with_stderr(&bin_dir);
         let (new_path, real_cargo) = prepend_fake_bin(&bin_dir);
 
-        let registry = spawn_registry(vec![404], 20);
+        let registry = spawn_registry(vec![404], 5);
 
         loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -859,7 +828,7 @@ mod mixed_success_failure_state {
         let (new_path, real_cargo) = prepend_fake_bin(&bin_dir);
 
         let state_dir = td.path().join(".shipper");
-        let registry = spawn_registry(vec![404], 20);
+        let registry = spawn_registry(vec![404], 5);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -934,7 +903,7 @@ mod ambiguous_resolves_via_registry {
         // Registry responses:
         //   1st request (pre-publish version_exists) → 404 (not yet published)
         //   2nd request (post-failure version_exists) → 200 (version appeared)
-        let registry = spawn_registry(vec![404, 200], 10);
+        let registry = spawn_registry(vec![404, 200], 2);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
