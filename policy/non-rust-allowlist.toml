@@ -470,6 +470,17 @@ created = "2026-07-18"
 review_after = "2026-10-18"
 
 [[file]]
+path = "scripts/ci/check-source-guards.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Check scoped runner declarations and direct Rust layer imports on both runner types with the standard library and rejecting fixtures."
+covered_by = [".github/workflows/runner-routing-guard.yml", ".github/workflows/architecture-guard.yml", "python3 scripts/ci/check-source-guards.py runners --test"]
+created = "2026-12-13"
+review_after = "2027-03-13"
+
+[[file]]
 path = "scripts/ci/check-full-ci-hosted.py"
 kind = "ci_policy_script"
 surface = "ci"

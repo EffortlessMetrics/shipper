@@ -6,20 +6,30 @@ on:
     paths:
       - 'crates/shipper-core/src/**'
       - 'crates/shipper/src/**'
+      - '.github/workflows/architecture-guard.yml'
+      - 'scripts/ci/no-bare-self-hosted.sh'
+      - 'scripts/ci/check-source-guards.py'
   push:
     branches: [main]
     paths:
       - 'crates/shipper-core/src/**'
       - 'crates/shipper/src/**'
+      - '.github/workflows/architecture-guard.yml'
+      - 'scripts/ci/no-bare-self-hosted.sh'
+      - 'scripts/ci/check-source-guards.py'
+
+permissions:
+  contents: read
 
 jobs:
   layer-imports:
     name: forbid upward layer imports
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.repository != 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on:
       group: em-ci-nano
       labels: [self-hosted, linux, x64, em-ci, cx23, ci-nano, trusted-pr]
-    steps:
+    timeout-minutes: 5
+    steps: &layer_steps
       - uses: actions/checkout@v7.0.1
 
       - name: check runner routing policy
@@ -34,49 +44,20 @@ jobs:
       #
       # Layers live in `crates/shipper-core/src/` after the #95 split.
       - name: check ops/ does not import upward
-        run: |
-          set -e
-          if [ ! -d crates/shipper-core/src/ops ]; then
-            echo "ops/ layer not yet scaffolded — skipping."
-            exit 0
-          fi
-          if rg -n --glob '*.rs' 'use crate::(engine|plan|state|runtime)::' crates/shipper-core/src/ops/; then
-            echo "::error::ops/ layer must not import from engine, plan, state, or runtime"
-            exit 1
-          fi
+        run: python3 scripts/ci/check-source-guards.py ops
 
       - name: check runtime/ does not import upward
-        run: |
-          set -e
-          if [ ! -d crates/shipper-core/src/runtime ]; then
-            echo "runtime/ layer not yet scaffolded — skipping."
-            exit 0
-          fi
-          if rg -n --glob '*.rs' 'use crate::(engine|plan|state)::' crates/shipper-core/src/runtime/; then
-            echo "::error::runtime/ layer must not import from engine, plan, or state"
-            exit 1
-          fi
+        run: python3 scripts/ci/check-source-guards.py runtime
 
       - name: check state/ does not import upward
-        run: |
-          set -e
-          if [ ! -d crates/shipper-core/src/state ]; then
-            echo "state/ layer not yet scaffolded — skipping."
-            exit 0
-          fi
-          if rg -n --glob '*.rs' 'use crate::(engine|plan)::' crates/shipper-core/src/state/; then
-            echo "::error::state/ layer must not import from engine or plan"
-            exit 1
-          fi
+        run: python3 scripts/ci/check-source-guards.py state
 
       - name: check plan/ does not import upward
-        run: |
-          set -e
-          if [ ! -d crates/shipper-core/src/plan ]; then
-            echo "plan/ layer not yet scaffolded — skipping."
-            exit 0
-          fi
-          if rg -n --glob '*.rs' 'use crate::engine::' crates/shipper-core/src/plan/; then
-            echo "::error::plan/ layer must not import from engine"
-            exit 1
-          fi
+        run: python3 scripts/ci/check-source-guards.py plan
+
+  layer-imports-hosted:
+    name: forbid upward layer imports (GitHub-hosted)
+    if: github.repository == 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps: *layer_steps

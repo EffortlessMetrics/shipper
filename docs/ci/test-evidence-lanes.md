@@ -15,7 +15,7 @@ Scheduled: weekly broad CI / crypto / mutation; nightly fuzz campaigns
 Release: publish / readiness / security proof must be clean to ship
 ```
 
-`ripr` is the PR-time exposure filter: static mutation-exposure analysis that asks whether changed behavior appears exposed to a meaningful test oracle. It does not run mutants. Full mutation testing is the runtime backstop and belongs in label-gated PRs, weekly schedule, and release lanes — never the default PR hot path.
+The `ripr` pilot analyzes test coverage of behavior across the checkout. Its static findings may predate the PR. It does not run mutants. Full mutation testing is the runtime backstop and belongs in label-gated PRs, weekly schedule, and release lanes — never the default PR hot path.
 
 ## Workflow Inventory
 
@@ -24,7 +24,7 @@ this inventory aligned when workflows are added, removed, or retargeted.
 
 | Workflow | Trigger | Lane | Required for merge? |
 |---|---|---|---|
-| `architecture-guard.yml` | `push` + `pull_request` | Every PR | Advisory in swarm branch protection |
+| `architecture-guard.yml` | Path-scoped main pushes and same-repository PRs to main | Layer imports and runner labels | Advisory in swarm branch protection |
 | `runner-routing-guard.yml` | `push` + path-scoped `pull_request` + `workflow_dispatch` | Workflow routing policy guard | Advisory |
 | `em-ci-routed-rust.yml` | `push` + non-draft `pull_request` / `ready_for_review` + `merge_group` + `workflow_dispatch` | Review-forward required PR gate | Required via `Shipper Rust Small Result` after PR readiness |
 | `ci.yml` | `push` + `workflow_dispatch` + weekly `schedule` + trusted review-ready `pull_request` | Main/manual full CI + scoped hosted PR policy | Full CI on main/manual; PR policy evidence is not the default required Rust gate |
@@ -35,7 +35,7 @@ this inventory aligned when workflows are added, removed, or retargeted.
 | `native-candidate.yml` | Manual dispatch on swarm `main`, or opt-in Windows diagnostics on a branch | Locked archive execution on four matching hosts and Cargo pipe tests | Development evidence for #417 and #460 |
 | `mutation.yml` | `schedule` + `workflow_dispatch` + `pull_request` (label-gated) | Weekly + label-gated PR | Advisory |
 | `release.yml` | `push` (tags `v*.*.*`) + `workflow_dispatch` | Tag-triggered | Required (when triggered) |
-| `ripr.yml` | `pull_request` + `workflow_dispatch` | Advisory (`continue-on-error: true`) | Advisory |
+| `ripr.yml` | Path-scoped same-repository PRs and manual runs | Checkout-wide pilot with a 450-second analysis budget | Advisory |
 
 ## Required PR Gate
 
@@ -301,7 +301,7 @@ The `policy` job runs each check in blocking-allowlist mode and uploads `target/
 |---|---|---|---|
 | `coverage` | `coverage.yml` | `push` to main, dispatch, or a code-changing PR event while `coverage`/`full-ci` is present | Codecov line/branch coverage. Label-only events deliberately do not start or cancel this lane. |
 | `rust-small` | `em-ci-routed-rust.yml` | PRs, merge groups, pushes to main, dispatch | Required Rust-small PR gate with self-hosted routing and explicit fallback control. Carries `cargo fmt --check` and `cargo clippy -- -D warnings`, because `ci.yml`'s `lint` job never sees a pull request. |
-| `ripr-pilot` | `ripr.yml` | PRs touching `crates/**`, `xtask/**`, `Cargo.{toml,lock}`, `ripr.toml`, `policy/ripr-suppressions.toml`, `.github/workflows/ripr.yml`. `continue-on-error: true`. | Static mutation-exposure analysis: does the diff appear exposed to a meaningful test oracle? |
+| `ripr-pilot` or `ripr-pilot-hosted` | `ripr.yml` | PRs touching `crates/**`, `xtask/**`, `Cargo.{toml,lock}`, `ripr.toml`, `policy/ripr-suppressions.toml`, `.github/workflows/ripr.yml`. `continue-on-error: true`. | Static mutation-exposure analysis across the repository. Relate recommendations to the actual patch during review. |
 | `mutants-pr` | `mutation.yml` | PRs labeled `mutation` or `full-ci` | Runtime mutation backstop scoped to the PR's changed files via `cargo xtask mutants-pr --changed`. Blocking when it runs. |
 
 ## Scheduled
@@ -406,7 +406,7 @@ A complete evidence picture for a release requires all of the following:
 | BDD scenarios pass | `ci.yml` `bdd` on main/manual/weekly runs |
 | No panic-family debt added | `release.yml` `policy-gate` (`no-panic check --mode blocking`) |
 | Policy gates green | `ci.yml` `policy` (every xtask check in blocking-allowlist) |
-| Static exposure signal | `ripr.yml` `ripr-pilot` (advisory) |
+| Static exposure signal | [`ripr` repository pilot](ripr.md) (advisory) |
 | Mutation signal (opt-in) | `mutation.yml` `mutants-pr` (label-gated) or `mutants-weekly` |
 | Coverage signal (opt-in) | `coverage.yml` (selected by `coverage`/`full-ci` on the next code-changing PR event; dispatch independent) |
 | Publish path verified | `release.yml` `publish-crates-io` (dogfoods Shipper) |
@@ -449,6 +449,20 @@ Resolved follow-up:
   repos/EffortlessMetrics/shipper-swarm/branches/main/protection/required_status_checks`
   returned only `Shipper Rust Small Result`. The architecture guard still runs
   as PR/push evidence, but it is not a separate required status check.
+
+### Advisory evidence on review branches
+
+The architecture and `ripr` workflows share their analysis steps between
+runner types. In `EffortlessMetrics/shipper-swarm` the selected job runs on
+GitHub-hosted Ubuntu 24.04. Elsewhere the original scoped runner groups
+remain in use. The trust check excludes fork PRs from both routes.
+A skipped alternative supplies no evidence about self-hosted capacity.
+
+Run `scripts/ci/no-bare-self-hosted.sh` to check literal runner labels and the
+regression fixtures. Run `python3 scripts/ci/check-source-guards.py plan`
+for direct upward imports in the planning layer. Repeat with `ops`,
+`runtime` and `state`. These checks require Python 3 and report the number
+of files read. See [the pilot guide](ripr.md) for report verification.
 
 ### Review-ready policy proof
 

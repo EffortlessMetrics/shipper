@@ -12,6 +12,7 @@ on:
       - "**/action.yml"
       - "**/action.yaml"
       - "scripts/ci/no-bare-self-hosted.sh"
+      - "scripts/ci/check-source-guards.py"
       - "scripts/ci/normalize-routed-rust-result.py"
       - "xtask/tests/runner_guard_routing.rs"
   push:
@@ -25,6 +26,7 @@ on:
       - "**/action.yml"
       - "**/action.yaml"
       - "scripts/ci/no-bare-self-hosted.sh"
+      - "scripts/ci/check-source-guards.py"
       - "scripts/ci/normalize-routed-rust-result.py"
       - "xtask/tests/runner_guard_routing.rs"
   workflow_dispatch:
