@@ -28,7 +28,14 @@ Shipper skips that upload. A positive result can end the poll immediately.
 To establish absence, **both** sources must confirm absence in the same poll.
 
 With readiness enabled and `index` or `both` selected, Shipper also makes this
-two-source check before retrying after backoff. The precheck makes one immediate
+two-source check before retrying after backoff or on an explicit retry after
+repairing a permanent failure. If index-only reconciliation reports an
+ambiguous upload absent, Shipper checks both sources before starting a new
+attempt. A permanent failure never schedules an automatic retry. The
+API-only mode retains its previous behavior for an explicit retry of a
+permanent failure, which can start Cargo directly.
+
+The indexed precheck makes one immediate
 poll without waiting for the post-upload polling budget. If neither source
 confirms the version and one is unavailable or malformed, Shipper stops before
 starting another Cargo attempt. Check the registry and the freshness of any

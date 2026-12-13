@@ -352,9 +352,12 @@ are stored separately and a partial cache write must not authorize a retry.
 
 Before starting pending or retryable work with index checks enabled,
 the executor keeps the API safeguard and checks the selected index.
-It requires the same two-source absence rule, including after backoff.
-An inconclusive precheck preserves any retained retryable failure in the
-event projection. A `PackageStarted` record alone spends no attempt.
+It requires the same two-source absence rule after backoff, on explicit
+recovery from permanent failure, and when index-only reconciliation
+returns an ambiguous upload to pending work. An inconclusive precheck
+preserves the retained failure in the event projection. A `PackageStarted`
+record alone spends no attempt and cannot erase a permanent failure.
+
 An API-only precheck that gets no HTTP response stops pending work before
 its first available attempt. Unexpected HTTP statuses and retained retryable
 work keep the warning policy. A zero attempt limit still permits a partial

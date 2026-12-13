@@ -359,33 +359,46 @@ fn indexed_retry(
     method: crate::types::ReadinessMethod,
     api: u16,
     index: (u16, &str),
+    permanent: bool,
 ) {
     let td = tempdir().expect("tempdir");
     let bin = td.path().join("bin");
     write_fake_tools(&bin);
     let cargo_log = td.path().join("cargo.log");
     temp_env::with_vars(
-        retry_cargo_env(&bin, &cargo_log, "connection refused"),
+        retry_cargo_env(
+            &bin,
+            &cargo_log,
+            if permanent {
+                "permission denied"
+            } else {
+                "connection refused"
+            },
+        ),
         || {
             // Produce an actual retained failure with the default API method.
             // On resume the operator also requires the sparse index. The final
             // API hit is a positive control for a later recovery after an error.
             let visible = index.1 == VISIBLE_INDEX || api == 200;
             let index_first = method == crate::types::ReadinessMethod::Index;
-            let expected = if index_first && index.1 == VISIBLE_INDEX {
-                4
-            } else if visible {
-                5
-            } else {
-                6
-            };
+            // Only retryable failures get a final-chance readiness check.
+            let initial = if permanent { 2 } else { 3 };
+            let expected = initial
+                + if index_first && index.1 == VISIBLE_INDEX {
+                    1
+                } else if visible {
+                    2
+                } else {
+                    3
+                };
             let server = spawn_registry_server(
                 std::collections::BTreeMap::from([
                     (
                         "/api/v1/crates/demo/0.1.0".to_string(),
-                        [404, 404, 404, api, 200]
+                        std::iter::repeat_n(404, initial)
+                            .chain([api, 200])
                             .map(|status| (status, "{}".to_string()))
-                            .to_vec(),
+                            .collect(),
                     ),
                     (
                         "/de/mo/demo".to_string(),
@@ -401,7 +414,7 @@ fn indexed_retry(
             opts.max_attempts = 1;
             opts.readiness.max_total_wait = Duration::ZERO;
             run_publish(&ws, &opts, &mut CollectingReporter::default())
-                .expect_err("retain retryable failure");
+                .expect_err("retain Cargo failure");
             let load = || {
                 state::load_state(&state_dir)
                     .expect("state")
@@ -409,12 +422,14 @@ fn indexed_retry(
             };
             let before = load();
             assert_eq!(cargo_invocations(&cargo_log), 1);
+            let expected_class = if permanent {
+                ErrorClass::Permanent
+            } else {
+                ErrorClass::Retryable
+            };
             assert!(matches!(
-                before.packages["demo@0.1.0"].state,
-                PackageState::Failed {
-                    class: ErrorClass::Retryable,
-                    ..
-                }
+                &before.packages["demo@0.1.0"].state,
+                PackageState::Failed { class, .. } if class == &expected_class
             ));
             let path = events::events_path(&state_dir);
             let prefix = fs::read(&path).expect("prior events");
@@ -471,7 +486,10 @@ fn indexed_retry(
             );
             let requested = server.seen.lock().unwrap().clone();
             assert_eq!(requested.len(), expected);
-            assert_eq!(requested[if index_first { 3 } else { 4 }], "/de/mo/demo");
+            assert_eq!(
+                requested[if index_first { initial } else { initial + 1 }],
+                "/de/mo/demo"
+            );
             server.join();
         },
     );
@@ -483,9 +501,9 @@ fn retained_retry_observes_positive_index_even_if_api_is_stale_or_unavailable() 
     use crate::types::ReadinessMethod::{Both, Index};
     for parallel in [false, true] {
         for (method, api) in [(Both, 404), (Both, 503), (Index, 404)] {
-            indexed_retry(parallel, method, api, (200, VISIBLE_INDEX));
+            indexed_retry(parallel, method, api, (200, VISIBLE_INDEX), false);
         }
-        indexed_retry(parallel, Index, 200, (404, ""));
+        indexed_retry(parallel, Index, 200, (404, ""), false);
     }
 }
 
@@ -499,8 +517,25 @@ fn retained_retry_does_not_turn_an_unknown_index_into_a_new_attempt() {
             (200, r#"{"name":"peer","vers":"0.1.0"}"#),
             (200, r#"{"name":"peer","vers":"0.2.0"}"#),
         ] {
-            indexed_retry(parallel, crate::types::ReadinessMethod::Both, 404, index);
+            indexed_retry(
+                parallel,
+                crate::types::ReadinessMethod::Both,
+                404,
+                index,
+                false,
+            );
         }
+    }
+}
+
+#[test]
+#[serial]
+fn indexed_explicit_retry_after_permanent_failure_checks_before_upload() {
+    use crate::types::ReadinessMethod::{Both, Index};
+    for parallel in [false, true] {
+        indexed_retry(parallel, Both, 404, (200, VISIBLE_INDEX), true);
+        indexed_retry(parallel, Index, 200, (404, ""), true);
+        indexed_retry(parallel, Both, 404, (503, ""), true);
     }
 }
 
@@ -981,6 +1016,195 @@ fn scope_edge_mixed_workers_must_not_orphan_a_stopped_peer() {
         assert_eq!(server.seen.lock().unwrap().len(), 6);
         server.join();
     });
+}
+
+#[test]
+#[serial]
+fn retained_ambiguity_absent_from_index_rechecks_api_before_cargo() {
+    for parallel in [false, true] {
+        let td = tempdir().unwrap();
+        let bin = td.path().join("bin");
+        write_fake_tools(&bin);
+        let log = td.path().join("cargo.log");
+        temp_env::with_vars(retry_cargo_env(&bin, &log, ""), || {
+            let server = spawn_registry_server(
+                std::collections::BTreeMap::from([
+                    (
+                        "/api/v1/crates/demo/0.1.0".to_owned(),
+                        [404, 503, 200].map(|s| (s, String::new())).to_vec(),
+                    ),
+                    ("/de/mo/demo".to_owned(), vec![(404, String::new())]),
+                ]),
+                5,
+            );
+            let ws = planned_workspace(td.path(), server.base_url.clone());
+            let dir = td.path().join(".shipper");
+            let mut opts = default_opts(dir.clone());
+            opts.parallel.enabled = parallel;
+            opts.readiness.max_total_wait = Duration::ZERO;
+            opts.max_attempts = 1;
+            run_publish(&ws, &opts, &mut CollectingReporter::default()).unwrap_err();
+            let before = state::load_state(&dir).unwrap().unwrap();
+            assert!(matches!(
+                before.packages["demo@0.1.0"].state,
+                PackageState::Ambiguous { .. }
+            ));
+            opts.max_attempts = 2;
+            opts.readiness.method = crate::types::ReadinessMethod::Index;
+            let receipt = run_resume(&ws, &opts, &mut CollectingReporter::default())
+                .expect("a positive API response must prevent the next Cargo attempt");
+            assert_eq!(receipt.execution_result, ExecutionResult::Success);
+            assert_eq!(cargo_invocations(&log), 1);
+            assert_eq!(
+                state::load_state(&dir).unwrap().unwrap().attempt_history,
+                before.attempt_history
+            );
+            let seen = server.seen.lock().unwrap().clone();
+            let api = "/api/v1/crates/demo/0.1.0";
+            let index = "/de/mo/demo";
+            // Publish probes the API, then reconciles an unknown upload.
+            // Resume reconciles via the index, then checks both sources.
+            assert_eq!(
+                seen.iter().map(String::as_str).collect::<Vec<_>>(),
+                [api, api, index, index, api]
+            );
+            server.join();
+        });
+    }
+}
+
+#[test]
+#[serial]
+fn ordinary_indexed_failure_after_a_state_only_absence_can_resume() {
+    for parallel in [false, true] {
+        for repaired in [false, true] {
+            let td = tempdir().unwrap();
+            let bin = td.path().join("bin");
+            write_fake_tools(&bin);
+            let log = td.path().join("cargo.log");
+            temp_env::with_vars(retry_cargo_env(&bin, &log, "connection refused"), || {
+                let index = "/de/mo/demo";
+                let api = "/api/v1/crates/demo/0.1.0";
+                let mut replies = vec![(404, String::new()); if repaired { 4 } else { 3 }];
+                replies.push((200, VISIBLE_INDEX.to_owned()));
+                let server = spawn_registry_server(
+                    std::collections::BTreeMap::from([
+                        (api.to_owned(), vec![(404, "{}".into())]),
+                        (index.to_owned(), replies),
+                    ]),
+                    if repaired { 9 } else { 6 },
+                );
+                let ws = planned_workspace(td.path(), server.base_url.clone());
+                let dir = td.path().join(".shipper");
+                let mut opts = default_opts(dir.clone());
+                opts.readiness.max_total_wait = Duration::ZERO;
+                opts.readiness.method = crate::types::ReadinessMethod::Index;
+                opts.parallel.enabled = parallel;
+                opts.max_attempts = 2;
+                // The original attempt predates this journal. Reconciliation
+                // establishes absence before the first numbered event.
+                let mut prior = init_state(&ws, &dir).unwrap();
+                let key = "demo@0.1.0";
+                let progress = prior.packages.get_mut(key).unwrap();
+                progress.state = PackageState::Ambiguous {
+                    message: "prior upload".into(),
+                };
+                progress.attempts = 1;
+                state::save_state(&dir, &prior).unwrap();
+                let mut expected = vec![index, index, api, api];
+                if repaired {
+                    temp_env::with_var("SHIPPER_CARGO_STDERR", Some("permission denied"), || {
+                        run_resume(&ws, &opts, &mut CollectingReporter::default())
+                    })
+                    .expect_err("retain the permanent failure");
+                    opts.max_attempts += 1;
+                    expected.extend([index, api, api]);
+                }
+                let failed = run_resume(&ws, &opts, &mut CollectingReporter::default());
+                let retained = state::load_state(&dir).unwrap().unwrap();
+                let count = opts.max_attempts;
+                assert!(
+                    matches!(
+                        retained.packages[key].state,
+                        PackageState::Failed {
+                            class: ErrorClass::Retryable,
+                            ..
+                        }
+                    ),
+                    "{failed:?}"
+                );
+                assert_eq!(retained.packages[key].attempts, count);
+                assert_eq!(retained.attempt_history.len(), (count - 1) as usize);
+                expected.push(index);
+                assert_eq!(*server.seen.lock().unwrap(), expected);
+                opts.max_attempts += 1;
+                let receipt = run_resume(&ws, &opts, &mut CollectingReporter::default())
+                    .expect("a later ordinary failure did not create a controlled stop");
+                assert_eq!(receipt.execution_result, ExecutionResult::Success);
+                assert_eq!(receipt.packages[0].attempts, count);
+                assert_eq!(cargo_invocations(&log), (count - 1) as usize);
+                assert_eq!(
+                    state::load_state(&dir).unwrap().unwrap().attempt_history,
+                    retained.attempt_history
+                );
+                expected.push(index);
+                assert_eq!(*server.seen.lock().unwrap(), expected);
+                server.join();
+            });
+        }
+    }
+}
+
+#[test]
+#[serial]
+fn later_retry_after_operator_repair_supersedes_an_older_absence() {
+    for parallel in [false, true] {
+        let td = tempdir().unwrap();
+        let bin = td.path().join("bin");
+        write_fake_tools(&bin);
+        let log = td.path().join("cargo.log");
+        temp_env::with_vars(retry_cargo_env(&bin, &log, ""), || {
+            let server = spawn_registry_server(
+                std::collections::BTreeMap::from([(
+                    "/api/v1/crates/demo/0.1.0".to_owned(),
+                    [404, 404, 404, 404, 404, 404, 200]
+                        .map(|s| (s, String::new()))
+                        .to_vec(),
+                )]),
+                7,
+            );
+            let ws = planned_workspace(td.path(), server.base_url.clone());
+            let dir = td.path().join(".shipper");
+            let mut opts = default_opts(dir.clone());
+            opts.parallel.enabled = parallel;
+            opts.readiness.max_total_wait = Duration::ZERO;
+            opts.max_attempts = 1;
+            run_publish(&ws, &opts, &mut CollectingReporter::default()).unwrap_err();
+            for (attempt, message, expected) in [
+                (2, "permission denied", ErrorClass::Permanent),
+                (3, "connection refused", ErrorClass::Retryable),
+            ] {
+                opts.max_attempts = attempt;
+                temp_env::with_var("SHIPPER_CARGO_STDERR", Some(message), || {
+                    run_resume(&ws, &opts, &mut CollectingReporter::default())
+                })
+                .unwrap_err();
+                let progress = state::load_state(&dir).unwrap().unwrap();
+                assert!(
+                    matches!(&progress.packages["demo@0.1.0"].state, PackageState::Failed {class, ..} if class == &expected)
+                );
+                assert_eq!(progress.attempt_history.len(), attempt as usize);
+            }
+            opts.max_attempts = 4;
+            let receipt = run_resume(&ws, &opts, &mut CollectingReporter::default())
+                .expect("a later numbered failure must not require a stale controlled stop");
+            assert_eq!(receipt.execution_result, ExecutionResult::Success);
+            assert_eq!(cargo_invocations(&log), 3);
+            assert_eq!(receipt.packages[0].attempts, 3);
+            assert_eq!(server.seen.lock().unwrap().len(), 7);
+            server.join();
+        });
+    }
 }
 
 #[test]

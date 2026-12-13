@@ -415,33 +415,52 @@ pub(crate) fn has_superseding_retry(
     ordinary
 }
 
-/// Require a numbered attempt, its absence, a later numbered attempt
-/// and its retryable failure. A package start alone proves nothing.
+/// Require confirmed absence, a later numbered attempt and its retryable
+/// failure. A state-only ambiguity can be reconciled before this journal's
+/// first number. In that case require the same package's probe and result.
 /// Use the same no-launch witness as replay and upload admission.
 fn newer_retry_failed(log: &EventLog, key: &str, attempts: u32) -> bool {
-    let mut attempted = None;
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Position {
+        BeforeFirstAttempt,
+        Attempt(u32),
+    }
+    let mut attempted = Some(Position::BeforeFirstAttempt);
+    let mut previous_probe = false;
     let mut absent_at = None;
     let mut retried = false;
     let mut witness = UploadWitness::default();
     for event in log.all_events().iter().filter(|event| event.package == key) {
         let previous = witness;
         witness = witness.observe(&event.event_type);
-        let newer = attempted == Some(attempts) && absent_at.is_some_and(|n| n < attempts);
+        let current = Position::Attempt(attempts);
+        let newer = attempted == Some(current) && absent_at.is_some_and(|p| p < current);
         match &event.event_type {
             EventType::PackageAttempted { attempt, .. } => {
-                attempted = Some(*attempt);
+                attempted = Some(Position::Attempt(*attempt));
                 retried = false;
             }
             EventType::PublishReconciled {
                 outcome: ReconciliationOutcome::NotPublished { .. },
             } => {
-                absent_at = attempted;
+                absent_at =
+                    attempted.filter(|p| *p != Position::BeforeFirstAttempt || previous_probe);
                 retried = false;
             }
             EventType::PackageFailed {
                 class: ErrorClass::Retryable,
                 ..
             } => retried = newer,
+            // A permanent failure ends its attempt. It does not erase the
+            // earlier reconciliation, which the report still carries. Only
+            // a subsequent numbered attempt can establish a newer retry.
+            EventType::PackageFailed {
+                class: ErrorClass::Permanent,
+                ..
+            } => {
+                attempted = None;
+                retried = false;
+            }
             EventType::PackageNotLaunched { attempt, .. } => {
                 retried = newer
                     && *attempt == attempts
@@ -461,6 +480,7 @@ fn newer_retry_failed(log: &EventLog, key: &str, attempts: u32) -> bool {
             }
             _ => {}
         }
+        previous_probe = matches!(event.event_type, EventType::PublishReconciling { .. });
     }
     retried
 }

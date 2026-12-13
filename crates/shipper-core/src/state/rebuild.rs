@@ -235,15 +235,12 @@ fn apply_event(
             let key = format!("{}@{}", name, version);
             let progress = ensure_package(packages, &key, name, version, event.timestamp);
             // PackageStarted precedes the visibility precheck. Starting a
-            // probe alone cannot clear a retained retryable failure.
+            // probe alone cannot clear a retained failure of any class.
             if !matches!(
                 progress.state,
                 PackageState::Uploaded
                     | PackageState::Ambiguous { .. }
-                    | PackageState::Failed {
-                        class: ErrorClass::Ambiguous | ErrorClass::Retryable,
-                        ..
-                    }
+                    | PackageState::Failed { .. }
             ) && !matches!(upload_transition.1, UploadWitness::NotLaunched(_))
             {
                 progress.state = PackageState::Pending;
