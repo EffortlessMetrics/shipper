@@ -823,6 +823,7 @@ EXAMPLES:
     /// Clean state files (state.json, receipt.json, events.jsonl, preflight-only-*.events.jsonl).
     #[command(long_about = "\
 Delete the run artifacts under `state_dir` (default `.shipper`).
+Keep sparse-index data and guard files, including in a registry named `cache`.
 
 Removes `state.json`, `receipt.json`, `events.jsonl`, and any
 `preflight-only-*.events.jsonl` sidecars. This discards the authoritative
@@ -6628,16 +6629,13 @@ fn run_clean(
         return Ok(());
     }
 
-    // Identify all directories to clean (base + any registry subdirs)
+    // Every immediate subdirectory can be a registry, including "cache".
+    // Never descend through symlinks or recursively erase an evidence tree.
     let mut dirs_to_clean = vec![abs_state.clone()];
-    if let Ok(entries) = std::fs::read_dir(&abs_state) {
-        for entry in entries.flatten() {
-            if let Ok(file_type) = entry.file_type()
-                && file_type.is_dir()
-                && entry.file_name() != "cache"
-            {
-                dirs_to_clean.push(entry.path());
-            }
+    for entry in std::fs::read_dir(&abs_state)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            dirs_to_clean.push(entry.path());
         }
     }
 
@@ -6645,13 +6643,16 @@ fn run_clean(
     // acquired owner alive through the entire deletion pass, so a cooperating
     // publisher cannot add a hold after validation or enter an earlier directory
     // while a later directory is still being cleaned.
-    let prepared = dirs_to_clean
+    let mut prepared = dirs_to_clean
         .into_iter()
         .map(|dir| PreparedCleanDirectory::acquire(dir, workspace_root, force))
         .collect::<Result<Vec<_>>>()?;
     let mut actions = Vec::new();
     for directory in &prepared {
         actions.extend(directory.clean(keep_receipt)?);
+    }
+    for directory in &mut prepared {
+        directory.owner.finish()?;
     }
 
     if json {
@@ -6685,32 +6686,27 @@ fn print_clean_report(state_dir: &Path, existed: bool, actions: Vec<CleanAction>
 
 struct PreparedCleanDirectory {
     path: PathBuf,
-    _owner: shipper_core::lock::LockFile,
+    owner: shipper_core::lock::CleanupReservation,
 }
 
 impl PreparedCleanDirectory {
     fn acquire(dir: PathBuf, workspace_root: &Path, force: bool) -> Result<Self> {
-        let lock_path = shipper_core::lock::lock_path(&dir, Some(workspace_root));
-
         // Ownership spans every deletion, even if the advisory JSON is missing.
         // Never unlink the persistent OS guard or steal it with --force.
-        let owner = if force {
-            if lock_path.exists() {
-                eprintln!(
-                    "[warn] --force assumes any legacy or foreign publisher is quiescent; acquiring ownership before cleaning {}",
+        let owner = shipper_core::lock::CleanupReservation::acquire(&dir, workspace_root, force)
+            .with_context(|| {
+                format!(
+                    "cannot clean: active lock exists or ownership is unavailable in {}",
                     dir.display()
-                );
-            }
-            shipper_core::lock::LockFile::acquire_with_timeout_and_force(
-                &dir,
-                Some(workspace_root),
-                Duration::ZERO,
-                true,
-            )
-        } else {
-            shipper_core::lock::LockFile::acquire(&dir, Some(workspace_root))
+                )
+            })?;
+
+        if force && owner.has_predecessor() {
+            eprintln!(
+                "[warn] --force assumes any legacy or foreign publisher is quiescent before cleaning {}",
+                dir.display()
+            );
         }
-        .with_context(|| format!("cannot clean: active lock exists or ownership is unavailable in {}", dir.display()))?;
 
         // The absence of a live publisher owner does not prove that a prior
         // process's descendants were contained. Clean is not a hold-clearing
@@ -6727,10 +6723,7 @@ impl PreparedCleanDirectory {
             ));
         }
 
-        Ok(Self {
-            path: dir,
-            _owner: owner,
-        })
+        Ok(Self { path: dir, owner })
     }
 
     fn clean(&self, keep_receipt: bool) -> Result<Vec<CleanAction>> {
@@ -6788,15 +6781,6 @@ impl PreparedCleanDirectory {
             actions.push(CleanAction::Kept(reconciliation_path.display().to_string()));
         }
 
-        // Remove cache directory if exists
-        let cache_dir = dir.join("cache");
-        if cache_dir.exists() {
-            std::fs::remove_dir_all(&cache_dir).with_context(|| {
-                format!("failed to remove cache directory {}", cache_dir.display())
-            })?;
-            actions.push(CleanAction::Removed(cache_dir.display().to_string()));
-        }
-
         Ok(actions)
     }
 }
@@ -6817,7 +6801,10 @@ fn clean_single_dir(
     keep_receipt: bool,
     force: bool,
 ) -> Result<Vec<CleanAction>> {
-    PreparedCleanDirectory::acquire(dir.to_path_buf(), workspace_root, force)?.clean(keep_receipt)
+    let mut prepared = PreparedCleanDirectory::acquire(dir.to_path_buf(), workspace_root, force)?;
+    let actions = prepared.clean(keep_receipt)?;
+    prepared.owner.finish()?;
+    Ok(actions)
 }
 
 fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool) -> Result<()> {

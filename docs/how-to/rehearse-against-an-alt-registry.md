@@ -102,7 +102,12 @@ What this does:
 3. If `--smoke-install <crate>` is set, runs
    `cargo install --registry rehearsal <crate>` after the rehearsal
    publish succeeds. This is opt-in because the target crate must have
-   a binary target.
+   a binary target. Shipper reserves a fresh temporary installation root
+   before uploading the first package and removes it when the rehearsal
+   returns. A registry named `smoke-install` retains its evidence.
+   If the temporary path cannot be represented as UTF-8, Shipper stops
+   before claiming ownership or uploading. On Unix, set `TMPDIR` to a
+   writable path with a valid UTF-8 name and retry the rehearsal.
 4. Emits per-step events to `<state_dir>/events.jsonl`:
    - `RehearsalStarted { registry, plan_id, package_count }`
    - `RehearsalPackagePublished { name, version, duration_ms }`

@@ -845,6 +845,18 @@ pub fn run_rehearsal(
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
     validate_publish_cleanup_safety(&state_dir)?;
     let reservation = publish::admission::reserve_rehearsal(ws, opts, &state_dir)?;
+    // A fixed child of the evidence directory could be another registry's
+    // state. Obtain a fresh Cargo root before claiming a lock or uploading.
+    let smoke_install = opts
+        .rehearsal_smoke_install
+        .as_ref()
+        .and_then(|name| ws.plan.packages.iter().find(|p| &p.name == name))
+        .map(|package| tempfile::tempdir().map(|root| (package, root)))
+        .transpose()
+        .context("cannot prepare a temporary rehearsal smoke-install directory")?;
+    if let Some((_, root)) = &smoke_install {
+        cargo::smoke_install_root_arg(root.path())?;
+    }
     let _lock = reservation
         .claim(Some(&ws.plan.plan_id))
         .context(PublishAdmissionError)?;
@@ -1014,8 +1026,8 @@ pub fn run_rehearsal(
     if first_failure.is_none()
         && let Some(ref smoke_name) = opts.rehearsal_smoke_install
     {
-        match ws.plan.packages.iter().find(|p| &p.name == smoke_name) {
-            Some(smoke_pkg) => {
+        match smoke_install {
+            Some((smoke_pkg, install_root)) => {
                 reporter.info(&format!(
                     "smoke-install: {smoke_name}@{} from '{rehearsal_name}'",
                     smoke_pkg.version
@@ -1033,15 +1045,13 @@ pub fn run_rehearsal(
                 event_log.write_to_file(&events_path)?;
                 event_log.clear();
 
-                let install_root = state_dir.join("smoke-install");
-                let _ = std::fs::remove_dir_all(&install_root);
                 let smoke_start = Instant::now();
                 let out = cargo::cargo_install_smoke(
                     workspace_root,
                     &smoke_pkg.name,
                     &smoke_pkg.version,
                     &rehearsal_reg.name,
-                    &install_root,
+                    install_root.path(),
                     opts.output_lines,
                     None,
                 )?;
@@ -9235,9 +9245,20 @@ mod tests {
     #[serial]
     fn run_rehearsal_smoke_install_happy_path_emits_succeeded_event() {
         let td = tempdir().expect("tempdir");
+        let install = td.path().join(".shipper/smoke-install");
+        fs::create_dir_all(&install).unwrap();
+        let old_guard = install.join("lock.guard");
+        fs::write(&old_guard, b"persistent").unwrap();
+        // A registry named smoke-install may already own this directory.
+        let other = tempdir().unwrap();
+        let owner = crate::lock::LockFile::acquire(&install, Some(other.path())).unwrap();
+        let prior = crate::lock::lock_path(&install, Some(other.path()));
+        let prior_bytes = fs::read(&prior).unwrap();
+        let log = td.path().join("smoke-args.txt");
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
-        let env_vars = fake_program_env_vars(&bin);
+        let mut env_vars = fake_program_env_vars(&bin);
+        env_vars.push(("SHIPPER_CARGO_ARGS_LOG", Some(log.display().to_string())));
         temp_env::with_vars(env_vars, || {
             let rehearsal_server = spawn_registry_server(
                 std::collections::BTreeMap::from([(
@@ -9260,6 +9281,23 @@ mod tests {
             let mut reporter = CollectingReporter::default();
             let outcome = run_rehearsal(&ws, &opts, &mut reporter).expect("rehearse");
             assert!(outcome.passed, "outcome: {outcome:?}");
+            assert_eq!(fs::read(&prior).unwrap(), prior_bytes);
+            // Verify guard bytes only after releasing the exclusive Windows range lock.
+            owner.release().unwrap();
+            assert_eq!(fs::read(&old_guard).unwrap(), b"persistent");
+            let args = fs::read_to_string(&log).unwrap();
+            let install_args = args
+                .lines()
+                .find(|line| line.starts_with("install demo "))
+                .expect("cargo install must run");
+            let (_, root) = install_args.split_once("--root ").unwrap();
+            let (root, _) = root.split_once(" --force").unwrap();
+            let root = Path::new(root.trim_matches('"'));
+            assert!(root.is_absolute() && !root.starts_with(td.path().join(".shipper")));
+            assert!(
+                !root.exists(),
+                "remove temporary smoke installation on return"
+            );
 
             let events = read_events_raw(&td.path().join(".shipper"));
             let types: Vec<String> = events.iter().filter_map(event_discriminator).collect();

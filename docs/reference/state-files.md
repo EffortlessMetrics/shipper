@@ -56,12 +56,39 @@ An older run's encryption setting alone does not identify its artifact format.
 | `receipt.json` | Summary | End-of-run audit artifact with evidence | Once, at run completion | JSON |
 | `receipt.prior.<sha256>.json` | History | Exact bytes of a superseded receipt for audit | Before starting unfinished work or changing plans | JSON |
 | `lock` or `lock_<workspace hash>` | Owner metadata | Identify the current writer | On claim, removed only by the matching owner | JSON with an ownership identifier and optional Linux process identity. Legacy text cannot prove liveness. |
-| Lock path plus `.guard` | OS lock | Serialize publication, cleanup and containment | Created on first use, retained after release | The handle holds the lock. The file can exist with no active publisher. |
+| `lock.guard` | Directory OS lock | Serialize writers to the shared evidence directory, including different workspaces | Created on first use, retained after release | The handle holds the lock. The file can exist with no active publisher. |
+| `lock_<workspace hash>.guard` | Compatibility OS lock | Exclude older writers using an existing workspace key | Created for the selected workspace; existing guards are acquired together | Persistent sidecars are never removed, replaced or truncated. |
 
-Keep different workspaces in separate state directories. The workspace
-root participates in the lock key, so sharing a path does not serialize
-all writers. Leave the guard file in place. Writers must acquire the OS lock before
-claiming ownership. A timeout alone cannot authorize replacing an old lock.
+Writers acquire `lock.guard` before claiming shared execution evidence.
+The workspace key only selects advisory JSON; it cannot create a
+second owner of the shared evidence. Relative, absolute and alias paths that
+reach the same guard inode share ownership. No absolute workspace path is
+persisted as a binding, so checkpoint transfer can use another checkout path.
+Use separate state directories for unrelated release evidence: serialization
+does not make another plan's retained evidence valid for the current plan.
+
+When predecessor liveness matters, recovery and durable observation inspect
+canonical owner records across all workspace keys in the directory. A single
+retained predecessor remains evidence after a checkpoint moves to another
+checkout; a missing current-key record does
+not erase it. Multiple retained records refuse as ambiguous. Guard files,
+temporary files and alternate registry directories named `lock` or
+`lock_<16 hex>` are not owner records. Directory aliases follow the same rule.
+A directory occupying the selected metadata target still refuses acquisition;
+metadata inspection and read errors also refuse. Existing legacy guards remain
+reserved even when their corresponding name is a child directory.
+Only after retained-state admission does
+the new owner write its selected-key record and retire the unchanged predecessor
+at the old key. A transfer failure stops before external effects; preserve any
+remaining records for inspection. Existing unknown-liveness and retry-history
+requirements still apply.
+
+Before upgrading a shared state directory, stop all older writers. Acquisition
+also reserves the selected workspace guard and every existing workspace guard,
+so an already held legacy guard refuses even `--force`. Those guards stay held
+until release. An older binary can still create a previously unused workspace
+key after discovery; concurrent mixed-version writing is unsupported. Leave all
+guard files in place. A timeout alone cannot authorize replacing an old lock.
 See [recovery and liveness](../release/0.5.0-migration.md#recovery-and-liveness).
 
 Additional evidence artifacts may appear when the related command or workflow
@@ -220,7 +247,11 @@ clean retains its ordinary corrupt-artifact recovery behavior.
 
 For a multi-registry `clean`, Shipper acquires ownership and checks the base
 state directory and every selected registry directory before deleting state,
-events, receipts, reconciliation reports or caches anywhere in that selection.
+events, receipts or reconciliation reports anywhere in that selection.
+This includes a registry named `cache`. Clean preserves sparse-index data,
+unrelated files and guard files. It reserves each directory without replacing
+the prior publisher record. A successful forced cleanup retires the original
+record only if its bytes still match after the deletion pass.
 A recognized cleanup hold or an unavailable ownership key in any selected
 directory refuses the whole deletion pass, including with `--force` or
 `--keep-receipt`. All acquired owners remain held through the deletion pass.

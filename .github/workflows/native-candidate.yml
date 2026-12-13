@@ -187,6 +187,36 @@ jobs:
             grep -Fx 'test interruption::interrupted_resume_reconciles_not_published_before_a_budgeted_retry ... ok' target/native-tests.txt
           fi
 
+      - &native_ownership
+        name: Verify shared evidence guards and cleanup
+        shell: bash
+        env:
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          set -euo pipefail
+          core_cases=(
+            ops::lock::ownership::tests::held_legacy_workspace_guard_refuses_other_workspace_even_with_force
+            ops::lock::ownership::tests::canonical_registry_directory_does_not_hide_a_held_legacy_guard
+            engine::tests::run_rehearsal_smoke_install_happy_path_emits_succeeded_event
+          )
+          cli_cases=(
+            clean_refuses_a_held_legacy_guard_beside_a_canonical_registry_directory
+            clean_preserves_a_child_guard_across_refusal_and_success
+            retained_admission::retained_admission_reports_refusal_without_consuming_the_checkpoint
+          )
+          cargo test --locked --offline -p shipper-core --lib \
+            -- --test-threads=1 --exact "${core_cases[@]}" | tr -d '\r' | tee target/guard-core.txt
+          cargo test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish \
+            -- --test-threads=1 --exact "${cli_cases[@]}" | tr -d '\r' | tee target/guard-cli.txt
+          for case_name in "${core_cases[@]}"; do
+            grep -Fxq "test $case_name ... ok" target/guard-core.txt
+          done
+          for case_name in "${cli_cases[@]}"; do
+            grep -Fxq "test $case_name ... ok" target/guard-cli.txt
+          done
+          cat target/guard-core.txt target/guard-cli.txt >> target/native-tests.txt
+
       - uses: actions/upload-artifact@v7
         with:
           name: candidate-shipper-${{ matrix.target }}
@@ -261,3 +291,4 @@ jobs:
       - *native_smoke
       - *native_pipes
       - *native_supervision
+      - *native_ownership

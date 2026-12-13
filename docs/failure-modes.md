@@ -577,8 +577,9 @@ closed; cancellation by itself does not prove that the old process is gone.
 
 ### Lock file safety
 
-Shipper holds a persistent OS-lock sidecar while publish, resume, or cleanup
-owns a workspace/state-directory key. The separate JSON record carries advisory
+Shipper holds the persistent `lock.guard` OS sidecar while publish, resume, or
+cleanup owns a state directory. Different workspace roots sharing that directory
+cannot own its evidence concurrently. The separate JSON record carries advisory
 PID, hostname, timestamp, plan, and optional process-identity evidence. Never
 remove the guard sidecar to break a lock: a replacement inode would allow two
 independent owners.
@@ -607,10 +608,24 @@ registry-reconciliation decisions remain separate admission requirements.
 Cleanup retains ownership across all deletions and preserves artifacts when
 ownership is refused.
 
-The ownership guarantee is for cooperating processes using the same key and a
-filesystem supporting the OS primitive. It does not cover older binaries that
-ignore the sidecar, external deletion of the sidecar, distributed/network
-filesystem semantics, path aliases, or power-loss durability. Linux process
+Predecessor lookup covers canonical owner metadata for every workspace key in
+the directory. Moving a checkpoint to another checkout cannot hide an old
+uncertain owner. A single predecessor is retained for admission; multiple
+records refuse as ambiguous. After admission, a new workspace key is claimed
+before the unchanged old record is retired. If transfer fails, no external
+effect starts; retain the remaining metadata alongside the execution evidence.
+
+Before upgrading, stop older writers using the directory. Current acquisition
+also locks its selected workspace sidecar and every existing workspace sidecar,
+so an already held legacy guard refuses and existing keys remain excluded for
+the ownership lifetime. An unaware older binary can create a new workspace key
+after discovery; concurrent mixed-version writers are unsupported.
+
+The ownership guarantee is for cooperating current processes using the same
+state directory and a filesystem supporting the OS primitive. Paths that reach
+the same guard inode share ownership. It does not cover external replacement or
+deletion of a sidecar, distributed/network filesystem semantics, or power-loss
+durability. Linux process
 identity supports conservative legacy recovery; other platforms retain unknown
 liveness when they cannot provide that evidence.
 

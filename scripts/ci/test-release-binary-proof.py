@@ -278,7 +278,7 @@ class BinaryProof(unittest.TestCase):
         self.assertIn("          - &windows_host\n            target: x86_64-pc-windows-msvc", proof)
         self.assertNotIn("upload-artifact", diagnostic)
         expected = ["native_checkout", "native_python", "native_identity", "native_toolchain",
-                    "native_build", "native_smoke", "native_pipes", "native_supervision"]
+                    "native_build", "native_smoke", "native_pipes", "native_supervision", "native_ownership"]
         self.assertEqual(re.findall(r"^      - &(\w+)$", proof, re.M), expected)
         self.assertEqual(diagnostic.split("    steps:\n")[1].splitlines(),
                          ["      - *" + step for step in expected])
@@ -384,6 +384,49 @@ cargo() {
         # Stock macOS Bash 3.2 treats an empty array as unset under nounset.
         script = workflow_step(step, ROOT / ".github/workflows/native-candidate.yml")
         self.assertNotRegex(script, r"(?m)^\s*\w+=\(\)\s*$")
+
+    def test_candidate_requires_all_guard_tests_on_their_own_targets(self):
+        (self.repo / "target").mkdir(exist_ok=True)
+        core = [
+            "ops::lock::ownership::tests::held_legacy_workspace_guard_refuses_other_workspace_even_with_force",
+            "ops::lock::ownership::tests::canonical_registry_directory_does_not_hide_a_held_legacy_guard",
+            "engine::tests::run_rehearsal_smoke_install_happy_path_emits_succeeded_event",
+        ]
+        cli = [
+            "clean_refuses_a_held_legacy_guard_beside_a_canonical_registry_directory",
+            "clean_preserves_a_child_guard_across_refusal_and_success",
+            "retained_admission::retained_admission_reports_refusal_without_consuming_the_checkpoint",
+        ]
+        stub = r'''
+cargo() {
+    case "$*" in
+      "test --locked --offline -p shipper-core --lib -- --test-threads=1 --exact "*) printf '%s' "$CORE" ;;
+      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
+      *) return 95 ;;
+    esac
+    return "$STATUS"
+}
+'''
+        def lines(names):
+            return "".join(f"test {name} ... ok\r\n" for name in names)
+
+        def run(first, second, status=0):
+            return self.candidate_step("Verify shared evidence guards and cleanup", prefix=stub,
+                                       CORE=lines(first), CLI=lines(second), STATUS=str(status))
+
+        retained = self.repo / "target/native-tests.txt"
+        earlier = retained.read_bytes() if retained.exists() else b""
+        self.assert_pass(run(core, cli))
+        expected = earlier + lines(core + cli).replace("\r\n", "\n").encode()
+        self.assertEqual(retained.read_bytes(), expected)
+        # The preceding successful run must not qualify a later missing case.
+        for missing in core + cli:
+            with self.subTest(missing=missing):
+                result = run([x for x in core if x != missing], [x for x in cli if x != missing])
+                self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(run(cli, core).returncode, 0)
+        self.assertNotEqual(run(core, cli, 1).returncode, 0)
+        self.assertEqual(retained.read_bytes(), expected)
 
     def test_candidate_requires_native_supervision_and_both_windows_schedulers(self):
         (self.repo / "target").mkdir(exist_ok=True)

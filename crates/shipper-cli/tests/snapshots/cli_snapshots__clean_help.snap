@@ -3,6 +3,7 @@ source: crates/shipper-cli/tests/cli_snapshots.rs
 expression: normalize_help_output(&stdout)
 ---
 Delete the run artifacts under `state_dir` (default `.shipper`).
+Keep sparse-index data and guard files, including in a registry named `cache`.
 
 Removes `state.json`, `receipt.json`, `events.jsonl`, and any
 `preflight-only-*.events.jsonl` sidecars. This discards the authoritative

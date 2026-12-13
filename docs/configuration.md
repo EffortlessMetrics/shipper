@@ -177,10 +177,12 @@ Controls how many lines of stdout/stderr are captured for each publish attempt. 
 timeout = "1h"
 ```
 
-Shipper holds an exclusive operating-system guard for cooperating publishers
-and cleanup commands. Its sidecar (`lock.guard`, or `lock_<workspace-hash>.guard`)
-is persistent; do not delete it to force acquisition. The JSON lock record
-remains readable holder metadata, and its age does not establish ownership.
+Shipper holds the directory-wide `lock.guard` for cooperating publishers
+and cleanup commands, including when their workspace roots differ. It also
+holds the selected and existing `lock_<workspace-hash>.guard` sidecars for
+legacy compatibility. Every guard is persistent; do not delete one to force
+acquisition. The JSON lock record remains readable holder metadata, and its
+age does not establish ownership.
 
 After acquiring the guard, Shipper can recover an abandoned same-host record
 from the current ownership protocol. Legacy records additionally need positive
@@ -193,8 +195,11 @@ any noncooperating legacy or foreign publisher is quiescent. It cannot steal an
 active OS guard or a positively observed live legacy holder, and does not
 bypass retained-state admission or authorize another upload. `shipper clean`
 holds the same guard throughout deletion and leaves the guard sidecar in place.
-These guarantees require cooperating processes using the same lock key on a
-filesystem with supported OS locking; they do not establish distributed or
+These guarantees require cooperating current processes reaching the same
+directory guard on a filesystem with supported OS locking. Stop all older
+writers before upgrading a shared directory: an unaware older binary could
+create a new workspace key after discovery, so concurrent mixed-version
+writing is unsupported. These guards do not establish distributed or
 network-filesystem exclusion.
 
 ### Retry

@@ -2,8 +2,9 @@
 
 **Layer:** ops (layer 1, bottom).
 **Single responsibility:** Exclusive ownership for cooperating Shipper processes
-using one persistent OS-lock sidecar per existing workspace/state-directory key.
-The separate JSON record supplies advisory holder and process-identity evidence.
+using one persistent directory-wide OS-lock sidecar, plus retained legacy
+workspace sidecars. The separate workspace-keyed JSON record supplies advisory
+holder and process-identity evidence.
 
 ## Public and internal APIs
 
@@ -24,17 +25,30 @@ install-facing `shipper` facade does not re-export this module.
   acquires the OS guard and captures `prior_contents()` without modifying JSON.
   An unclaimed reservation's Drop preserves every predecessor byte. Orchestration
   can reload retained artifacts under ownership, apply its admission policy,
-  then `claim(plan_id)` on the same handle.
+  then `claim(plan_id)` on the same handle. Discovery covers canonical records
+  across every workspace key; a single predecessor is preserved and multiple
+  records refuse as ambiguous. Read-only observation uses the same discovery.
+  Guard and temporary files and alternate canonical child directories are not
+  metadata. Keep guard discovery independent: an existing legacy guard beside
+  such a directory must still exclude acquisition. Directory aliases are also
+  non-metadata; an occupied selected target or an actual I/O error still refuses.
+  Only an admitted claim writes its
+  selected-key successor and retires the unchanged different-key predecessor.
+  Transfer I/O failures stop before external effects and retain explainable
+  evidence for conservative refusal.
 - `LockFile::read_owned_record` validates an active handle and its nonce without
   attempting to relock that handle. Runtime liveness and upload admission remain
   higher-layer decisions; this module does not import or decide them.
 
 ## Ownership and recovery rules
 
-1. Every acquisition opens a fresh read/write handle to `<lock_path>.guard` and
-   calls safe `std::fs::File::try_lock`. Contention, unsupported locking, and all
-   other OS errors fail closed, including for force and clean.
-2. The sidecar is persistent. Never unlink, rename, replace, or truncate it during
+1. Every acquisition first opens and locks the directory-wide `lock.guard`, then
+   its selected workspace guard and every existing `lock_<16 hex>.guard` in
+   stable order. Fresh read/write handles use safe `std::fs::File::try_lock`.
+   Contention, discovery failures, unsupported locking, and all other OS errors
+   fail closed, including for force and clean. Release compatibility guards
+   before the directory guard, after metadata cleanup.
+2. Every sidecar is persistent. Never unlink, rename, replace, or truncate it during
    acquisition, release, Drop, force, or cleanup. Removing its inode can create
    two independently locked files at the same path. Do not clone a held handle
    or call `try_lock` again on one that is already held.
@@ -63,16 +77,26 @@ install-facing `shipper` facade does not re-export this module.
 
 ## Compatibility and proof limits
 
-`lock_path` retains the existing `DefaultHasher` workspace key. Aliases,
-collisions, and cross-toolchain hash stability are unchanged limitations.
-The guarantee covers cooperating processes using the same key on a filesystem
-with supported OS locking. It is not a distributed-lock, network-filesystem,
-hostile external edit, old-binary, or power-loss durability guarantee. Linux
+`lock_path` retains the existing `DefaultHasher` workspace key for advisory JSON.
+Aliases, collisions, and cross-toolchain hash stability do not split directory
+ownership: paths reaching the same guard inode use the same OS lock. No absolute
+workspace binding is persisted; checkpoint transfer remains a higher-layer
+evidence and plan-admission decision. Independent state directories remain
+independently owned.
+
+The selected and existing legacy guards exclude an already held old-protocol
+guard and prevent old writers from using those keys during ownership. An unaware
+older binary can still create a previously unused workspace key after discovery.
+Require quiescence of all older writers during migration; concurrent mixed-version
+writing is unsupported. The guarantee covers cooperating current processes on a
+local filesystem with supported OS locking. It is not a distributed-lock,
+network-filesystem, hostile external edit, or power-loss durability guarantee. Linux
 process-identity observations are a separate conservative legacy-recovery aid;
 on unsupported platforms they remain unknown.
 
 Keep deterministic thread and process rendezvous tests: retain winning handles
-until all contenders finish, require exactly one owner, cover abandonment, and
+until all contenders finish, require exactly one owner across workspace roots,
+cover independent directories, aliases, held legacy guards, abandonment, and
 exercise stale A after release against successor B and contender C. A test-only
 duplicate descriptor models pre-exec inheritance and proves that its later close
 cannot release a successor. Test refused

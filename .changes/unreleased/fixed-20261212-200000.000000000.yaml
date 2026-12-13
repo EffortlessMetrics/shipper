@@ -1,0 +1,6 @@
+kind: fixed
+body: Serialize shared evidence directories across workspace roots, preserve transferred predecessor evidence, and retain legacy guards. Ignore registry child directories as metadata. Conflicting records refuse; older writers require quiescence.
+time: 2026-12-12T20:00:00Z
+custom:
+  Audience: Mixed
+  Importance: Detailed

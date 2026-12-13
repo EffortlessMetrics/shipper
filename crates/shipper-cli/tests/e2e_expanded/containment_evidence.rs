@@ -431,26 +431,63 @@ fn remediation_dry_run_json_remains_machine_clean_without_yanks() {
 
 #[test]
 #[serial_test::serial]
-fn containment_preserves_evidence_while_a_publisher_owns_it() {
+fn containment_preserves_shared_evidence_owned_by_another_workspace() {
     for mode in MODES {
-        let fixture = Fixture::new(mode, "private", "relative");
-        let events = fs::read(fixture.state.join("events.jsonl")).unwrap();
-        let receipt = fs::read(fixture.state.join("receipt.json")).unwrap();
-        let _owner =
-            shipper_core::lock::LockFile::acquire(&fixture.state, Some(&fixture.workspace))
-                .unwrap();
-        failure(
-            fixture.command().args(["--registry", "private"]),
-            "cannot acquire exclusive containment ownership",
-        );
-        assert_no_cargo(&fixture);
-        assert_eq!(
-            fs::read(fixture.state.join("events.jsonl")).unwrap(),
-            events
-        );
-        assert_eq!(
-            fs::read(fixture.state.join("receipt.json")).unwrap(),
-            receipt
-        );
+        for state_kind in ["relative", "absolute"] {
+            let fixture = Fixture::new(mode, "private", state_kind);
+            let temporary = fixture.state.join("state.tmp");
+            fs::write(&temporary, b"retained uncommitted projection").unwrap();
+            let _owner =
+                shipper_core::lock::LockFile::acquire(&fixture.state, Some(&fixture.caller))
+                    .unwrap();
+            fixture.assert_refused(
+                fixture.command().args(["--registry", "private"]),
+                "cannot acquire exclusive containment ownership",
+            );
+            assert_eq!(
+                fs::read(&temporary).unwrap(),
+                b"retained uncommitted projection"
+            );
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn containment_preserves_predecessor_from_another_checkout_even_with_force() {
+    for mode in MODES {
+        for state_kind in ["relative", "absolute"] {
+            for corrupt in [false, true] {
+                let fixture = Fixture::new(mode, "private", state_kind);
+                let temporary = fixture.state.join("state.tmp");
+                fs::write(&temporary, b"retained uncommitted projection").unwrap();
+                let path = shipper_core::lock::lock_path(&fixture.state, Some(&fixture.caller));
+                let retained = if corrupt {
+                    b"corrupt retained predecessor".to_vec()
+                } else {
+                    serde_json::to_vec(&serde_json::json!({
+                        "pid": 42, "hostname": "unknown-prior-host", "acquired_at": "2026-12-12T00:00:00Z",
+                        "plan_id": "retained-plan"
+                    })).unwrap()
+                };
+                fs::write(&path, &retained).unwrap();
+                for force in [false, true] {
+                    let mut command = fixture.command();
+                    command.args(["--registry", "private"]);
+                    if force {
+                        command.arg("--force");
+                    }
+                    fixture.assert_refused(
+                        &mut command,
+                        "cannot acquire exclusive containment ownership",
+                    );
+                    assert_eq!(fs::read(&path).unwrap(), retained);
+                    assert_eq!(
+                        fs::read(&temporary).unwrap(),
+                        b"retained uncommitted projection"
+                    );
+                }
+            }
+        }
     }
 }

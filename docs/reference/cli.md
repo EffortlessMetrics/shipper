@@ -83,15 +83,17 @@ When `--from-receipt` is omitted, `plan-yank` and `fix-forward` read
 ### Containment evidence failures
 
 Direct yanks, yank-plan execution and remediation execution take the same
-lock as publishing for the selected workspace and state directory. They
+directory-wide lock as publishing for the selected state directory. They
 hold it through the Cargo calls and evidence updates. A competing owner
-or retained lock record for that key blocks execution before any yank.
+or retained lock record from any workspace key blocks execution before any yank.
 Check the holder and preserve the evidence. Read-only plans and dry runs
 do not require this ownership.
 
-Use a separate state directory for each workspace. Different workspace
-roots can acquire separate locks even when they share an absolute
-`--state-dir` path.
+Use separate state directories for unrelated release evidence. Different
+workspace roots sharing an absolute `--state-dir` path share ownership of
+that directory; serialization does not make another plan's retained evidence
+valid for the current plan. Stop older writers before upgrading a shared
+directory; concurrent mixed-version writing is unsupported.
 
 Before starting a yank, Shipper prepares the event-log destination. A requested
 `--mark-compromised` amendment also requires a readable receipt for the selected
@@ -132,7 +134,7 @@ execution does not define another JSON result envelope.
 | `shipper doctor` | Environment / auth / connectivity diagnostics | No retained state (disposable directory-access probe) |
 | `shipper inspect-events` | View the event log | No |
 | `shipper inspect-receipt` | View the end-of-run receipt | No |
-| `shipper clean` | Clean `.shipper/` state files | Yes (destructive) |
+| `shipper clean` | Clean run evidence in the state directory and immediate registry directories. Retain sparse-index data and guard files. | Yes (destructive) |
 | `shipper yank` | Yank one `crate@version`, or execute a reviewed yank plan — containment, not undo | Yes (events; registry-mutating) |
 | `shipper plan-yank` | Generate a reverse-topological yank plan from a receipt | No (prints the plan) |
 | `shipper fix-forward` | Generate a supersession plan from a receipt marked compromised | No (prints the plan) |

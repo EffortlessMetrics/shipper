@@ -2,6 +2,7 @@ use super::*;
 use crate::lock;
 use anyhow::ensure;
 
+mod directory_ownership;
 mod fixtures;
 mod partial;
 mod recovery;

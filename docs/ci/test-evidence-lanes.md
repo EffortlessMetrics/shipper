@@ -32,7 +32,7 @@ this inventory aligned when workflows are added, removed, or retargeted.
 | `fuzz.yml` | path-scoped `push` + `pull_request`; nightly `schedule` + `workflow_dispatch` | Compile all fuzz binaries; execute selected campaigns only nightly/manually | Advisory |
 | `live-runner-interruption-rehearsal.yml` | `workflow_dispatch` + path-scoped same-repository `pull_request` | Safe two-job artifact interruption/resume proof; automatic GitHub-hosted route in swarm | Both selected jobs required when triggered |
 | `cross-run-recovery-rehearsal.yml` | Explicit swarm-only `workflow_dispatch` | Three separate seed/retry/finish runs with immediate-predecessor artifact provenance | Manual candidate evidence; not automatic PR proof |
-| `native-candidate.yml` | Manual dispatch on swarm `main`, or opt-in Windows diagnostics on a branch | Locked archive execution on four matching hosts and Cargo pipe tests | Development evidence for #417 and #460 |
+| `native-candidate.yml` | Manual dispatch on swarm `main`, or opt-in Windows diagnostics on a branch | Locked archive execution, Cargo pipe tests and shared evidence guards on four hosts | Development evidence for #417 and #460 |
 | `mutation.yml` | `schedule` + `workflow_dispatch` + `pull_request` (label-gated) | Weekly + label-gated PR | Advisory |
 | `release.yml` | `push` (tags `v*.*.*`) + `workflow_dispatch` | Tag-triggered | Required (when triggered) |
 | `ripr.yml` | Path-scoped same-repository PRs and manual runs | Checkout-wide pilot with a 450-second analysis budget | Advisory |
@@ -259,11 +259,17 @@ three Windows probe timings for capture, resource accounting and cleanup.
 Each stage runs in a fresh outer job with its own 25-second watchdog. The
 per-command and cleanup deadlines still apply inside the probes.
 
+Each host must also pass six ownership tests. Check the three core and three
+CLI results in `target/native-tests.txt`. They cover legacy guards, shared
+registry directories, safe rehearsal installs and a refused cleanup after
+a controlled stop. A locked Windows guard permits metadata inspection.
+Compare its bytes after releasing the lock.
+
 For a Windows failure, review the proposed fix and dispatch a diagnostic
 on its pushed development branch before merging. Use the exact reviewed
 head, tree and planned version. This option skips the main matrix and
-aggregate. The diagnostic reuses the Windows steps through interruption
-testing, saves timings in the job log and uploads no candidate artifacts.
+aggregate. The diagnostic runs the same Windows ownership and interruption checks,
+saves timings in the job log and uploads no candidate artifacts.
 Run the full matrix on merged main for candidate evidence.
 
 ```bash

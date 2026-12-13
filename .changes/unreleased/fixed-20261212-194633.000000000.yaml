@@ -1,0 +1,6 @@
+kind: fixed
+body: Preserve predecessor records when cleanup refuses a selection. Keep data and guards for registries named cache or smoke-install. Require a fresh UTF-8 installation root before uploading a rehearsal with a smoke target.
+time: 2026-12-12T19:46:33Z
+custom:
+  Audience: Operators
+  Importance: Headline

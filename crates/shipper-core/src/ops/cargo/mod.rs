@@ -94,6 +94,13 @@ pub fn cargo_yank(
     })
 }
 
+// The process wrapper takes string arguments. A lossy conversion here
+// would install into a different path than the one reserved for cleanup.
+pub(crate) fn smoke_install_root_arg(root: &Path) -> Result<&str> {
+    root.to_str()
+        .context("smoke-install root must be valid UTF-8")
+}
+
 /// Invoke `cargo install --registry <name> <crate> --version <v>` as a
 /// rehearsal smoke check (#97 PR 4).
 ///
@@ -116,13 +123,13 @@ pub fn cargo_install_smoke(
 ) -> Result<CargoOutput> {
     let start = Instant::now();
     let version_arg = format!("--version={version}");
-    let root_arg = install_root.display().to_string();
+    let root_arg = smoke_install_root_arg(install_root)?;
     let mut args: Vec<&str> = vec![
         "install",
         package_name,
         &version_arg,
         "--root",
-        &root_arg,
+        root_arg,
         "--force",
         "--locked",
     ];
@@ -874,6 +881,35 @@ mod tests {
                 assert!(args.contains("crates-io"));
                 assert!(args.contains("yank"));
                 assert!(args.contains("--version=0.1.0"));
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn smoke_install_never_converts_an_invalid_root_to_a_different_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let td = tempdir().unwrap();
+        let fake = write_fake_cargo(td.path());
+        let args = td.path().join("args.txt");
+        let root = td.path().join(std::ffi::OsStr::from_bytes(b"install-\xff"));
+        temp_env::with_vars(
+            [
+                ("SHIPPER_CARGO_BIN", Some(fake.as_os_str())),
+                ("SHIPPER_ARGS_LOG", Some(args.as_os_str())),
+            ],
+            || {
+                let result =
+                    cargo_install_smoke(td.path(), "demo", "0.1.0", "private", &root, 50, None);
+                assert!(!args.exists(), "Cargo must not receive a lossy root");
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("smoke-install root must be valid UTF-8")
+                );
             },
         );
     }
