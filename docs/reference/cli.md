@@ -230,6 +230,27 @@ workspace discovery.
 
 ### Resume
 
+If `state.json` is missing, preserve the evidence directory. A retained
+execution event, receipt or reconciliation report can outlive the state
+file. Run `shipper status --durable` against the same directory and recover
+the matching checkpoint before retrying. A missing receipt alone does not
+mean that no upload occurred. Check `shipper inspect-events` for attempts.
+
+For multiple registries, inspect each directory separately. Keep the original
+checkout and package selection. Use a configuration with a single
+`[registry]` matching the target's name, API, index and policy. The singular
+`--registry` flag alone does not load these settings from the catalog.
+For example, for a run with `--state-dir release` and a target named
+`private-reg`, use its matching configuration file.
+
+```sh
+shipper status --durable --config private-reg.toml \
+  --registry private-reg --state-dir release/private-reg --format json
+```
+
+Read `outcome.status` and the next action even on exit 0. An empty directory
+for one target says nothing about the other targets.
+
 - `--force-resume` — allow a different plan ID on the same registry. The saved Cargo registry name, API base and effective index must still match. This override can cause duplicate publish attempts.
 - `--resume-from <crate>` — select where resume begins. Sequential mode starts
   at the named package and continues through later plan entries. Parallel mode
@@ -286,14 +307,24 @@ top-level fields. Ambiguous registry truth stops for reconciliation, uploaded
 work waits for registry visibility, permanent failures require repair, and
 only durable pending or retryable work recommends resume.
 
+With multiple registries, `shipper resume --format json` writes one JSON
+document per completed target to stdout, in order. Read it as a stream of
+JSON values. A later refusal can leave earlier documents on stdout. For a
+cleanup hold or an exhausted controlled-stop retry ceiling, stderr contains
+one `shipper.resume.error.v1` document without progress or registry banners.
+JSON publish and resume still send configured webhooks. They suppress
+background delivery warnings on stderr, so check delivery at the receiver.
+Check the process exit code as well. Other failures can use text diagnostics.
+
 A controlled NotPublished stop can remain safe to resume while a particular
 resume invocation is rejected because its cumulative `--max-attempts` ceiling
 is exhausted. Human stderr reports the package and current, requested, and
 minimum usable attempt counts. JSON stderr emits the same fields in
 `shipper.resume.error.v1`, with `safe_to_resume`, a typed next action, and the
-unchanged retained evidence paths. Increase the explicit ceiling only after
-reviewing that evidence; the rejected command does not consume the controlled
-resume authorization.
+unchanged retained evidence paths. Check that evidence before increasing
+the ceiling. A rejected command preserves the controlled stop. Conflicting
+upload records or a plan that omits unfinished work block retry advice.
+Resolve the conflict or restore the original plan before trying again.
 
 Resume's plan guard compares the stored and recomputed `plan_id`. That ID is a
 hash of the registry API base and ordered package names/versions. It does not

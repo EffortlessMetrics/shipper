@@ -1,0 +1,6 @@
+kind: fixed
+body: Record factual preflight check status without inferring token authority from public owners. Bind the only admissible authority gap to the existing release identity; skipped, missing and failed verification still refuse publication.
+time: 2026-12-12T14:24:51.668871702-05:00
+custom:
+    Audience: Mixed
+    Importance: Headline

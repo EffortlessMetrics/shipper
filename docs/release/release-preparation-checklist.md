@@ -35,6 +35,7 @@ Shell examples use Bash with `pipefail`. On Windows, run the equivalent PowerShe
 | Approval record identifier | `TBD` |
 | Approved registry posture | `crates-io` |
 | Approved auth posture | `TBD` |
+| Approved preflight-authority policy | `require_proven` unless explicitly reviewed otherwise |
 | Reviewed release notes | `RELEASE_NOTES_v<version>.md` |
 | Release rehearsal run | `TBD` |
 | Release workflow ref | `TBD` |
@@ -143,15 +144,19 @@ cargo nextest run --workspace --all-targets --all-features --locked --profile ci
 cargo test --workspace --doc --locked
 cargo test -p xtask --all-targets --locked
 
+# Generate the advisory summary first so it cannot overwrite the blocking reports.
+cargo xtask policy-report
 cargo xtask package-surface
 cargo xtask check-lint-policy
 cargo xtask no-panic check --mode blocking
 cargo xtask check-file-policy --mode blocking-allowlist
+cargo xtask check-generated --mode blocking-allowlist
+cargo xtask check-executable-files --mode blocking-allowlist
+cargo xtask check-dependency-surfaces --mode blocking-allowlist
+cargo xtask check-workflow-surfaces --mode blocking-allowlist
 cargo xtask check-process-policy --mode blocking-allowlist
 cargo xtask check-network-policy --mode blocking-allowlist
-cargo xtask check-workflow-surfaces --mode blocking-allowlist
 cargo xtask check-doc-contracts --mode advisory
-cargo xtask policy-report
 
 PACKAGE_TARGET_DIR=$(mktemp -d)
 trap 'rm -rf "$PACKAGE_TARGET_DIR"' EXIT
@@ -361,6 +366,16 @@ its actual date, the changelog date and current main. The reversible proof,
 publication, rehearsal, resume and GitHub Release jobs independently recheck
 their own checkout before using it.
 
+- [ ] Record the `plan_id` from an independent `shipper plan --registry crates-io --format json` at the approved source. Set the protected `SHIPPER_APPROVED_PREFLIGHT_PLAN_ID` from that record and use the same value as `APPROVED_PREFLIGHT_PLAN_ID` for local verification and finalization.
+
+Record the same approval's preflight-authority policy as
+`SHIPPER_APPROVED_PREFLIGHT_AUTHORITY`. The default is `require_proven`.
+The explicit `public_owners_unverified` disposition permits only the exact
+existing-crate authority gap described in the
+[runbook](../release-runbook.md#6-prove-the-release-authority), with actual
+passed queries, dry runs and matching proof package sets. It never changes a
+`not_proven` report to `proven` or accepts another unknown or failed check.
+
 Accept the identity-gate result only when the workflow definition and `xtask`
 validator came from the recorded immutable `WORKFLOW_REF`/`WORKFLOW_SHA` pair;
 the approved release SHA/tree and dispatch values are candidate data until
@@ -416,7 +431,7 @@ gh workflow run release.yml \
 - [ ] The binaries run passes the reversible release proof gate on the same source SHA/tree before tagging. The gate runs again at tag time.
 - [ ] No workspace `.shipper.toml` is present. Before authentication, `cargo xtask verify-release-plan` confirms the crates.io API, index and approved package set. The plan and identity digests must remain unchanged through preflight.
 - [ ] Rehearsal passes on `RELEASE_SHA` using the approved authentication posture. Retain the plan, `preflight.json` and `preflight_workspace_verify.txt`.
-- [ ] `cargo xtask verify-release-preflight` confirms a proven result for all 13 existing crates at the approved version in plan order, with successful ownership reads and a fresh workspace dry run. A completed CLI report alone is insufficient. Check trusted-publisher registration separately for each crate.
+- [ ] `cargo xtask verify-release-preflight` accepts the factual verdict under the recorded preflight-authority policy for all 13 existing crates at the approved version in plan order, with executed successful owners queries, a fresh workspace dry run and matching proof package sets. A completed CLI report alone is insufficient. Check trusted-publisher registration separately for each crate.
 - [ ] For a version already visible on the registry, inspect retained state and follow approved recovery. Do not start another fresh train.
 - [ ] Four-target binary matrix passes on `RELEASE_SHA` using matching operating-system runners.
 - [ ] Binary builds use `--locked` and the approved tracked source and `Cargo.lock` remain unchanged.
@@ -475,7 +490,14 @@ test "$(git ls-remote --refs origin "$TAG_REF" | cut -f1)" = "$TAG_OBJECT"
 - [ ] The tag push occurs only in `EffortlessMetrics/shipper`.
 - [ ] Tag-time publication is gated by the approved identity, reversible proof, all four fresh native checks and successful staging of the separately approved dispatch archives. Rebuilds cannot replace the approved files.
 - [ ] The GitHub Release is bound to `RELEASE_NOTES_v<version>.md`; generated notes are not its authority.
-- [ ] Each exact `name@<version>` is verified before publication; the public install smoke is recorded in Section I after publication.
+- [ ] After the crate uploads and before GitHub Release creation, verify each
+  exact `name@<version>` is available and unyanked. The workflow checks the
+  crates.io API fields `version.crate`, `version.num` and `version.yanked`.
+  If the request fails, the sparse index must identify the requested crate
+  and contain exactly one record for that version with `yanked: false`.
+  Stop on a conflicting or malformed API response. Retain the checkpoint
+  and investigate before retrying any release step. Record the public
+  install smoke in Section I.
 - [ ] Publish workflow run ID is recorded above.
 
 ## H. Publication train monitoring
@@ -530,8 +552,10 @@ Do not blind-retry an ambiguous publish. Reconcile registry truth first. If the 
    listing for a newer or simultaneous checkpoint on the same source, even
    when the old approval still matches. It rejects missing, expired or
    ambiguous evidence without choosing a replacement. It enforces archive
-   integrity and checks the producer receipt and remaining retry budget before
-   recovery invokes Cargo. If setup fails before Shipper is invoked, no new
+   integrity and checks the producer receipt and remaining retry budget. Before
+   requesting a fresh token, it checks the original `plan.txt`, `preflight.json`
+   and `preflight_workspace_verify.txt` against the approved checkout. If
+   setup fails before Shipper starts the resume, no new
    checkpoint is created. A runner loss may prevent any upload. Treat partial
    evidence as an investigation record and stop.
 5. Retire the approval after use. A second interruption needs a fresh review

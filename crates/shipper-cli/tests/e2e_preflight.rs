@@ -19,6 +19,9 @@ fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
+#[path = "support/dry_run.rs"]
+mod dry_run;
+
 fn loopback_shipper_cmd() -> Command {
     let mut command = shipper_cmd();
     command.arg("--allow-loopback");
@@ -179,6 +182,7 @@ fn preflight_clean_workspace_shows_summary() {
     let registry = spawn_registry(vec![404], 2);
 
     let out = loopback_shipper_cmd()
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")

@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep progress and webhook warnings out of JSON errors. Check upload evidence and unfinished packages before suggesting a higher retry limit. Guide recovery when state or receipts are missing.
+time: 2026-12-12T20:07:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

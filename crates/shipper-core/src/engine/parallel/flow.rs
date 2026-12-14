@@ -3,12 +3,6 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use shipper_types::{ExecutionState, PackageState, PlannedPackage, PublishLevel};
 
-use super::SendReporter;
-
-pub(super) fn init_send_reporter() -> SendReporter {
-    SendReporter::default()
-}
-
 /// Return the first publish level selected by `--resume-from`.
 ///
 /// Parallel resume operates on whole dependency levels: selecting one package

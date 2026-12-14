@@ -82,9 +82,13 @@ This records the assessment in a separate event log. In 0.5, even a
 
 | Result | Meaning | Next action |
 |---|---|---|
-| `PROVEN` | Local packaging and registry checks passed for the configured policy. | Follow the typed `next_action`; complete required non-live rehearsal and release authorization before any publish. |
+| `PROVEN` | Every required prerequisite has supporting proof. A public owners query alone cannot establish publishing authority. | Follow the typed `next_action`; complete required non-live rehearsal and release authorization before any publish. |
 | `NOT PROVEN` | Nothing definitive failed, but at least one proof cannot be completed locally. | Follow the typed `next_action`. Only the all-new, dry-run-passed first-publish case offers publish-with-confirmation, and it still requires rehearsal plus release authorization. Investigate every other gap and rerun preflight. |
 | `FAILED` | A blocker was found before publish. | Fix the finding and rerun `shipper preflight --preflight-only`. |
+
+Skipped verification is not an executed pass. A detected token and a readable
+owners list still leave credential scope unproved; inspect the factual check
+statuses and named gaps in the [preflight report](../preflight.md).
 
 ## 5. Stop before the irreversible step
 

@@ -185,10 +185,11 @@ gh() {
                    workflow_event_commit=sha, tree="b" * 40, environment="release",
                    selected_token_source=trusted)
     progress = {"attempts": 12, "state": {"state": "failed", "class": "retryable"}}
-    required = ("state.json", "events.jsonl", "release-identity.json", "auth-evidence.json")
+    required = ("state.json", "events.jsonl", "release-identity.json", "auth-evidence.json",
+                "plan.txt", "preflight.json", "preflight_workspace_verify.txt")
 
     def check(command, *, success=False, metadata=meta, producer=run, after=False,
-              state=False, missing=None, auth=receipt, package=progress, **overrides):
+              state=False, missing=None, invalid="missing", auth=receipt, package=progress, **overrides):
         with tempfile.TemporaryDirectory(prefix="shipper-predecessor-") as temp:
             root = Path(temp)
             env = dict(PATH=os.environ["PATH"], ARTIFACT_RUN_ID="18", ARTIFACT_ID="124", ARTIFACT_DIGEST=digest,
@@ -205,6 +206,11 @@ gh() {
                 for filename in required:
                     if filename != missing:
                         (root / ".shipper" / filename).write_text(payload.get(filename, "retained"))
+                    elif invalid == "empty":
+                        (root / ".shipper" / filename).touch()
+                    elif invalid == "symlink":
+                        (root / "external").write_text(payload.get(filename, "retained"))
+                        (root / ".shipper" / filename).symlink_to(root / "external")
             result = subprocess.run(["bash", "-c", api + command], cwd=root, env=env,
                                     text=True, capture_output=True, timeout=5)
             assert (result.returncode == 0) == success and result.returncode != 91, result
@@ -283,7 +289,8 @@ gh() {
     check(recheck, producer={**run, "run_attempt": 3}, after=True)
     check(recheck, producer={**run, "status": "queued"}, after=True)
     for missing in required:
-        check(recheck, missing=missing, after=True)
+        for invalid in ("missing", "empty", "symlink"):
+            check(recheck, missing=missing, invalid=invalid, after=True)
 
     first = "Refuse fresh publication reruns"
     assert publish.index(first) < publish.index("Install Rust")

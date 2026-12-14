@@ -89,6 +89,12 @@ assessments can finish with exit code `0` in 0.5.
 `NOT PROVEN` is not permission to publish. Review the named gap; do not convert
 unknown evidence into success.
 
+A successful public owners query does not prove token scope, even for an
+existing crate. A new crate has no existing owners record. Skipped verification
+also remains a gap rather than an executed pass. See the
+[finishability explanation](../explanation/finishability.md) before choosing
+the next operation.
+
 ## 6. Rehearse safely
 
 For this workspace's packaged artifacts, configure a non-live registry and run

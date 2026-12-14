@@ -77,7 +77,15 @@ fn main() {
         let name = if case == "wrong-package" { "unexpected-package" } else { "shipper-packaged-smoke-fixture" };
         let registry = if case == "wrong-registry" { "other-registry" } else { "crates-io" };
         let published = case == "published";
-        println!(r#"{{"schema_version":"shipper.plan.v1","outcome":{{"status":"planned","publication_performed":{published}}},"plan_id":"{}","workspace_root":{root:?},"publishable_count":1,"skipped_count":0,"packages":[{{"name":{name:?},"version":"0.0.0","dependencies":[],"manifest_path":{manifest:?}}}],"registry":{{"name":{registry:?},"api_base":"https://crates.io"}}}}"#, "a".repeat(64));
+        let report = format!(r#"{{"schema_version":"shipper.plan.v1","outcome":{{"status":"planned","publication_performed":{published}}},"plan_id":"{}","workspace_root":{root:?},"publishable_count":1,"skipped_count":0,"packages":[{{"name":{name:?},"version":"0.0.0","dependencies":[],"manifest_path":{manifest:?}}}],"registry":{{"name":{registry:?},"api_base":"https://crates.io"}}}}"#, "a".repeat(64));
+        let report = match case.as_str() {
+            "duplicate" => report.replace(r#""status":"planned""#, r#""status":"failed","status":"planned""#),
+            "boolean-count" => report.replace(r#""publishable_count":1"#, r#""publishable_count":true"#),
+            "float-count" => report.replace(r#""skipped_count":0"#, r#""skipped_count":0.0"#),
+            "numeric-id" => report.replace(&format!("{:?}", "a".repeat(64)), &"1".repeat(64)),
+            _ => report,
+        };
+        println!("{report}");
     } else {
         process::exit(99);
     }
@@ -482,7 +490,10 @@ python() {
         self.assert_refused(self.smoke(env={**self.env, "SMOKE_FIXTURE_CASE": "bad-help"}), "help is missing")
 
     def test_native_incorrect_plan_is_rejected(self):
-        for case, message in [("wrong-package", "package name"), ("wrong-registry", "registry metadata"), ("published", "nonpublishing plan")]:
+        for case, message in [("wrong-package", "package name"), ("wrong-registry", "registry metadata"),
+                              ("published", "nonpublishing plan"), ("duplicate", "duplicate JSON fields"),
+                              ("boolean-count", "one expected package"), ("float-count", "one expected package"),
+                              ("numeric-id", "plan ID")]:
             with self.subTest(case=case):
                 self.assert_refused(self.smoke(env={**self.env, "SMOKE_FIXTURE_CASE": case}), message)
 
@@ -569,6 +580,35 @@ python() {
                         changed["checks"][name]["result"] = state
                     self.write_receipt(archive, changed)
                     self.assert_refused(self.aggregate(), "proof")
+
+    def test_aggregate_rejects_wrong_json_types_in_smoke_receipts(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        numeric_digest = int("1" * 64)
+        for check, field, value in [
+            ("version", "exit_code", False), ("help", "exit_code", 0.0), ("plan", "exit_code", False),
+            ("plan", "cargo_offline", 1), ("plan", "publication_performed", 0),
+            ("help", "stdout_sha256", numeric_digest), ("plan", "plan_id", numeric_digest),
+            ("plan", "stdout_sha256", numeric_digest),
+        ]:
+            with self.subTest(check=check, field=field):
+                changed = copy.deepcopy(receipt)
+                changed["checks"][check][field] = value
+                self.write_receipt(archive, changed)
+                self.assert_refused(self.aggregate(), check)
+
+    def test_aggregate_rejects_contradictory_nested_receipt_fields(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        path = self.write_receipt(archive, receipt)
+        path.write_text(json.dumps(receipt).replace('"publication_performed": false',
+                        '"publication_performed": true, "publication_performed": false'), encoding="utf-8")
+        self.assert_refused(self.aggregate(), "duplicate JSON fields")
+
+    def test_aggregate_rejects_nonstandard_json_constants(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                self.write_receipt(archive, dict(receipt, duration=float(constant)))
+                self.assert_refused(self.aggregate(), f"invalid JSON constant {constant}")
 
     def test_aggregate_rejects_foreign_host_or_missing_toolchain(self):
         archive, receipt = next(iter(self.aggregate_fixtures().values()))
@@ -682,7 +722,7 @@ sys.stdout.buffer.write((Path(os.environ["RESPONSE_DIR"]) / path).read_bytes())
         env = {**self.env, "PATH": str(folder) + os.pathsep + os.environ["PATH"], "RESPONSE_DIR": str(folder),
                "APPROVAL_RECORD_REF": "review", "APPROVAL_RECORD_SHA": "fixture", "APPROVED_REGISTRY": "crates-io",
                "GITHUB_REPOSITORY": repo, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": self.sha,
-               "GITHUB_WORKFLOW_REF": f"{repo}/{workflow}@refs/heads/review", "GITHUB_WORKFLOW_SHA": self.sha,
+               "GITHUB_WORKFLOW_REF": f"{repo}/{workflow}@refs/tags/review", "GITHUB_WORKFLOW_SHA": self.sha,
                "GITHUB_RUN_ID": "89", "GITHUB_RUN_ATTEMPT": "1", "DISPATCH_MODE": "binaries"}
         env["APPROVED_AUTH_POSTURE"] = "trusted_publishing"
         stage = self.repo / "target/reviewed-binaries"
@@ -727,10 +767,14 @@ sys.stdout.buffer.write((Path(os.environ["RESPONSE_DIR"]) / path).read_bytes())
         for field, value in (("DISPATCH_MODE", "rehearse"), ("GITHUB_EVENT_NAME", "push"),
                              ("GITHUB_WORKFLOW_SHA", "b" * 40), ("GITHUB_REPOSITORY", "wrong/repo")):
             command("record", success=False, **{field: value})
+        for ref in ("refs/heads/main", "refs/heads/review", "refs/tags/main", "refs/tags/v0.5.0",
+                    "refs/tags/refs/heads/main", "refs/tags/" + self.sha, "b" * 40):
+            command("record", success=False, GITHUB_WORKFLOW_REF=f"{repo}/{workflow}@" + ref)
         command("record")
         identity = dict(schema_version="shipper.release_identity.v1", approved_sha=self.sha, approved_tree=self.tree,
                         approved_version=VERSION, tag=None, registry="crates-io", approval_record_ref="review",
-                        approval_record_sha="fixture", auth_posture=env["APPROVED_AUTH_POSTURE"])
+                        approval_record_sha="fixture", auth_posture=env["APPROVED_AUTH_POSTURE"],
+                        preflight_authority_policy="require_proven")
         bundle("release-identity-gate", "Release identity gate", "Retain sanitized identity evidence",
                {"release-identity.json": json.dumps(identity)})
         bundle("release-binary-smoke", "Verify release binaries", "Retain packaged executable verification",
@@ -751,6 +795,8 @@ sys.stdout.buffer.write((Path(os.environ["RESPONSE_DIR"]) / path).read_bytes())
         env["APPROVED_BINARY_SET"] = "89:1:sha256:" + sha256(raw)
         command("select", success=False, APPROVED_BINARY_SET="89:1:sha256:" + "0" * 64)
         command("select", success=False, APPROVAL_RECORD_SHA="changed")
+        command("select", success=False, APPROVED_PREFLIGHT_AUTHORITY="public_owners_unverified")
+        command("select", success=False, APPROVED_PREFLIGHT_AUTHORITY="allow_any_gap")
 
         for path, data, attr, values in [
             ("runs/89", run, "event", ["push"]),

@@ -139,15 +139,19 @@ cargo nextest run --workspace --all-targets --all-features --locked --profile ci
 cargo test --workspace --doc --locked
 cargo test -p xtask --all-targets --locked
 
+# Generate the advisory summary first so it cannot overwrite the blocking reports.
+cargo xtask policy-report
 cargo xtask package-surface
 cargo xtask check-lint-policy
 cargo xtask no-panic check --mode blocking
 cargo xtask check-file-policy --mode blocking-allowlist
+cargo xtask check-generated --mode blocking-allowlist
+cargo xtask check-executable-files --mode blocking-allowlist
+cargo xtask check-dependency-surfaces --mode blocking-allowlist
+cargo xtask check-workflow-surfaces --mode blocking-allowlist
 cargo xtask check-process-policy --mode blocking-allowlist
 cargo xtask check-network-policy --mode blocking-allowlist
-cargo xtask check-workflow-surfaces --mode blocking-allowlist
 cargo xtask check-doc-contracts --mode advisory
-cargo xtask policy-report
 
 PACKAGE_TARGET_DIR=$(mktemp -d)
 trap 'rm -rf "$PACKAGE_TARGET_DIR"' EXIT
@@ -369,7 +373,11 @@ Record an immutable release-workflow ref and its definition SHA in the release
 record. If the GitHub CLI accepts the approved commit as a workflow ref, use
 `RELEASE_SHA`; otherwise use a protected release-preparation tag and record its
 definition SHA before dispatching. The workflow definition, event and
-approved release must resolve to the same commit.
+approved release must resolve to the same commit. Choose a preparation tag
+such as `release-preparation-0.5.0` outside the `v*.*.*` release trigger.
+Keep that tag fixed through finalization. Use the exact same workflow ref
+for the binary dispatch and every resume. A branch, the release tag and a
+different preparation tag at the same commit are refused.
 
 Run the section 3 commands again in the release-authority checkout, including `cargo changelog-roundtrip`.
 
@@ -385,7 +393,27 @@ SHIPPER_APPROVAL_RECORD_REF
 SHIPPER_APPROVAL_RECORD_SHA
 SHIPPER_APPROVED_REGISTRY=crates-io
 SHIPPER_APPROVED_AUTH_POSTURE=trusted_publishing|fallback_secret
+SHIPPER_APPROVED_PREFLIGHT_PLAN_ID=<independently reviewed 64-character lowercase plan ID>
+SHIPPER_APPROVED_PREFLIGHT_AUTHORITY=require_proven|public_owners_unverified
 ```
+
+Generate `shipper plan --registry crates-io --format json` independently at the
+approved source. Record its `plan_id` in the approval record and protected
+`SHIPPER_APPROVED_PREFLIGHT_PLAN_ID` variable. For local validation, export
+`APPROVED_PREFLIGHT_PLAN_ID` from that record. Never derive the approval from
+the checkpoint under review. The ID binds package order and versions. The
+separate checkout comparison also checks dependency edges.
+
+The preflight-authority policy defaults to `require_proven`. Public owners
+metadata does not prove that a supplied token can publish. If the release
+owner approves `public_owners_unverified` in the same independent GO record,
+the release consumer permits exactly that remaining ownership gap: every
+selected crate must already exist, have an executed successful owners query
+and workspace dry run, and have a detected token. New or already-published
+versions, skipped checks, other unknowns, mismatched proof arrays and actual
+failures remain blocked. The report retains its factual `not_proven` verdict.
+Set the protected value only from that reviewed decision; a candidate report
+cannot choose its own policy. See the [structured consumer contract](how-to/run-in-github-actions.md).
 
 The tag-time identity job rejects missing values, a changed `shipper/main`, a
 tag/version/SHA/tree mismatch, a changed 13-crate package graph, a missing or
@@ -394,6 +422,18 @@ wrong-date `CHANGELOG.md` section, or missing
 values. A missing approval or conflicting input stops the run before checkout.
 The sanitized handoff is `target/policy/release-identity.json`. It contains no
 credential material.
+
+For a tag push, the identity gate reads the live `main` and tag refs from
+`EffortlessMetrics/shipper`. It records the tag object ID in `tag_object`,
+separately from the approved commit and tree. Require an annotated tag with
+the expected internal name pointing directly to the approved commit. A
+lightweight ref, an alias or a nested tag fails this check even when it
+resolves to that commit. The publication and GitHub Release workers repeat both reads and
+check the original tag object, its target commit and the approved main SHA.
+Publish and resume each repeat this check immediately before invoking Shipper
+in a separate step without registry credentials. Keep the release branch
+and tag fixed throughout the entire train.
+Pre-tag rehearsal and binary dispatches need no tag.
 
 The release-authority workflow definition and its `xtask` validator are trusted
 only when sourced from the recorded immutable `WORKFLOW_REF`/`WORKFLOW_SHA`
@@ -406,8 +446,8 @@ The release-authority coordination issues consume this contract as follows:
 
 - `EffortlessMetrics/shipper#476` records the approved version, SHA, tree,
   approval-record identifier, registry posture, auth posture, workflow
-  definition identity, reviewed release notes, and binary dependency before
-  marking rehearsal/GO readiness.
+  definition identity, preflight-authority policy, reviewed release notes,
+  and binary dependency before marking rehearsal/GO readiness.
 - `EffortlessMetrics/shipper#477` refuses tag/publication/resume unless those
   fields are present and the tag-time identity gate, reversible release gate,
   exact four-platform binary matrix, reviewed-note binding, and exact public
@@ -472,15 +512,42 @@ gh workflow run release.yml \
 ```
 
 Before authentication, `cargo xtask verify-release-plan` checks all 13 planned
-updates, the crates.io API and the public index. The public release checkout
-must have no `.shipper.toml`, including symlinks. The workflow checks the plan
-and identity digests again after preflight.
+updates, the crates.io API and the public index. It recomputes the plan ID from
+the API URL and the ordered package names and versions. The public release
+checkout must have no `.shipper.toml`, including symlinks. The workflow checks
+the plan and identity digests again after preflight.
+
+On resume, preserve the downloaded checkpoint. The tagged identity must
+contain exactly the approved fields, including `preflight_authority_policy`,
+even for `require_proven`. Before requesting a new
+publishing token, the workflow generates a separate plan in the approved
+checkout. It runs `cargo xtask verify-release-preflight --current-plan <path>`
+to compare the retained selection, order and dependency edges with that plan
+and validate the original report and workspace transcript. Missing or
+inconsistent evidence stops recovery. Do not replace a missing original
+report with a fresh assessment.
+
+After authentication, the workflow reads `shipper status --durable` and runs
+a separate workspace preflight with `--preflight-only` in a new temporary
+directory. Recovery requires explicit safe-resume advice. Completed versions
+must still be visible. Pending and retryable versions must still be absent.
+A durably acknowledged upload can continue visibility checks without a new
+upload. Any other ambiguity, missing package or conflicting observation
+stops the run. Preserve the checkpoint and investigate before retrying.
+
+Keep `recovery-<run_id>.json` in each resumed checkpoint. It retains the
+status, fresh report, transcript and audit journal, with digests tying them
+to the predecessor and current authentication evidence. The workflow rechecks
+the binding immediately before resume. Finalization verifies each assessment
+against the preceding archive and reruns the preflight validator on those
+bytes. A missing assessment stops automatic sign-off. Never fill it in by hand.
 
 Retain `release-identity.json`, `plan.txt`, the authentication evidence,
 `preflight.json`, `preflight_workspace_verify.txt` and the isolated
 `preflight-only-*.events.jsonl` log. Require `cargo xtask verify-release-preflight`
-to confirm a proven verdict and the workspace dry run. A completed report
-can describe a failure. Rehearsal creates no publish state or receipt.
+to accept the factual verdict under the approved identity's authority policy
+and confirm the executed workspace dry run and exact proof package set.
+A completed report can describe a failure. Rehearsal creates no publish state or receipt.
 The separate binaries run retains the reversible policy evidence.
 
 ### Binary matrix
@@ -531,14 +598,16 @@ used the wrong operating-system runner.
 From a clean checkout of the approved release-authority commit, use GitHub
 CLI with Actions read access. Set `BINARY_RUN_ID` and `BINARY_ATTEMPT` from
 the completed public `mode=binaries` run. Use a new private directory outside
-the checkout for `EVIDENCE_DIR`. Read the seven identity fields from the
-independent release record. Do not derive approval from the run under review.
+the checkout for `EVIDENCE_DIR`. Read the identity fields and preflight-authority
+policy from the independent release record. Do not derive approval from the run under review.
 
 ```bash
 set -eu
 export APPROVED_SHA="$RELEASE_SHA" APPROVED_TREE="$RELEASE_TREE"
 export APPROVED_VERSION="$VERSION" APPROVED_REGISTRY=crates-io
 export APPROVAL_RECORD_REF APPROVAL_RECORD_SHA APPROVED_AUTH_POSTURE
+export APPROVED_PREFLIGHT_PLAN_ID="${APPROVED_PREFLIGHT_PLAN_ID:?set from the independent GO record}"
+export APPROVED_PREFLIGHT_AUTHORITY="${APPROVED_PREFLIGHT_AUTHORITY:?set from the independent GO record}"
 manifest="${EVIDENCE_DIR:?}/reviewed-binaries.json"
 test ! -e "$manifest"
 python -IB scripts/release/reviewed_binaries.py inspect \
@@ -695,12 +764,18 @@ gh workflow run release.yml \
   -f approved_auth_posture="$APPROVED_AUTH_POSTURE"
 ```
 
-The source artifact must contain `state.json`, `events.jsonl`,
-`auth-evidence.json` and `release-identity.json`. A terminal receipt can be
+The source artifact must contain seven nonempty regular files. Retain
+`state.json`, `events.jsonl`, `auth-evidence.json`, `release-identity.json`,
+`plan.txt`, `preflight.json` and `preflight_workspace_verify.txt`. Symlinks
+do not qualify. A terminal receipt can be
 absent after interruption. The resume job checks the original auth receipt
 against the producing job, run and attempt. It also validates source
 SHA/tree, version, tag, registry, approval record, and approved auth posture
-before minting a fresh token or doing work. Record both the source artifact run
+before minting a fresh token. Resume derives the tag name from the approved
+version, checks the live refs again, and compares the fetched tag object and
+date with the retained identity and dated changelog. A missing `tag_object`,
+changed annotation, moved ref or failed read stops recovery. Preserve the
+original checkpoint and return to the release owner. Record both the source artifact run
 and the resume run. Before resuming, inspect events and state; after resuming,
 verify already-published packages were skipped and no duplicate upload occurred.
 
@@ -723,44 +798,141 @@ Do not create a new tag or start a fresh publish workflow to recover an interrup
 
 ## 10. Verify and close the release
 
-After publication:
+Use this path after a normal publication **and** after a successful resume.
+The resume job ends at checkpoint upload. Its exit code alone cannot establish
+that the package train, public installation or GitHub Release is complete.
+
+Only the release operator in `EffortlessMetrics/shipper` may take the write
+steps below, after [#476's explicit GO](https://github.com/EffortlessMetrics/shipper/issues/476)
+for this exact source and [#477's publication decision](https://github.com/EffortlessMetrics/shipper/issues/477).
+Wait for the producing workflow to finish. Keep other operators and workflows
+quiescent. Never start another publication or create a tag to retry finalization.
+
+### Select the completed checkpoint
+
+Use a clean Linux checkout of the approved public commit, Python 3.11 or
+newer, GitHub CLI with Actions read access and visibility into drafts, curl,
+jq and Rust. Keep the [approved source, policy and binary values](#approve-the-retained-archives)
+from the independent handoff. Use the **annotated tag object ID** recorded
+at tag push as `RELEASE_TAG_OID`. It differs from the commit ID. Keep the
+recorded `WORKFLOW_REF` and `WORKFLOW_SHA` from the binary and resume
+dispatches. The preparation tag must still resolve to the approved commit.
+
+Create `$EVIDENCE_DIR/checkpoints.txt` outside the checkout from the reviewed
+publication and resume summaries. Include every accepted `shipper-state-final`
+in chronological order, one `RUN_ID:1:ARTIFACT_ID:sha256:HEX` per line.
+Omit the resume retry limit. Check each predecessor against the recovery
+record and confirm that the final invocation completed the full plan. A
+failed downstream install or release job can leave a successful train.
+
+### Verify without writing to either service
+
+Run this Bash block from the checkout root before each decision. Use a new
+evidence directory for every pass so a failed check cannot reuse an old report.
 
 ```bash
-cargo install shipper --version "$VERSION" --locked
-shipper --version
-shipper doctor --help
-shipper plan --help
-shipper publish --help
-shipper resume --help
-```
-
-Verify:
-
-- all 13 crate versions are visible on crates.io;
-- the facade installs from crates.io;
-- the installed version and help surfaces are correct;
-- GitHub Release contains the four expected binaries and checksums;
-- final `.shipper` plan, preflight, events, state, receipt, auth evidence, and policy reports are retained;
-- no credential value appears in logs or committed evidence;
-- the readiness record includes the final tag, workflow runs, artifacts, and carry-over.
-
-While the reviewed evidence is still valid, compare the public assets to the
-retained manifest from the approval step. Use a fresh approved checkout with
-the same seven exported values, the independent approval digest and an empty
-staging path. Review the full release listing separately for unexpected assets
-and verify the final state bundle.
-
-```bash
-set -eu
+set -euo pipefail
+umask 077
 export APPROVED_BINARY_SET="${SHIPPER_APPROVED_BINARY_SET:?}"
-stage=target/reviewed-binaries
-test ! -e "$stage"
-mkdir -p "$stage"
-cp "${EVIDENCE_DIR:?}/reviewed-binaries.json" "$stage/"
-gh release download "v$VERSION" --repo EffortlessMetrics/shipper --dir "$stage" \
-  --pattern 'shipper-x86_64-*' --pattern 'shipper-aarch64-*'
-python -IB scripts/release/reviewed_binaries.py verify
+export WORKFLOW_REF WORKFLOW_SHA
+pass="$(mktemp -d "${EVIDENCE_DIR:?}/finalization.XXXXXXXX")"
+args=()
+while IFS= read -r key || [[ -n "$key" ]]; do
+  args+=(--checkpoint "$key")
+done < "$EVIDENCE_DIR/checkpoints.txt"
+rc=0
+python3 -IB scripts/release/verify_finalization.py \
+  --tag-oid "${RELEASE_TAG_OID:?}" --output "$pass/result" "${args[@]}" || rc=$?
+report="$pass/result/finalization.json"
+[[ "$rc" == 0 || "$rc" == 2 ]] && [[ -s "$report" ]] || exit 1
+jq -e '{operation_id, identity, workflow, tag_oid, checkpoints, release}' "$report"
+sha256sum "$report"
 ```
+
+Exit 1 or a missing report means **stop**. Investigate changed refs, missing
+or expired evidence, conflicting assets, or unavailable services. Exit 2
+with a report identifies a missing operation. Exit 0 requires a published
+release and a fresh public download of every reviewed file.
+
+The verifier rechecks the producer, checkpoint digests, identity, token
+minting and fallback use, journal prefix and cumulative attempts. It runs
+the approved preflight validator and `shipper status --durable` against the
+retained files. It derives the ordered packages and dependency edges again
+from the approved checkout and compares them with the retained plan. It
+checks all 13 unyanked sparse-index entries, resolves their exact versions
+together, compares the checksums and installs the locked facade into a fresh
+root. It checks the versions and checksums again after the install and asset
+downloads. It records the version and hashes of the binary and six help outputs.
+Confirm the owners and registry posture against the approved record separately.
+
+### Complete only the missing operation
+
+Inspect the new report and the release listing before acting. Compare the
+notes and source against the approval. Independently record the exact
+`REVIEWED_REPORT_SHA256` and `REVIEWED_OPERATION` from that review. Confirm
+the protected approval is still current. Run the following Bash block in
+the same shell. The read-only recheck must exit 0 with the same report,
+source, producer attempts, checkpoint bytes, unyanked versions, unexpired
+approved files, release ID, draft visibility and assets. An upload to a
+published release is public immediately. Stop if the visibility changes
+during review. Never replace a conflicting file. After each operation,
+including a partial upload or a lost response, return to the read-only check
+above. These reads cannot prevent a concurrent change. Keep other operators
+and workflows quiescent until the new report is complete.
+
+```bash
+set -euo pipefail
+repo=EffortlessMetrics/shipper
+tag="v${APPROVED_VERSION:?}"
+notes="RELEASE_NOTES_${tag}.md"
+report="${pass:?}/result/finalization.json"
+op="$(jq -er '.release.operation' "$report")"
+[[ "$op" == "${REVIEWED_OPERATION:?}" ]]
+python3 -IB scripts/release/verify_finalization.py \
+  --tag-oid "${RELEASE_TAG_OID:?}" --output "$pass/result" "${args[@]}" \
+  --recheck "${REVIEWED_REPORT_SHA256:?}" --operation "$op"
+[[ "$(sha256sum "$report" | cut -d' ' -f1)" == "$REVIEWED_REPORT_SHA256" ]]
+[[ "$(jq -er '.notes_sha256' "$report")" == "$(sha256sum "$notes" | cut -d' ' -f1)" ]]
+case "$op" in
+  create_draft)
+    gh release create "$tag" --repo "$repo" --verify-tag --draft \
+      --target "$APPROVED_SHA" --title "Shipper $tag" --notes-file "$notes"
+    ;;
+  upload_missing)
+    jq -er '.release.missing[]' "$report" > "$pass/missing"
+    files=()
+    while IFS= read -r name; do
+      [[ "$name" == shipper-* && "$name" != */* ]]
+      file="$pass/result/assets/$name"
+      sha="$(jq -er --arg name "$name" '.reviewed_assets[$name]' "$report")"
+      [[ "$sha" == "$(sha256sum "$file" | cut -d' ' -f1)" ]]
+      files+=("$file")
+    done < "$pass/missing"
+    gh release upload "$tag" --repo "$repo" "${files[@]}"
+    ;;
+  publish_draft)
+    id="$(jq -er '.release.release_id' "$report")"
+    [[ "$id" =~ ^[1-9][0-9]*$ ]]
+    gh api --method PATCH "repos/$repo/releases/$id" -F draft=false
+    ;;
+  complete)
+    printf 'Retain %s for the release record.\n' "$report"
+    ;;
+  *) exit 1 ;;
+esac
+```
+
+If the push job attached `shipper-release-state.tar.gz`, the verifier also
+compares its members with the final checkpoint. Keep raw recovery files
+private during manual completion. Do not upload the checkpoint, its manifest
+or additional diagnostics as release assets.
+
+Retain the complete chain, plan, preflight, events, state, receipt,
+reconciliation, sanitized auth evidence and policy, package and semver reports.
+Keep each operation ID, provider artifact IDs and digests, approved manifest,
+public file hashes and final install results with the release record. Report
+only sanitized evidence in #477. After a final `complete` readback, hand
+factual documentation updates and history backfill to #479.
 
 ## 11. Backfill release authority into swarm
 

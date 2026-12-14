@@ -1,0 +1,6 @@
+kind: fixed
+body: Recheck release-authority main and the exact annotated tag before publishing, resuming or attaching GitHub Release assets. Require the expected tag name and direct commit target. Stop recovery on missing or changed source evidence.
+time: 2026-12-12T18:45:01Z
+custom:
+  Audience: Mixed
+  Importance: Detailed

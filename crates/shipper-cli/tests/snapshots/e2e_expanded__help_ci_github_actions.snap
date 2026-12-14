@@ -37,12 +37,12 @@ Options:
           Allow publishing from a dirty git working tree
 
       --skip-ownership-check
-          Skip owners/permissions preflight
+          Skip the public owners query during preflight
 
       --strict-ownership
-          Require a registry token during strict-ownership preflight and before publish execution. Preflight also fails when ownership verification fails.
+          Require a registry token during strict-ownership preflight and before publish execution. Preflight also fails on public owners query errors.
           
-          Note: crates.io token scopes may not allow querying owners; this is best-effort.
+          A successful public owners query does not prove publish authority.
 
       --no-verify
           Pass --no-verify to cargo publish

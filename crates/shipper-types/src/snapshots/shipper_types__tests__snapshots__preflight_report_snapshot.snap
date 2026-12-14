@@ -13,7 +13,9 @@ packages:
     is_new_crate: true
     auth_type: token
     ownership_verified: true
+    owners_query_status: passed
     dry_run_passed: true
+    dry_run_status: passed
     dry_run_output: ~
   - name: my-cli
     version: 0.2.0
@@ -21,7 +23,9 @@ packages:
     is_new_crate: false
     auth_type: trusted_publishing
     ownership_verified: true
+    owners_query_status: passed
     dry_run_passed: true
+    dry_run_status: passed
     dry_run_output: dry-run ok
 timestamp: "2025-01-15T12:00:00Z"
 dry_run_output: workspace dry-run passed

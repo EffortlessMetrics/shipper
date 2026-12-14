@@ -164,13 +164,17 @@ fn load_retained_state(
 ) -> Result<Option<Retained>> {
     let (existing, log) = load_cleanup_checked_evidence(state_dir)?;
     let Some(existing) = existing else {
-        if require_existing {
+        if require_existing && prior.is_some() {
+            // A projection observed at precheck has since disappeared.
             bail!(
                 "no existing state found in {}; retained state is required, so preserve and inspect the evidence before retrying",
                 state_dir.display()
             );
         }
         ensure_no_retained_execution(state_dir, &log)?;
+        if require_existing {
+            return Err(crate::engine::NoResumeEvidence(state_dir.to_owned()).into());
+        }
         return Ok(None);
     };
     super::bootstrap::validate_retained_plan(&existing, ws, opts)?;
@@ -268,13 +272,25 @@ fn load_retained_state(
             "the selected scope omits a controlled retry. Restore the original plan and remove --resume-from before resuming"
         );
     }
-    if controlled {
-        reject_exhausted_resume_retry_ceiling(ws, opts, &existing)?;
+    if controlled && let Err(budget) = reject_exhausted_resume_retry_ceiling(ws, opts, &existing) {
+        // This error can recommend resuming with a higher ceiling before
+        // reservation. Apply the same checks as read-only status first.
+        verify_resume_checkpoint(&ws.plan, &existing, &log)?;
+        return Err(budget);
     }
     Ok(Some(Retained {
         state: existing,
         projection: (changed || superseded).then_some(snapshot),
     }))
+}
+
+fn verify_resume_checkpoint(
+    plan: &ReleasePlan,
+    state: &ExecutionState,
+    log: &events::EventLog,
+) -> Result<()> {
+    completed_omissions(plan, state)?;
+    ensure_upload_checkpoint_is_safe(plan, state, log)
 }
 
 /// Necessary retained-evidence checks for read-only resume advice. The caller
@@ -288,8 +304,7 @@ pub(crate) fn verify_resume_advice_evidence(
     reconciliation: Option<&ReconciliationReport>,
     observation: &RunObservation,
 ) -> Result<()> {
-    completed_omissions(plan, state)?;
-    ensure_upload_checkpoint_is_safe(plan, state, log)?;
+    verify_resume_checkpoint(plan, state, log)?;
     verify_controlled_stop_if_required(state_dir, state, log, reconciliation, observation)?;
     Ok(())
 }

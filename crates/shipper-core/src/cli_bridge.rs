@@ -47,6 +47,11 @@ pub fn validate_resume_target(ws: &PlannedWorkspace, opts: &RuntimeOptions) -> R
     crate::engine::validate_resume_target(ws, opts)
 }
 
+/// Only a clean initial precheck can justify first-run guidance on resume.
+pub fn is_empty_resume(error: &anyhow::Error) -> bool {
+    error.is::<crate::engine::NoResumeEvidence>()
+}
+
 /// Why unfinished evidence could not prove whether its publisher is alive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownLivenessReason {

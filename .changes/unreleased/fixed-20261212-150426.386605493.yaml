@@ -1,0 +1,6 @@
+kind: fixed
+body: Make release checks stop on generated file, executable and dependency policy failures. Keep the blocking reports alongside the advisory summary in both CI and release evidence.
+time: 2026-12-12T15:04:26.386605493-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

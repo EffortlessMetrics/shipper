@@ -34,9 +34,20 @@ the reported rerun posture and reason.
 
 A malformed lock record leaves liveness uncertain. For an otherwise
 consistent unfinished run, expect `unknown` with `inspect_events` and no
-resume command. If Shipper cannot parse the run evidence, such as a complete
-invalid line in `events.jsonl`, it exits with code `1`, keeps stdout empty
-and reports the failure on stderr. Preserve the original file for diagnosis.
+resume command.
+
+Run it from the matching Cargo workspace with the same manifest, package,
+configuration, registry and state-directory selection as the retained run.
+Durable status still invokes Cargo metadata to construct that plan. It does
+not probe the registry for publication visibility, but it is not a standalone
+artifact validator when the workspace or metadata is unavailable. The narrower
+`inspect-events` and `inspect-receipt` views do not establish this correlated
+result.
+
+Corrupt JSON or JSONL is a command error, not an `unknown` status. Evidence
+loading stops before the durable envelope is rendered: the command exits `1`,
+keeps stdout empty, and reports the parse failure on stderr. Preserve the
+original file for diagnosis instead of expecting a rerun posture.
 
 ## Reading events
 
@@ -135,20 +146,32 @@ set:
 
 ## Verifying consistency
 
-If you want to sanity-check that events and state agree:
+Use the supported correlated status for a consistency decision:
 
 ```bash
-# package_published events
-jq -r 'select(.event_type.type == "package_published") | .package' .shipper/events.jsonl | sort > /tmp/events_published.txt
-
-# packages with state.state == "published"
-jq -r '.packages[] | select(.state.state == "published") | "\(.name)@\(.version)"' .shipper/state.json | sort > /tmp/state_published.txt
-
-diff /tmp/events_published.txt /tmp/state_published.txt
+shipper status --durable --format json
 ```
 
-They should match exactly. If they do not, events are authoritative and the
-disagreement must be investigated rather than papered over by resume.
+Read `.outcome.status`, `.outcome.execution_result`,
+`.outcome.safe_to_resume` and `.outcome.next_action` together. `terminal`
+describes a completed invocation; it does not by itself say every package
+published successfully. A partial or failed terminal run still needs the
+reported next action. Command exit zero means a report was produced, not
+permission to publish or resume. Malformed evidence is a command error.
+
+The raw `package_published` filter above is a **partial view**, not an
+independent consistency checker. A trusted `package_skipped` event with reason
+`resume: state already published` can legitimately support a Published state
+without a `package_published` event in that segment. Repeated execution
+segments and packages outside a scoped invocation also need the engine's
+correlation rules. Consequently, counting or diffing those two raw lists can
+report a disagreement for valid recovery evidence, or miss a real discrepancy.
+
+For an `evidence_disagreement`, `identity_mismatch`, `ambiguous` or `unknown`
+report, preserve the original evidence and investigate the reported reason.
+Do not delete, sort, rewrite or manufacture events to make a raw projection
+match. Inspect the original receipt and reconciliation record alongside the
+journal; use the same selected plan for a later supported recovery decision.
 
 ## See also
 

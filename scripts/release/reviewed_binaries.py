@@ -23,6 +23,7 @@ import zipfile
 
 proof = runpy.run_path(str(Path(__file__).with_name("verify_binary.py")))
 require = proof["require"]
+decode = proof["decode"]
 digest = proof["digest"]
 targets = proof["TARGETS"]
 archive_name = proof["canonical_archive"]
@@ -42,15 +43,6 @@ RUNNERS = {
 }
 
 
-def decode(data):
-    def unique(pairs):
-        values = dict(pairs)
-        require(len(values) == len(pairs), "duplicate JSON fields")
-        return values
-
-    return json.loads(data, object_pairs_hook=unique)
-
-
 def encoded(data):
     return (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()
 
@@ -66,13 +58,26 @@ def instant(value):
     return stamp.astimezone(timezone.utc)
 
 
+def immutable_ref(ref, sha):
+    """Use one accepted definition for binary review, recovery and completion."""
+    if ref == sha:
+        return sha
+    name = ref.removeprefix("refs/tags/")
+    require(ref.startswith("refs/tags/") and name not in ("main", sha) and not name.startswith("refs/")
+            and not re.fullmatch(r"v[^/]*\.[^/]*\.[^/]*", name)
+            and re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*(/[A-Za-z0-9_+-][A-Za-z0-9_.+-]*)*", name),
+            "expected the approved SHA or a protected preparation tag as workflow ref")
+    return name
+
+
 def check_dispatch(context, sha, run_id, attempt):
     ref = context["workflow_ref"]
+    prefix = f"{REPOSITORY}/{WORKFLOW}@"
     require(context["repository"] == REPOSITORY and context["workflow_sha"] == sha
             and context["event"] == "workflow_dispatch" and context["mode"] == "binaries"
             and context["run_id"] == run_id and context["run_attempt"] == attempt
-            and re.fullmatch(re.escape(f"{REPOSITORY}/{WORKFLOW}@refs/") + r"(heads|tags)/\S+", ref),
-            "wrong binary dispatch or workflow identity")
+            and ref.startswith(prefix), "wrong binary dispatch or workflow identity")
+    immutable_ref(ref.removeprefix(prefix), sha)
 
 
 def record():
@@ -173,15 +178,17 @@ def check_sidecars(files, target, identity):
 
 
 def approved_identity():
-    """The same seven protected values used by the release identity gate."""
+    """The same protected source approval and authority policy as the identity gate."""
     identity = {field: os.environ[field.upper()] for field in (
         "approved_sha", "approved_tree", "approved_version", "approval_record_ref",
         "approval_record_sha", "approved_registry", "approved_auth_posture")}
     identity.update(schema_version="shipper.release_identity.v1", tag=None,
-                    registry=identity.pop("approved_registry"), auth_posture=identity.pop("approved_auth_posture"))
+                    registry=identity.pop("approved_registry"), auth_posture=identity.pop("approved_auth_posture"),
+                    preflight_authority_policy=os.environ.get("APPROVED_PREFLIGHT_AUTHORITY", "require_proven"))
     proof["validate_approval"](identity["approved_sha"], identity["approved_tree"], identity["approved_version"])
     require(identity["registry"] == "crates-io" and identity["auth_posture"] in ("trusted_publishing", "fallback_secret")
-            and identity["approval_record_ref"].strip() and identity["approval_record_sha"].strip(),
+            and identity["approval_record_ref"].strip() and identity["approval_record_sha"].strip()
+            and identity["preflight_authority_policy"] in ("require_proven", "public_owners_unverified"),
             "invalid release approval")
     return identity
 
@@ -206,7 +213,8 @@ def inspect(run_id, attempt, identity, scratch):
     summary = decode(retained["release-binary-smoke.json"])
     context = summary.pop("dispatch")
     check_dispatch(context, sha, run_id, attempt)
-    require(context["workflow_ref"].split("@refs/", 1)[1].split("/", 1)[1] == run["head_branch"],
+    ref = context["workflow_ref"].split("@", 1)[1]
+    require(run["head_branch"] in ((None, sha) if ref == sha else (ref.split("/", 2)[2],)),
             "binary workflow ref does not match the run")
 
     for target in targets:

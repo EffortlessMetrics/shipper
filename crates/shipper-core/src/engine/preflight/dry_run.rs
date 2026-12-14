@@ -8,18 +8,18 @@ use crate::cargo;
 use crate::engine::Reporter;
 use crate::plan::PlannedWorkspace;
 use crate::runtime::policy::PolicyEffects;
-use crate::types::{RuntimeOptions, VerifyMode};
+use crate::types::{PreflightCheckStatus, RuntimeOptions, VerifyMode};
 
 /// Combined result of the workspace and per-package dry-run phases.
 ///
-/// `workspace_passed` / `workspace_output` represent the workspace-level
+/// `workspace_status` / `workspace_output` represent the workspace-level
 /// dry-run when `VerifyMode::Workspace` is active (or a synthesized
 /// "skipped" summary otherwise). `per_package` is populated only when
 /// `VerifyMode::Package` is active.
 pub(in crate::engine) struct DryRunOutcome {
-    pub workspace_passed: bool,
+    pub workspace_status: PreflightCheckStatus,
     pub workspace_output: String,
-    pub per_package: BTreeMap<String, (bool, Option<String>)>,
+    pub per_package: BTreeMap<String, (PreflightCheckStatus, Option<String>)>,
 }
 
 pub(in crate::engine) fn execute(
@@ -30,13 +30,13 @@ pub(in crate::engine) fn execute(
     events_path: &Path,
     reporter: &mut dyn Reporter,
 ) -> DryRunOutcome {
-    let (workspace_passed, workspace_output) =
+    let (workspace_status, workspace_output) =
         workspace_dry_run(ws, opts, effects, state_dir, events_path, reporter);
 
     let per_package = per_package_dry_run(ws, opts, effects, reporter);
 
     DryRunOutcome {
-        workspace_passed,
+        workspace_status,
         workspace_output,
         per_package,
     }
@@ -49,7 +49,7 @@ fn workspace_dry_run(
     state_dir: &Path,
     events_path: &Path,
     reporter: &mut dyn Reporter,
-) -> (bool, String) {
+) -> (PreflightCheckStatus, String) {
     // Event-payload handling (#92): the raw dry-run stderr is cargo's
     // human-facing log with embedded ANSI escapes - historically ~2KB per
     // event and not useful in a structured log. We now:
@@ -66,11 +66,16 @@ fn workspace_dry_run(
             workspace_root,
             &ws.plan.registry.name,
             opts.allow_dirty,
-            opts.output_lines,
+            // The sidecar retains both sanitized streams. Limit only the event summary below.
+            usize::MAX,
         );
         match &dry_run_result {
             Ok(output) => {
-                let passed = output.exit_code == 0;
+                let status = if output.exit_code == 0 {
+                    PreflightCheckStatus::Passed
+                } else {
+                    PreflightCheckStatus::Failed
+                };
                 let full_stripped = format!(
                     "workspace dry-run: exit_code={}\n\n--- stdout ---\n{}\n\n--- stderr ---\n{}\n",
                     output.exit_code,
@@ -93,23 +98,29 @@ fn workspace_dry_run(
                     6,
                 );
                 let summary = format!(
-                    "workspace dry-run: exit_code={}; sidecar={}; stderr_tail_summary={:?}",
-                    output.exit_code, sidecar, tail_summary
+                    "workspace dry-run: exit_code={}; sidecar={}; sidecar_bytes={}; stderr_tail_summary={:?}",
+                    output.exit_code,
+                    sidecar,
+                    full_stripped.len(),
+                    tail_summary
                 );
-                (passed, summary)
+                (status, summary)
             }
-            Err(err) => (false, format!("workspace dry-run failed: {err:#}")),
+            Err(err) => (
+                PreflightCheckStatus::Failed,
+                format!("workspace dry-run failed: {err:#}"),
+            ),
         }
     } else if !effects.run_dry_run || opts.verify_mode == VerifyMode::None {
         reporter.info("skipping dry-run (policy, --no-verify, or verify_mode=none)");
         (
-            true,
+            PreflightCheckStatus::Skipped,
             "workspace dry-run skipped (policy, --no-verify, or verify_mode=none)".to_string(),
         )
     } else {
         // Package mode - handled per-package below
         (
-            true,
+            PreflightCheckStatus::NotApplicable,
             "workspace dry-run skipped (verify_mode=package)".to_string(),
         )
     }
@@ -158,7 +169,7 @@ fn per_package_dry_run(
     opts: &RuntimeOptions,
     effects: &PolicyEffects,
     reporter: &mut dyn Reporter,
-) -> BTreeMap<String, (bool, Option<String>)> {
+) -> BTreeMap<String, (PreflightCheckStatus, Option<String>)> {
     if effects.run_dry_run && opts.verify_mode == VerifyMode::Package {
         reporter.info("running per-package dry-run verification...");
         let mut results = BTreeMap::new();
@@ -170,20 +181,27 @@ fn per_package_dry_run(
                 opts.allow_dirty,
                 opts.output_lines,
             );
-            let (passed, output) = match &result {
+            let (status, output) = match &result {
                 Ok(out) => (
-                    out.exit_code == 0,
+                    if out.exit_code == 0 {
+                        PreflightCheckStatus::Passed
+                    } else {
+                        PreflightCheckStatus::Failed
+                    },
                     Some(format!(
                         "exit_code={}; stdout_tail={:?}; stderr_tail={:?}",
                         out.exit_code, out.stdout_tail, out.stderr_tail
                     )),
                 ),
-                Err(e) => (false, Some(format!("dry-run failed: {e:#}"))),
+                Err(e) => (
+                    PreflightCheckStatus::Failed,
+                    Some(format!("dry-run failed: {e:#}")),
+                ),
             };
-            if !passed {
+            if status == PreflightCheckStatus::Failed {
                 reporter.warn(&format!("{}@{}: dry-run failed", p.name, p.version));
             }
-            results.insert(p.name.clone(), (passed, output));
+            results.insert(p.name.clone(), (status, output));
         }
         results
     } else {

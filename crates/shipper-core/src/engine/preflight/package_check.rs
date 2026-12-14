@@ -1,4 +1,4 @@
-//! Per-package preflight: registry probes, regime stamping, ownership verification.
+//! Per-package preflight: registry probes, regime stamping, factual check evidence.
 
 use anyhow::Result;
 use chrono::Utc;
@@ -9,7 +9,8 @@ use crate::registry::RegistryClient;
 use crate::runtime::policy::PolicyEffects;
 use crate::state::events;
 use crate::types::{
-    AuthType, EventType, PreflightPackage, PublishEvent, PublishRegime, RuntimeOptions, VerifyMode,
+    AuthType, EventType, PreflightCheckStatus, PreflightPackage, PublishEvent, PublishRegime,
+    RuntimeOptions, VerifyMode,
 };
 
 use super::dry_run::DryRunOutcome;
@@ -61,20 +62,10 @@ pub(in crate::engine) fn check_packages(
             });
         }
 
-        let (dry_run_passed, dry_run_output) = if opts.verify_mode == VerifyMode::Package {
-            dry_run
-                .per_package
-                .get(&p.name)
-                .cloned()
-                .unwrap_or((true, None))
-        } else {
-            (
-                dry_run.workspace_passed,
-                Some(dry_run.workspace_output.clone()),
-            )
-        };
+        let (dry_run_status, dry_run_output) =
+            dry_run_for_package(&p.name, opts.verify_mode, effects.run_dry_run, dry_run);
 
-        let ownership_verified = verify_ownership(
+        let owners_query_status = query_owners(
             p.name.as_str(),
             is_new_crate,
             effects,
@@ -83,11 +74,15 @@ pub(in crate::engine) fn check_packages(
             token_detected,
             reporter,
         )?;
+        // Public enumeration is useful evidence, but cannot establish the
+        // credential actor, package scope, or authority to publish.
+        let ownership_verified = false;
 
         event_log.record(PublishEvent {
             timestamp: Utc::now(),
             event_type: EventType::PreflightOwnershipCheck {
                 crate_name: p.name.clone(),
+                owners_query_status,
                 verified: ownership_verified,
             },
             package: format!("{}@{}", p.name, p.version),
@@ -104,7 +99,9 @@ pub(in crate::engine) fn check_packages(
             is_new_crate,
             auth_type: auth_type.clone(),
             ownership_verified,
-            dry_run_passed,
+            owners_query_status,
+            dry_run_passed: dry_run_status.is_passed(),
+            dry_run_status,
             dry_run_output,
         });
     }
@@ -115,8 +112,33 @@ pub(in crate::engine) fn check_packages(
     })
 }
 
+fn dry_run_for_package(
+    name: &str,
+    mode: VerifyMode,
+    run_dry_run: bool,
+    dry_run: &DryRunOutcome,
+) -> (PreflightCheckStatus, Option<String>) {
+    if !run_dry_run || mode == VerifyMode::None {
+        (
+            PreflightCheckStatus::Skipped,
+            Some(dry_run.workspace_output.clone()),
+        )
+    } else if mode == VerifyMode::Package {
+        dry_run
+            .per_package
+            .get(name)
+            .cloned()
+            .unwrap_or((PreflightCheckStatus::Unknown, None))
+    } else {
+        (
+            dry_run.workspace_status,
+            Some(dry_run.workspace_output.clone()),
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn verify_ownership(
+fn query_owners(
     name: &str,
     is_new_crate: bool,
     effects: &PolicyEffects,
@@ -124,31 +146,83 @@ fn verify_ownership(
     token: Option<&str>,
     token_detected: bool,
     reporter: &mut dyn Reporter,
-) -> Result<bool> {
-    if !(token_detected && effects.check_ownership) {
-        return Ok(false);
+) -> Result<PreflightCheckStatus> {
+    if !effects.check_ownership {
+        return Ok(PreflightCheckStatus::Skipped);
+    }
+    if is_new_crate {
+        reporter.info(&format!("{name}: new crate, no owners query is applicable"));
+        return Ok(PreflightCheckStatus::NotApplicable);
+    }
+    if !token_detected {
+        return Ok(PreflightCheckStatus::Skipped);
     }
     let Some(token) = token else {
-        return Ok(false);
+        return Ok(PreflightCheckStatus::Skipped);
     };
 
     if effects.strict_ownership {
-        if is_new_crate {
-            // New crates have no owners endpoint; skip ownership check
-            reporter.info(&format!("{name}: new crate, skipping ownership check"));
-            Ok(false)
-        } else {
-            // In strict mode, ownership errors are fatal
-            reg.list_owners(name, token)?;
-            Ok(true)
-        }
+        // Strict mode requires a successful query, not an invented authority proof.
+        reg.list_owners(name, token)?;
+        Ok(PreflightCheckStatus::Passed)
     } else {
-        let result = reg.verify_ownership(name, token).unwrap_or_default();
-        if !result {
-            reporter.warn(&format!(
-                "owners preflight failed for {name}; continuing (non-strict mode)"
-            ));
+        match reg.list_owners(name, token) {
+            Ok(_) => Ok(PreflightCheckStatus::Passed),
+            Err(_) => {
+                reporter.warn(&format!(
+                    "owners query failed for {name}; publish authority remains unverified (non-strict mode)"
+                ));
+                Ok(PreflightCheckStatus::Failed)
+            }
         }
-        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn absent_package_result_is_unknown_even_when_workspace_verification_passed() {
+        let dry_run = DryRunOutcome {
+            workspace_status: PreflightCheckStatus::Passed,
+            workspace_output: "successful workspace summary".to_string(),
+            per_package: BTreeMap::from([(
+                "checked".to_string(),
+                (PreflightCheckStatus::Passed, None),
+            )]),
+        };
+        assert_eq!(
+            dry_run_for_package("missing", VerifyMode::Package, true, &dry_run),
+            (PreflightCheckStatus::Unknown, None)
+        );
+        assert_eq!(
+            dry_run_for_package("checked", VerifyMode::Package, true, &dry_run).0,
+            PreflightCheckStatus::Passed
+        );
+    }
+
+    #[test]
+    fn intentional_skip_is_neither_passed_nor_failed() {
+        let dry_run = DryRunOutcome {
+            workspace_status: PreflightCheckStatus::Failed,
+            workspace_output: "not executed under current policy".to_string(),
+            per_package: BTreeMap::new(),
+        };
+        for (mode, run) in [
+            (VerifyMode::None, true),
+            (VerifyMode::Workspace, false),
+            (VerifyMode::Package, false),
+        ] {
+            assert_eq!(
+                dry_run_for_package("demo", mode, run, &dry_run).0,
+                PreflightCheckStatus::Skipped
+            );
+        }
+        assert_eq!(
+            dry_run_for_package("demo", VerifyMode::Workspace, true, &dry_run).0,
+            PreflightCheckStatus::Failed
+        );
     }
 }

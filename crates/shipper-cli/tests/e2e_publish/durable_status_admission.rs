@@ -299,6 +299,64 @@ fn refuse_damaged_outcome(boundary: Boundary) -> Result<()> {
 
 #[test]
 #[serial_test::serial]
+fn resume_budget_advice_requires_consistent_upload_evidence() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = produced_boundary(parallel, true)?;
+        let resume = |ceiling| {
+            producer_command(&fixture, parallel, ceiling)
+                .arg("resume")
+                .output()
+        };
+        let before = evidence_bytes(&fixture.state_dir)?;
+        let stopped = resume("2")?;
+        ensure!(stopped.status.code() == Some(1) && stopped.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&stopped.stderr)?;
+        ensure!(report["category"] == "retry_budget_exhausted");
+        ensure!(report["safe_to_resume"]["value"] == true);
+        ensure!(report["minimum_max_attempts"] == 3);
+        ensure!(evidence_bytes(&fixture.state_dir)? == before);
+
+        // Erase only the first limit. Replay still counts both attempts,
+        // but this modern journal cannot claim an old writer for attempt 1.
+        let path = fixture.state_dir.join("events.jsonl");
+        let mut changed = false;
+        let mut damaged = Vec::new();
+        for line in fs::read_to_string(&path)?.lines() {
+            let mut event: PublishEvent = serde_json::from_str(line)?;
+            if let EventType::PackageAttempted {
+                attempt: 1,
+                max_attempts,
+                ..
+            } = &mut event.event_type
+            {
+                ensure!(!changed && *max_attempts == 1);
+                *max_attempts = 0;
+                changed = true;
+            }
+            serde_json::to_writer(&mut damaged, &event)?;
+            damaged.push(b'\n');
+        }
+        ensure!(changed);
+        fs::write(path, damaged)?;
+        let retained = evidence_bytes(&fixture.state_dir)?;
+        for ceiling in ["2", "3"] {
+            let refused = resume(ceiling)?;
+            ensure!(refused.status.code() == Some(1) && refused.stdout.is_empty());
+            let error = String::from_utf8(refused.stderr)?;
+            ensure!(
+                error.contains("resume was refused before changing retained evidence"),
+                "{error}"
+            );
+            ensure!(!error.contains("retry_budget_exhausted"));
+            ensure!(evidence_bytes(&fixture.state_dir)? == retained);
+            ensure!(read_publish_log(&fixture.cargo_log).len() == 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
 fn durable_status_refuses_no_launch_hiding_an_open_attempt() -> Result<()> {
     for provisional in [false, true] {
         refuse_damaged_outcome(Boundary::HiddenByNoLaunch { provisional })?;

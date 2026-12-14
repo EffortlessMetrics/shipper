@@ -1,0 +1,6 @@
+kind: fixed
+body: Release archive verification now rejects ambiguous JSON and incorrectly typed plan or smoke evidence before accepting a native binary.
+time: 2026-12-12T15:06:36.101671264-05:00
+custom:
+    Audience: Maintainers
+    Importance: Detailed

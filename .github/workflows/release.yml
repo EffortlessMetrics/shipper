@@ -99,10 +99,13 @@ jobs:
       approved_sha: ${{ steps.identity.outputs.approved_sha }}
       approved_tree: ${{ steps.identity.outputs.approved_tree }}
       approved_version: ${{ steps.identity.outputs.approved_version }}
+      approved_tag_object: ${{ steps.identity.outputs.approved_tag_object }}
       approval_record_ref: ${{ steps.identity.outputs.approval_record_ref }}
       approval_record_sha: ${{ steps.identity.outputs.approval_record_sha }}
       approved_registry: ${{ steps.identity.outputs.approved_registry }}
       approved_auth_posture: ${{ steps.identity.outputs.approved_auth_posture }}
+      approved_preflight_plan_id: ${{ steps.identity.outputs.approved_preflight_plan_id }}
+      approved_preflight_authority: ${{ steps.identity.outputs.approved_preflight_authority }}
       approved_binary_set: ${{ steps.binary-approval.outputs.approved_binary_set }}
     env:
       APPROVED_SHA: ${{ vars.SHIPPER_APPROVED_RELEASE_SHA }}
@@ -112,6 +115,8 @@ jobs:
       APPROVAL_RECORD_SHA: ${{ vars.SHIPPER_APPROVAL_RECORD_SHA }}
       APPROVED_REGISTRY: ${{ vars.SHIPPER_APPROVED_REGISTRY }}
       APPROVED_AUTH_POSTURE: ${{ vars.SHIPPER_APPROVED_AUTH_POSTURE }}
+      APPROVED_PREFLIGHT_PLAN_ID: ${{ vars.SHIPPER_APPROVED_PREFLIGHT_PLAN_ID }}
+      APPROVED_PREFLIGHT_AUTHORITY: ${{ vars.SHIPPER_APPROVED_PREFLIGHT_AUTHORITY || 'require_proven' }}
     steps:
       - name: Bind workflow and request to protected approval
         shell: bash
@@ -145,6 +150,14 @@ jobs:
           check_approval record_sha "$APPROVAL_RECORD_SHA" "$REQUESTED_RECORD_SHA"
           check_approval registry "$APPROVED_REGISTRY" "$REQUESTED_REGISTRY"
           check_approval auth_posture "$APPROVED_AUTH_POSTURE" "$REQUESTED_AUTH_POSTURE"
+          [[ "$APPROVED_PREFLIGHT_PLAN_ID" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::Missing or malformed approved preflight plan ID"
+            exit 1
+          }
+          case "$APPROVED_PREFLIGHT_AUTHORITY" in
+            require_proven|public_owners_unverified) ;;
+            *) echo "::error::Unsupported protected preflight authority policy"; exit 1 ;;
+          esac
           [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_TREE" =~ ^[0-9a-f]{40}$ &&
              "$GITHUB_SHA" == "$APPROVED_SHA" && "$GITHUB_WORKFLOW_SHA" == "$APPROVED_SHA" ]] || {
             echo "::error::Workflow and event must resolve to the approved release commit"
@@ -195,14 +208,16 @@ jobs:
             --approval-record-sha "$APPROVAL_RECORD_SHA"
             --registry "$APPROVED_REGISTRY"
             --auth-posture "$APPROVED_AUTH_POSTURE"
+            --preflight-authority-policy "$APPROVED_PREFLIGHT_AUTHORITY"
           )
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            tag="$GITHUB_REF_NAME"
-            tag_date="$(git for-each-ref --format='%(creatordate:short)' "refs/tags/$tag")"
-            main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-            args+=(--tag "$tag" --tag-date "$tag_date" --main-sha "$main_sha")
+            source scripts/release/live_refs.sh
+            check_live_refs "$APPROVED_VERSION" "$APPROVED_SHA"
+            args+=(--tag "$tag" --tag-object "$tag_object" --tag-date "$tag_date" --main-sha "$main_sha")
           fi
+          unset GH_TOKEN
           cargo xtask release-identity "${args[@]}"
+          printf 'approved_tag_object=%s\n' "${tag_object:-}" >> "$GITHUB_OUTPUT"
           printf 'approved_sha=%s\n' "$APPROVED_SHA" >> "$GITHUB_OUTPUT"
           printf 'approved_tree=%s\n' "$APPROVED_TREE" >> "$GITHUB_OUTPUT"
           printf 'approved_version=%s\n' "$APPROVED_VERSION" >> "$GITHUB_OUTPUT"
@@ -210,6 +225,8 @@ jobs:
           printf 'approval_record_sha=%s\n' "$APPROVAL_RECORD_SHA" >> "$GITHUB_OUTPUT"
           printf 'approved_registry=%s\n' "$APPROVED_REGISTRY" >> "$GITHUB_OUTPUT"
           printf 'approved_auth_posture=%s\n' "$APPROVED_AUTH_POSTURE" >> "$GITHUB_OUTPUT"
+          printf 'approved_preflight_plan_id=%s\n' "$APPROVED_PREFLIGHT_PLAN_ID" >> "$GITHUB_OUTPUT"
+          printf 'approved_preflight_authority=%s\n' "$APPROVED_PREFLIGHT_AUTHORITY" >> "$GITHUB_OUTPUT"
 
       - name: Bind reviewed binary dispatch
         if: github.event_name == 'push'
@@ -395,6 +412,7 @@ jobs:
       APPROVAL_RECORD_SHA: ${{ needs.release-identity-gate.outputs.approval_record_sha }}
       APPROVED_REGISTRY: ${{ needs.release-identity-gate.outputs.approved_registry }}
       APPROVED_AUTH_POSTURE: ${{ needs.release-identity-gate.outputs.approved_auth_posture }}
+      APPROVED_PREFLIGHT_AUTHORITY: ${{ needs.release-identity-gate.outputs.approved_preflight_authority }}
       APPROVED_BINARY_SET: ${{ needs.release-identity-gate.outputs.approved_binary_set }}
     permissions:
       contents: read
@@ -643,15 +661,19 @@ jobs:
           cargo nextest run --workspace --all-targets --all-features --locked --profile ci
           cargo test --workspace --doc --locked
           cargo test -p xtask --all-targets --locked
+          # Generate the advisory summary first so it cannot overwrite the blocking reports.
+          cargo xtask policy-report
           cargo xtask package-surface
           cargo xtask check-lint-policy
           cargo xtask no-panic check --mode blocking
           cargo xtask check-file-policy --mode blocking-allowlist
+          cargo xtask check-generated --mode blocking-allowlist
+          cargo xtask check-executable-files --mode blocking-allowlist
+          cargo xtask check-dependency-surfaces --mode blocking-allowlist
+          cargo xtask check-workflow-surfaces --mode blocking-allowlist
           cargo xtask check-process-policy --mode blocking-allowlist
           cargo xtask check-network-policy --mode blocking-allowlist
-          cargo xtask check-workflow-surfaces --mode blocking-allowlist
           cargo xtask check-doc-contracts --mode advisory
-          cargo xtask policy-report
           cargo package --workspace --locked --exclude xtask
 
       - name: Retain reversible proof reports
@@ -701,6 +723,8 @@ jobs:
   #   workflow_dispatch only after approving the final checkpoint below.
   # ---------------------------------------------------------------------------
   publish-crates-io:
+    env:
+      APPROVED_PREFLIGHT_PLAN_ID: ${{ needs.release-identity-gate.outputs.approved_preflight_plan_id }}
     name: Publish to crates.io (via shipper)
     if: >-
       github.repository == 'EffortlessMetrics/shipper' &&
@@ -778,25 +802,28 @@ jobs:
       - name: shipper plan
         shell: bash
         env:
+          APPROVED_TAG_OBJECT: ${{ needs.release-identity-gate.outputs.approved_tag_object }}
           APPROVAL_RECORD_REF: ${{ needs.release-identity-gate.outputs.approval_record_ref }}
           APPROVAL_RECORD_SHA: ${{ needs.release-identity-gate.outputs.approval_record_sha }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p .shipper
-          tag_date="$(git for-each-ref --format='%(creatordate:short)' "refs/tags/$GITHUB_REF_NAME")"
-          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          source scripts/release/live_refs.sh
+          check_live_refs "${{ needs.release-identity-gate.outputs.approved_version }}" "${{ needs.release-identity-gate.outputs.approved_sha }}" "$APPROVED_TAG_OBJECT"
           cargo xtask release-identity \
             --approved-sha "${{ needs.release-identity-gate.outputs.approved_sha }}" \
             --approved-tree "${{ needs.release-identity-gate.outputs.approved_tree }}" \
             --approved-version "${{ needs.release-identity-gate.outputs.approved_version }}" \
-            --tag "$GITHUB_REF_NAME" \
+            --tag "$tag" \
+            --tag-object "$tag_object" \
             --tag-date "$tag_date" \
             --main-sha "$main_sha" \
             --approval-record-ref "$APPROVAL_RECORD_REF" \
             --approval-record-sha "$APPROVAL_RECORD_SHA" \
             --registry "${{ needs.release-identity-gate.outputs.approved_registry }}" \
             --auth-posture "${{ needs.release-identity-gate.outputs.approved_auth_posture }}" \
+            --preflight-authority-policy "${{ needs.release-identity-gate.outputs.approved_preflight_authority }}" \
             --output .shipper/release-identity.json
           shipper plan \
             --registry crates-io \
@@ -990,6 +1017,16 @@ jobs:
       # --- Step 5: publish --------------------------------------------------
       # An interrupted release uses the dedicated recovery path. Never
       # start a fresh train after an earlier version has become visible.
+      - name: Recheck live release refs before publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPROVED_TAG_OBJECT: ${{ needs.release-identity-gate.outputs.approved_tag_object }}
+        run: |
+          set -euo pipefail
+          source scripts/release/live_refs.sh
+          check_live_refs "${{ needs.release-identity-gate.outputs.approved_version }}" "${{ needs.release-identity-gate.outputs.approved_sha }}" "$APPROVED_TAG_OBJECT"
+
       - name: shipper publish
         id: publish
         env:
@@ -1042,32 +1079,25 @@ jobs:
           for c in "${CRATES[@]}"; do
             echo "::group::crates.io exact version $c@$version"
             api_url="https://crates.io/api/v1/crates/$c/$version"
-            if api_json="$(curl --fail --location --silent --show-error --retry 3 "$api_url")" \
-              && jq -e --arg c "$c" --arg version "$version" \
-                '.version.name == $c and .version.num == $version and .version.yanked == false' \
-                <<<"$api_json" >/dev/null; then
-              echo "verified through crates.io API: $c@$version"
+            # Only a failed request permits fallback. A contradictory or
+            # unreadable success response must stop release creation.
+            response="$RUNNER_TEMP/shipper-registry-response"
+            if curl --fail --location --silent --show-error --retry 3 \
+              --user-agent "shipper-release (https://github.com/EffortlessMetrics/shipper)" \
+              "$api_url" > "$response"; then
+              source=api
             else
-              lower="${c,,}"
-              case "${#lower}" in
-                1) index_path="1/$lower" ;;
-                2) index_path="2/$lower" ;;
-                3) index_path="3/${lower:0:1}/$lower" ;;
-                *) index_path="${lower:0:2}/${lower:2:2}/$lower" ;;
-              esac
-              index_jsonl="$(curl --fail --location --silent --show-error --retry 3 \
-                "https://index.crates.io/$index_path")" || {
+              # All approved packages are lowercase and at least four characters.
+              index_path="${c:0:2}/${c:2:2}/$c"
+              curl --fail --location --silent --show-error --retry 3 \
+                "https://index.crates.io/$index_path" > "$response" || {
                 echo "::error::crates.io API and sparse-index lookup failed: $c@$version"
                 exit 1
               }
-              jq -s -e --arg version "$version" \
-                'any(.[]; .vers == $version and .yanked == false)' \
-                <<<"$index_jsonl" >/dev/null || {
-                echo "::error::exact crates.io version missing or yanked: $c@$version"
-                exit 1
-              }
-              echo "verified through sparse index: $c@$version"
+              source=index
             fi
+            python -IB scripts/release/verify_crate.py "$source" "$c" "$version" < "$response"
+            echo "verified through $source: $c@$version"
             echo "::endgroup::"
           done
 
@@ -1102,7 +1132,8 @@ jobs:
           ARTIFACT_DIGEST: ${{ steps.checkpoint.outputs.artifact-digest }}
         run: |
           set -euo pipefail
-          for file in state.json events.jsonl release-identity.json auth-evidence.json; do
+          for file in state.json events.jsonl release-identity.json auth-evidence.json \
+            plan.txt preflight.json preflight_workspace_verify.txt; do
             [[ -s ".shipper/$file" && -f ".shipper/$file" && ! -L ".shipper/$file" ]] || {
               echo "::error::Incomplete evidence uploaded. Reconcile $file before approving recovery."
               exit 1
@@ -1170,6 +1201,16 @@ jobs:
       - name: Recheck reviewed assets before attachment
         run: python -IB scripts/release/reviewed_binaries.py verify
 
+      - name: Recheck live release refs before attachment
+        shell: bash
+        env:
+          APPROVED_TAG_OBJECT: ${{ needs.release-identity-gate.outputs.approved_tag_object }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          source scripts/release/live_refs.sh
+          check_live_refs "$APPROVED_VERSION" "$APPROVED_SHA" "$APPROVED_TAG_OBJECT"
+
       - name: Create release
         uses: softprops/action-gh-release@v3
         with:
@@ -1190,6 +1231,8 @@ jobs:
   # artifact is the .shipper/ directory showing exactly what would happen.
   # ---------------------------------------------------------------------------
   release-rehearse:
+    env:
+      APPROVED_PREFLIGHT_PLAN_ID: ${{ needs.release-identity-gate.outputs.approved_preflight_plan_id }}
     name: Release rehearse (plan + preflight dry-run)
     if: >-
       github.repository == 'EffortlessMetrics/shipper' &&
@@ -1267,6 +1310,7 @@ jobs:
             --approval-record-sha "$APPROVAL_RECORD_SHA" \
             --registry "${{ needs.release-identity-gate.outputs.approved_registry }}" \
             --auth-posture "${{ needs.release-identity-gate.outputs.approved_auth_posture }}" \
+            --preflight-authority-policy "${{ needs.release-identity-gate.outputs.approved_preflight_authority }}" \
             --output .shipper/release-identity.json
           shipper plan \
             --registry crates-io \
@@ -1431,6 +1475,8 @@ jobs:
   # Source and plan identity alone cannot distinguish successive attempts.
   # ---------------------------------------------------------------------------
   release-resume:
+    env:
+      APPROVED_PREFLIGHT_PLAN_ID: ${{ needs.release-identity-gate.outputs.approved_preflight_plan_id }}
     name: Release resume
     if: >-
       github.repository == 'EffortlessMetrics/shipper' &&
@@ -1599,7 +1645,8 @@ jobs:
               elif .[0].event == "push" then "publish-crates-io"
               elif .[0].event == "workflow_dispatch" then "release-resume"
               else error("unexpected predecessor event") end')"
-          for file in state.json events.jsonl release-identity.json auth-evidence.json; do
+          for file in state.json events.jsonl release-identity.json auth-evidence.json \
+            plan.txt preflight.json preflight_workspace_verify.txt; do
             [[ -s ".shipper/$file" && -f ".shipper/$file" && ! -L ".shipper/$file" ]] || {
               echo "::error::Missing or invalid recovered $file"
               exit 1
@@ -1654,21 +1701,49 @@ jobs:
           installed="$(shipper --version)"
           test "$installed" = "shipper $APPROVED_VERSION"
 
+      - name: Snapshot recovery inputs
+        id: recovery-inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          snapshot="$(python -IB scripts/release/recovery.py snapshot)"
+          printf 'digest=%s\n' "$snapshot" >> "$GITHUB_OUTPUT"
+
       - name: Inspect recovered state
+        id: recovery-identity
+        shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPROVAL_RECORD_REF: ${{ needs.release-identity-gate.outputs.approval_record_ref }}
           APPROVAL_RECORD_SHA: ${{ needs.release-identity-gate.outputs.approval_record_sha }}
         run: |
           set -euo pipefail
+          source scripts/release/live_refs.sh
+          check_live_refs "${{ needs.release-identity-gate.outputs.approved_version }}" "${{ needs.release-identity-gate.outputs.approved_sha }}"
           cargo xtask release-identity \
             --approved-sha "${{ needs.release-identity-gate.outputs.approved_sha }}" \
             --approved-tree "${{ needs.release-identity-gate.outputs.approved_tree }}" \
             --approved-version "${{ needs.release-identity-gate.outputs.approved_version }}" \
+            --tag "$tag" --tag-object "$tag_object" --tag-date "$tag_date" --main-sha "$main_sha" \
             --approval-record-ref "$APPROVAL_RECORD_REF" \
             --approval-record-sha "$APPROVAL_RECORD_SHA" \
             --registry "${{ needs.release-identity-gate.outputs.approved_registry }}" \
             --auth-posture "${{ needs.release-identity-gate.outputs.approved_auth_posture }}" \
+            --preflight-authority-policy "${{ needs.release-identity-gate.outputs.approved_preflight_authority }}" \
             --artifact .shipper/release-identity.json
+          printf 'tag_object=%s\n' "$tag_object" >> "$GITHUB_OUTPUT"
+
+      - name: Verify retained plan and preflight before resume
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -e .shipper.toml || -L .shipper.toml ]]; then
+            echo "::error::Unexpected workspace configuration in the public release checkout"
+            exit 1
+          fi
+          shipper plan --registry crates-io --state-dir "$RUNNER_TEMP/shipper-current" \
+            --format json > "$RUNNER_TEMP/shipper-current.json"
+          cargo xtask verify-release-preflight --current-plan "$RUNNER_TEMP/shipper-current.json"
 
       # Mint a fresh Trusted Publishing token for the resume (previous run's
       # token is already expired). Falls back to secret if OIDC unavailable.
@@ -1769,9 +1844,44 @@ jobs:
             exit 1
           }
 
+      - name: Assess recovery against the approved checkpoint
+        id: assessment
+        shell: bash
+        env:
+          CHECKPOINT_SHA256: ${{ steps.recovery-inputs.outputs.digest }}
+          PREDECESSOR: ${{ inputs.artifact_run_id }}:1:${{ steps.prior-state.outputs.artifact_id }}:${{ steps.prior-state.outputs.artifact_digest }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ ! -e .shipper.toml && ! -L .shipper.toml && "$CARGO_REGISTRY_TOKEN" =~ ^[^[:space:]]+$ ]] || exit 1
+          fresh="$(mktemp -d "$RUNNER_TEMP/shipper-recovery.XXXXXXXX")"
+          shipper status --durable --registry crates-io --state-dir .shipper --format json > "$fresh/status.json"
+          shipper preflight --registry crates-io --state-dir "$fresh" --policy safe \
+            --strict-ownership --verify-mode workspace --preflight-only --format json > "$fresh/preflight.json"
+          unset CARGO_REGISTRY_TOKEN
+          audits=("$fresh"/preflight-only-*.events.jsonl)
+          [[ "${#audits[@]}" == 1 && -s "${audits[0]}" ]] || exit 1
+          mv -- "${audits[0]}" "$fresh/audit.jsonl"
+          cargo xtask verify-release-preflight --current-plan "$RUNNER_TEMP/shipper-current.json" --recovery-dir "$fresh"
+          digest="$(python -IB scripts/release/recovery.py seal "$fresh")"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Recheck live release refs before resume
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPROVED_TAG_OBJECT: ${{ steps.recovery-identity.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          source scripts/release/live_refs.sh
+          check_live_refs "${{ needs.release-identity-gate.outputs.approved_version }}" "${{ needs.release-identity-gate.outputs.approved_sha }}" "$APPROVED_TAG_OBJECT"
+
       - name: shipper resume
         id: resume
         env:
+          CHECKPOINT_SHA256: ${{ steps.recovery-inputs.outputs.digest }}
+          ASSESSMENT_SHA256: ${{ steps.assessment.outputs.digest }}
+          PREDECESSOR: ${{ inputs.artifact_run_id }}:1:${{ steps.prior-state.outputs.artifact_id }}:${{ steps.prior-state.outputs.artifact_digest }}
           APPROVED_MAX_ATTEMPTS: ${{ steps.predecessor.outputs.max_attempts }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -1784,6 +1894,7 @@ jobs:
             echo "::error::The approved registry token is missing or malformed"
             exit 1
           }
+          python -IB scripts/release/recovery.py check
           printf 'invoked=true\n' >> "$GITHUB_OUTPUT"
           shipper resume \
             --registry crates-io \
@@ -1819,7 +1930,8 @@ jobs:
           ARTIFACT_DIGEST: ${{ steps.checkpoint.outputs.artifact-digest }}
         run: |
           set -euo pipefail
-          for file in state.json events.jsonl release-identity.json auth-evidence.json; do
+          for file in state.json events.jsonl release-identity.json auth-evidence.json \
+            plan.txt preflight.json preflight_workspace_verify.txt; do
             [[ -s ".shipper/$file" && -f ".shipper/$file" && ! -L ".shipper/$file" ]] || {
               echo "::error::Incomplete evidence uploaded. Reconcile $file before approving recovery."
               exit 1

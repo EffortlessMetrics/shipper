@@ -551,6 +551,7 @@ fn event_log_complete_pipeline_with_all_phases() {
     log.record(PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PreflightWorkspaceVerify {
+            status: shipper::types::PreflightCheckStatus::Passed,
             passed: true,
             output: "2 publishable crates".to_string(),
         },
@@ -559,6 +560,7 @@ fn event_log_complete_pipeline_with_all_phases() {
     log.record(PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PreflightOwnershipCheck {
+            owners_query_status: shipper::types::PreflightCheckStatus::Passed,
             crate_name: "core".to_string(),
             verified: true,
         },

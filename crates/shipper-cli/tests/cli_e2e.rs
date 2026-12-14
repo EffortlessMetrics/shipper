@@ -176,6 +176,9 @@ fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
+#[path = "support/dry_run.rs"]
+mod dry_run;
+
 fn loopback_shipper_cmd() -> Command {
     let mut command = shipper_cmd();
     command.arg("--allow-loopback");
@@ -642,6 +645,7 @@ fn preflight_command_snapshot() {
 
     let mut cmd = loopback_shipper_cmd();
     let out = cmd
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -691,7 +695,7 @@ Packages:
 ┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
 │ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
 ├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ ✗           │ ✓           │
+│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ unverified  │ passed      │
 └─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
 
 Summary:
@@ -709,7 +713,7 @@ Proof explanation:
     - registry version/new-crate checks completed for 1 package.
     - registry pacing estimate generated from the crates-io profile.
   Proof gaps:
-    - ownership was not verified for 1 of 1 package: demo@0.1.0.
+    - publish authority was not established for 1 of 1 package; a public owners query does not prove credential scope.
     - no registry token or Trusted Publishing context was detected.
   Failed checks:
     - none.
@@ -782,6 +786,7 @@ fn preflight_command_with_json_flag() {
 
     let mut cmd = loopback_shipper_cmd();
     let out = cmd
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -866,6 +871,344 @@ fn preflight_command_with_policy_flags() {
         .success();
 
     registry.join();
+}
+
+#[test]
+#[cfg(unix)]
+fn preflight_intentional_skips_emit_no_dry_run_proof_or_cargo_publish() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for flags in [
+        vec!["--policy", "fast"],
+        vec!["--no-verify"],
+        vec!["--verify-mode", "none"],
+    ] {
+        let td = tempdir().expect("tempdir");
+        create_workspace(td.path());
+        let registry = spawn_registry(vec![404], 2);
+        let cargo = td.path().join("cargo-fixture");
+        let ledger = td.path().join("cargo-publish-ledger");
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+if [ "$1" = publish ]; then
+    printf '%s\n' "$*" >> "$CARGO_CALL_LEDGER"
+    exit 97
+fi
+exec "$REAL_CARGO" "$@"
+"#,
+        )
+        .expect("write cargo fixture");
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let output = loopback_shipper_cmd()
+            .arg("--manifest-path")
+            .arg(td.path().join("Cargo.toml"))
+            .arg("--api-base")
+            .arg(&registry.base_url)
+            .args(["--allow-dirty", "--skip-ownership-check"])
+            .args(flags)
+            .args(["preflight", "--preflight-only", "--format", "json"])
+            .env("SHIPPER_CARGO_BIN", &cargo)
+            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("CARGO_CALL_LEDGER", &ledger)
+            .env("CARGO_HOME", td.path().join("cargo-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .output()
+            .expect("preflight");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("JSON report");
+        assert_eq!(report["finishability"], "not_proven");
+        assert_eq!(report["packages"][0]["dry_run_status"], "skipped");
+        assert_eq!(report["packages"][0]["dry_run_passed"], false);
+        assert_eq!(report["failed_checks"], serde_json::json!([]));
+        assert!(
+            report["proofs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|proof| proof["id"] != "local_dry_run")
+        );
+        assert!(
+            report["gaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|gap| gap["id"] == "dry_run_skipped")
+        );
+        assert!(
+            !ledger.exists(),
+            "an intentional skip launched Cargo publish"
+        );
+        registry.join();
+    }
+}
+
+#[cfg(unix)]
+fn preflight_cargo_fixture(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let cargo = root.join("preflight-cargo-fixture");
+    let ledger = root.join("preflight-cargo-ledger");
+    fs::write(
+        &cargo,
+        r#"#!/bin/sh
+if [ "$1" = publish ]; then
+    printf '%s\n' "$*" >> "$CARGO_CALL_LEDGER"
+    for arg in "$@"; do
+        if [ "$arg" = --dry-run ]; then
+            exit "$FIXTURE_DRY_RUN_EXIT"
+        fi
+    done
+    exit 98
+fi
+exec "$REAL_CARGO" "$@"
+"#,
+    )
+    .expect("write cargo fixture");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod");
+    (cargo, ledger)
+}
+
+#[test]
+#[cfg(unix)]
+fn preflight_contradictory_registry_observations_remain_investigative() {
+    for (version_status, expected_action) in [(404, "publish"), (200, "investigate_unknowns")] {
+        let td = tempdir().expect("tempdir");
+        create_workspace(td.path());
+        let registry = spawn_registry(vec![version_status, 404], 2);
+        let (cargo, ledger) = preflight_cargo_fixture(td.path());
+        let output = loopback_shipper_cmd()
+            .arg("--manifest-path")
+            .arg(td.path().join("Cargo.toml"))
+            .arg("--api-base")
+            .arg(&registry.base_url)
+            .args([
+                "--allow-dirty",
+                "--skip-ownership-check",
+                "--policy",
+                "safe",
+            ])
+            .args([
+                "--verify-mode",
+                "workspace",
+                "preflight",
+                "--preflight-only",
+                "--format",
+                "json",
+            ])
+            .env("SHIPPER_CARGO_BIN", &cargo)
+            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("CARGO_CALL_LEDGER", &ledger)
+            .env("FIXTURE_DRY_RUN_EXIT", "0")
+            .env("CARGO_HOME", td.path().join("cargo-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .output()
+            .expect("preflight");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        registry.join();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+        assert_eq!(report["packages"][0]["is_new_crate"], true);
+        assert_eq!(
+            report["packages"][0]["already_published"],
+            version_status == 200
+        );
+        assert_eq!(report["packages"][0]["dry_run_status"], "passed");
+        assert_eq!(report["outcome"]["next_action"]["kind"], expected_action);
+        assert_eq!(report["outcome"]["publication_performed"], false);
+        let calls = fs::read_to_string(ledger).expect("dry-run ledger");
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("--dry-run"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn preflight_empty_plan_reports_workspace_failure_without_registry_proof() {
+    for format in ["json", "text"] {
+        let td = tempdir().expect("tempdir");
+        create_workspace(td.path());
+        let manifest = td.path().join("demo/Cargo.toml");
+        let contents = fs::read_to_string(&manifest).expect("manifest");
+        fs::write(manifest, format!("{contents}\npublish = false\n"))
+            .expect("nonpublishing package");
+        let registry = spawn_registry(Vec::new(), 0);
+        let (cargo, ledger) = preflight_cargo_fixture(td.path());
+        let output = loopback_shipper_cmd()
+            .arg("--manifest-path")
+            .arg(td.path().join("Cargo.toml"))
+            .arg("--api-base")
+            .arg(&registry.base_url)
+            .args([
+                "--allow-dirty",
+                "--skip-ownership-check",
+                "--policy",
+                "safe",
+            ])
+            .args([
+                "--verify-mode",
+                "workspace",
+                "preflight",
+                "--preflight-only",
+                "--format",
+                format,
+            ])
+            .env("SHIPPER_CARGO_BIN", &cargo)
+            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("CARGO_CALL_LEDGER", &ledger)
+            .env("FIXTURE_DRY_RUN_EXIT", "17")
+            .env("CARGO_HOME", td.path().join("cargo-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .output()
+            .expect("preflight");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        registry.join();
+        if format == "json" {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+            assert_eq!(report["packages"], serde_json::json!([]));
+            assert_eq!(report["finishability"], "failed");
+            assert!(
+                report["failed_checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == "workspace_dry_run" && item["status"] == "failed")
+            );
+            assert!(
+                report["proofs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|item| item["id"] != "registry_version_checks"
+                        && item["id"] != "local_dry_run")
+            );
+        } else {
+            let stdout = shipper_output_sanitizer::strip_ansi(
+                &String::from_utf8(output.stdout).expect("stdout"),
+            );
+            assert!(stdout.contains("Workspace Dry-run Failure"));
+            assert!(!stdout.contains("Failed checks:\n    - none."));
+        }
+        let calls = fs::read_to_string(ledger).expect("dry-run ledger");
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("--dry-run"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn preflight_mixed_owners_queries_report_the_successful_fraction() {
+    for format in ["json", "text"] {
+        let td = tempdir().expect("tempdir");
+        create_workspace(td.path());
+        write_file(
+            &td.path().join("Cargo.toml"),
+            "[workspace]\nmembers = [\"demo\", \"other\"]\nresolver = \"2\"\n",
+        );
+        write_file(
+            &td.path().join("other/Cargo.toml"),
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write_file(&td.path().join("other/src/lib.rs"), "pub fn other() {}\n");
+        let server = Server::http("127.0.0.1:0").expect("server");
+        let base_url = format!("http://{}", server.server_addr());
+        let handle = thread::spawn(move || {
+            for _ in 0..6 {
+                let Some(request) = server
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("receive")
+                else {
+                    break;
+                };
+                let (status, body) = if request.url().ends_with("/demo/owners") {
+                    (200, r#"{"users":[]}"#)
+                } else if request.url().ends_with("/other/owners") {
+                    (500, "{}")
+                } else if request.url().ends_with("/0.1.0") {
+                    (404, "{}")
+                } else {
+                    (200, "{}")
+                };
+                request
+                    .respond(Response::from_string(body).with_status_code(StatusCode(status)))
+                    .expect("respond");
+            }
+        });
+        let registry = TestRegistry { base_url, handle };
+        let (cargo, ledger) = preflight_cargo_fixture(td.path());
+        let output = loopback_shipper_cmd()
+            .arg("--manifest-path")
+            .arg(td.path().join("Cargo.toml"))
+            .arg("--api-base")
+            .arg(&registry.base_url)
+            .args([
+                "--allow-dirty",
+                "--policy",
+                "safe",
+                "--verify-mode",
+                "workspace",
+                "preflight",
+                "--preflight-only",
+                "--format",
+                format,
+            ])
+            .env("SHIPPER_CARGO_BIN", &cargo)
+            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("CARGO_CALL_LEDGER", &ledger)
+            .env("FIXTURE_DRY_RUN_EXIT", "0")
+            .env("CARGO_HOME", td.path().join("cargo-home"))
+            .env("CARGO_REGISTRY_TOKEN", "local-owners-fixture-token")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .output()
+            .expect("preflight");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        registry.join();
+        if format == "json" {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+            assert_eq!(report["finishability"], "not_proven");
+            assert_eq!(report["packages"][0]["owners_query_status"], "passed");
+            assert_eq!(report["packages"][1]["owners_query_status"], "failed");
+            let query = report["proofs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "owners_query")
+                .expect("query proof");
+            assert_eq!(query["packages"], serde_json::json!(["demo@0.1.0"]));
+            assert!(
+                query["summary"]
+                    .as_str()
+                    .unwrap()
+                    .contains("1 of 2 packages")
+            );
+        } else {
+            let stdout = shipper_output_sanitizer::strip_ansi(
+                &String::from_utf8(output.stdout).expect("stdout"),
+            );
+            assert!(stdout.contains("public owners queries succeeded for 1 of 2 packages"));
+        }
+        let calls = fs::read_to_string(ledger).expect("dry-run ledger");
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("--dry-run"));
+    }
 }
 
 #[test]
@@ -1154,7 +1497,7 @@ fn ci_gitlab_includes_cache() {
 }
 
 #[test]
-fn preflight_command_finishability_proven() {
+fn preflight_command_skipped_ownership_remains_not_proven() {
     let td = tempdir().expect("tempdir");
     create_workspace(td.path());
     fs::create_dir_all(td.path().join("cargo-home")).expect("mkdir");
@@ -1162,6 +1505,7 @@ fn preflight_command_finishability_proven() {
 
     let mut cmd = loopback_shipper_cmd();
     let out = cmd
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -1179,7 +1523,9 @@ fn preflight_command_finishability_proven() {
         .clone();
 
     let stdout = String::from_utf8(out).expect("utf8");
-    assert!(stdout.contains("PROVEN"));
+    let unstyled = shipper_output_sanitizer::strip_ansi(&stdout);
+    assert!(unstyled.contains("Finishability: NOT PROVEN"));
+    assert!(!unstyled.contains("Finishability: PROVEN"));
     registry.join();
 }
 
@@ -1480,6 +1826,8 @@ fn preflight_command_json_output_structure() {
 
     let mut cmd = loopback_shipper_cmd();
     let out = cmd
+        .args(["--output-lines", "1"])
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -1498,6 +1846,18 @@ fn preflight_command_json_output_structure() {
         .stdout
         .clone();
 
+    let transcript = fs::read_to_string(td.path().join(".shipper/preflight_workspace_verify.txt"))
+        .expect("workspace transcript");
+    for marker in ["first", "last"] {
+        assert_eq!(transcript.matches(marker).count(), 2, "{transcript}");
+    }
+    let report: serde_json::Value = serde_json::from_slice(&out).expect("report");
+    let summary = report["dry_run_output"]
+        .as_str()
+        .expect("workspace summary");
+    assert!(summary.contains(&format!("sidecar_bytes={};", transcript.len())));
+    let (_, tail) = summary.split_once("stderr_tail_summary=").expect("summary");
+    assert!(!tail.contains("first") && tail.contains("last"));
     let stdout = String::from_utf8(out).expect("utf8");
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
 

@@ -144,7 +144,7 @@ be claimed as passing evidence.
 | Job | Predicate | Configured check |
 |---|---|---|
 | `lint` | `push` / `workflow_dispatch` / `schedule` | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings`. |
-| `policy` | `push` / `workflow_dispatch` / `schedule` | Seven policy checks in `--mode blocking-allowlist`, advisory doc contracts, and `policy-report`. See [non-Rust rollout](../policy/NON_RUST_ROLLOUT.md). |
+| `policy` | `push` / `workflow_dispatch` / `schedule` | Run `policy-report` before the seven `--mode blocking-allowlist` checks so the uploaded reports retain the enforced results. Doc contracts stay advisory. See [non-Rust rollout](../policy/NON_RUST_ROLLOUT.md). |
 | `test` (nextest) | `push` / `workflow_dispatch` / `schedule` | `cargo nextest run --workspace --all-features --profile ci` with `INSTA_UPDATE=no`, `PROPTEST_CASES=16`, and `PROPTEST_MAX_SHRINK_ITERS=1000`; then `cargo test --workspace --doc`. Execution is on Linux. |
 | `install-smoke` | `push` / `workflow_dispatch` / `schedule` | Install the `shipper` facade from its local path, then run version/help commands. This is separate from the PR lane's `.crate` package verification. |
 | `crypto-proptests-heavy` | `push` / `workflow_dispatch` / `schedule` | `cargo nextest run -p shipper-encrypt --all-features --profile ci` with `PROPTEST_CASES=256`; only this crate receives the heavier job. |
@@ -353,15 +353,15 @@ different purposes. See the [release runbook](../release-runbook.md).
 
 | Job (release.yml) | What it proves |
 |---|---|
-| `release-identity-gate` | Binds protected approval, workflow, event and actual checkout. A tag push also requires the reviewed binary dispatch and manifest digest. |
+| `release-identity-gate` | Binds protected approval, workflow, event and actual checkout. A tag push also requires live main and tag refs, the reviewed binary dispatch and its manifest digest. |
 | `build-binaries` | Builds locked archives and exercises their packaged executables on Linux, Windows and both macOS architectures. |
 | `verify-binaries` | Checks all native receipts. On a tag it also retrieves the separately approved dispatch and stages its exact archives and sidecars by immutable artifact ID. |
 | `release-proof-gate` | Reversible source, package and policy checks on binary dispatch and tag push. |
 | `msrv-gate`, `policy-gate` | Check the declared MSRV and enforce no-panic and lint policy. |
 | `publish-crates-io` | Starts the fresh tag train only after all gates pass. Checks the approved plan, authentication posture and preflight evidence before publishing. Job reruns are refused. |
-| `create-release` | Rechecks the approved files and attaches them and final state after successful tag publication. |
+| `create-release` | Rechecks the approved files and live refs, then attaches the reviewed assets and final state after successful tag publication. |
 | `release-rehearse` | Runs plan and preflight with a dry run. |
-| `release-resume` | A fresh recovery dispatch needs the immediate predecessor, protected artifact approval and remaining cumulative attempt budget. Verify and finalize the release separately. |
+| `release-resume` | A fresh recovery dispatch needs the immediate predecessor, protected artifact approval, the original tag object, current approved main and remaining cumulative attempt budget. Verify and finalize the release separately. |
 
 The development recovery workflows use fake Cargo and loopback registries.
 The full-CI proof is the synthetic side: `ci.yml` runs

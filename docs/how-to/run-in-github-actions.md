@@ -26,6 +26,26 @@ approving the job. Confirm the registry name, API URL and index URL match
 the intended destination for that credential. A registry name alone does
 not pin the API host.
 
+The preflight gate defaults to `require_proven`. Public owners metadata cannot
+prove credential scope, so an otherwise successful existing-crate preflight
+can remain `not_proven`. A release owner may review the exact source, package
+set, registry and auth posture. For that narrow exception, record all three
+protected environment values in the same independent release approval:
+
+- `SHIPPER_APPROVED_PREFLIGHT_AUTHORITY=public_owners_unverified`;
+- `SHIPPER_APPROVED_RELEASE_SHA`, the exact reviewed source commit;
+- `SHIPPER_APPROVED_PREFLIGHT_PLAN_ID`, from the plan independently generated
+  and reviewed on that source before dispatch.
+
+The gate compares the latter two values with the actual clean checkout and
+generated plan. A retained policy value cannot admit a later source or plan.
+The exception accepts only the named authority gap after complete registry and
+owners-query evidence and an executed successful workspace dry run. New crates,
+skipped checks and other unknowns remain blocked. Do not obtain approval values
+from the report or an unreviewed dispatch input. Changed release inputs require
+the existing release owner's approval to be renewed; these fields do not grant
+publication permission.
+
 Commit `/.shipper/` in the root `.gitignore` before dispatch. Check it with
 `git check-ignore -v .shipper/plan.txt`. The workflow creates plan and
 preflight files before Shipper checks the working tree. Untracked files
@@ -91,14 +111,35 @@ jobs:
       - name: Preflight
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PREFLIGHT_AUTHORITY_POLICY: ${{ vars.SHIPPER_APPROVED_PREFLIGHT_AUTHORITY || 'require_proven' }}
+          APPROVED_PREFLIGHT_SOURCE_SHA: ${{ vars.SHIPPER_APPROVED_RELEASE_SHA }}
+          APPROVED_PREFLIGHT_PLAN_ID: ${{ vars.SHIPPER_APPROVED_PREFLIGHT_PLAN_ID }}
         shell: bash
         run: |
           set -euo pipefail
           shipper preflight --policy safe --strict-ownership --verify-mode workspace \
             --preflight-only --state-dir "$SHIPPER_STATE_DIR" --format json \
             > "$SHIPPER_STATE_DIR/preflight.json"
-          jq -e -s --slurpfile plan "$SHIPPER_STATE_DIR/plan.txt" '
+          if [[ "${PREFLIGHT_AUTHORITY_POLICY:-require_proven}" == public_owners_unverified ]]; then
+            : "${APPROVED_PREFLIGHT_SOURCE_SHA:?set from the independent release approval}"
+            : "${APPROVED_PREFLIGHT_PLAN_ID:?set from the same release approval}"
+            actual_source_sha=$(git rev-parse --verify HEAD)
+            checkout_status=$(git status --porcelain --untracked-files=all)
+            test "$actual_source_sha" = "$APPROVED_PREFLIGHT_SOURCE_SHA"
+            test -z "$checkout_status"
+          fi
+          workspace_bytes=$(wc -c < "$SHIPPER_STATE_DIR/preflight_workspace_verify.txt")
+          jq -e -s --arg policy "${PREFLIGHT_AUTHORITY_POLICY:-require_proven}" \
+            --arg approved_plan_id "${APPROVED_PREFLIGHT_PLAN_ID:-}" \
+            --argjson workspace_bytes "$workspace_bytes" \
+            --rawfile workspace "$SHIPPER_STATE_DIR/preflight_workspace_verify.txt" \
+            --slurpfile plan "$SHIPPER_STATE_DIR/plan.txt" '
             length == 1 and ($plan | length == 1) and
+            ($workspace | utf8bytelength) == $workspace_bytes and
+            ($workspace | startswith("workspace dry-run: exit_code=0\n\n--- stdout ---\n") and
+             (ltrimstr("workspace dry-run: exit_code=0\n\n--- stdout ---\n") |
+              split("\n\n--- stderr ---\n") | length > 1 and
+              (.[1:] | join("\n\n--- stderr ---\n") | endswith("\n")))) and
             ($plan[0] | .schema_version == "shipper.plan.v1" and
              .outcome.status == "planned" and .outcome.publication_performed == false and
              (.plan_id | type == "string" and length > 0) and
@@ -107,15 +148,43 @@ jobs:
                  (.version | type == "string" and length > 0)) and
              ([.packages[].name] | unique | length) == .publishable_count and
              .publishable_count == (.packages | length)) and
-            (.[0] | .schema_version == "shipper.preflight.v1" and
-             .plan_id == $plan[0].plan_id and .finishability == "proven" and
-             .outcome.status == "proven" and .outcome.publication_performed == false and
-             .failed_checks == [] and .gaps == [] and .token_detected == true and
-             (.dry_run_output | startswith("workspace dry-run: exit_code=0;")) and
+            (.[0] | .dry_run_output as $workspace_evidence |
+             [.packages[] | .name + "@" + .version] as $refs |
+             .schema_version == "shipper.preflight.v1" and
+             .plan_id == $plan[0].plan_id and
+             .outcome.publication_performed == false and
+             .failed_checks == [] and .token_detected == true and
+             (.dry_run_output | capture("^workspace dry-run: exit_code=0; sidecar=(?<sidecar>.+); sidecar_bytes=(?<bytes>[0-9]+); stderr_tail_summary=.+$") |
+              (.sidecar | split("\\") | last | split("/") | last == "preflight_workspace_verify.txt") and
+              (.bytes | tonumber) == $workspace_bytes) and
              (.packages | type == "array" and length > 0) and
              ([.packages[] | [.name, .version]] == [$plan[0].packages[] | [.name, .version]]) and
-             all(.packages[]; .dry_run_passed == true and .ownership_verified == true and
-                 .is_new_crate == false and .already_published == false))
+             all(.packages[]; .dry_run_status == "passed" and .dry_run_passed == true and
+                 .auth_type == "token" and
+                 .dry_run_output == $workspace_evidence and .owners_query_status == "passed" and
+                 .is_new_crate == false and .already_published == false) and
+             (.proofs | type == "array") and
+             ([.proofs[] | select(.id == "local_dry_run") | {status, packages}] ==
+              [{status: "passed", packages: $refs}]) and
+             ([.proofs[] | select(.id == "registry_version_checks") | {status, packages}] ==
+              [{status: "completed", packages: $refs}]) and
+             ([.proofs[] | select(.id == "owners_query") | {status, packages}] ==
+              [{status: "completed", packages: $refs}]) and
+             all(.proofs[]; .id == "local_dry_run" or .id == "registry_version_checks" or
+                 .id == "owners_query" or (.id == "registry_pacing_estimate" and
+                 .status == "completed" and .packages == [])) and
+             ([.proofs[] | select(.id == "registry_pacing_estimate")] | length <= 1) and
+             (if $policy == "require_proven" then
+                .finishability == "proven" and .outcome.status == "proven" and .gaps == [] and
+                all(.packages[]; .ownership_verified == true)
+              elif $policy == "public_owners_unverified" then
+                .plan_id == $approved_plan_id and
+                .finishability == "not_proven" and .outcome.status == "not_proven" and
+                all(.packages[]; .ownership_verified == false) and
+                (.gaps | type == "array" and length == 1) and
+                .gaps[0].id == "ownership_unverified" and .gaps[0].status == "not_proven" and
+                .gaps[0].packages == $refs
+              else false end))
           ' "$SHIPPER_STATE_DIR/preflight.json" >/dev/null
 
       - name: Upload preflight artifact
@@ -163,11 +232,25 @@ jobs:
 
 This example assumes existing crates and uses Bash and `jq` on the Ubuntu runner. A zero preflight exit can accompany a
 `failed` or `not_proven` report. Require the structured verdict before allowing
-publication. Shipper's own release workflow checks the public destination
+publication. Both policies require exactly one completed registry-version
+proof and one completed owners-query proof over the full ordered package set,
+plus the successful dry-run proof. Other proof items are rejected except one
+completed pacing estimate with no package references. The retained workspace
+transcript must include both output sections, match the report's sidecar
+filename, and have the byte length recorded from the producer's full in-memory
+buffer. A newline or footer alone does not prove completion. Failed writes
+report an unavailable sidecar. Older reports without this length are unavailable
+evidence for this gate. The old absolute checkout prefix is not a portable identity.
+Each package must also report the observed resolved `token`; this confirms
+credential presence, not the token's actor, scope or publishing authority.
+Shipper's own release workflow checks the public destination
 and approved package set with `cargo xtask verify-release-plan` before
 authentication. It checks the fresh workspace dry-run transcript with
-`cargo xtask verify-release-preflight`. Successful ownership reads alone
-cannot establish permission to publish.
+`cargo xtask verify-release-preflight` and binds its authority policy to the
+approved release identity. Successful ownership reads alone cannot establish
+permission to publish; the narrow policy preserves that `not_proven` verdict
+instead of manufacturing a `proven` report. This example's protected
+environment decision is separate from Shipper's own release approval.
 
 Upload the selected state directory after plan, after preflight, and after
 publish or failure. `if: always()` retains available evidence after a command
@@ -364,8 +447,9 @@ package failed. Argument errors can leave older state files in place. Never
 treat exit `2` as permission to retry. For completed JSON results read
 `execution_result` and `outcome.next_action`. Check
 `outcome.safe_to_rerun.value` for publish and `outcome.safe_to_resume.value`
-for resume. Preflight has a different contract. Require a proven assessment
-for the matching plan even when it exits `0`.
+for resume. Preflight has a different contract. Require the structured verdict
+accepted by the independently approved preflight-authority policy for the exact
+matching plan; exit `0` alone is insufficient.
 
 To retain machine-readable output, replace **only the final publish
 command** in the approved workflow's guarded shell block with the lines

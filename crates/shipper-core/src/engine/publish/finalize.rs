@@ -140,6 +140,7 @@ pub(in crate::engine) fn finish_sequential_run(
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
+    suppress_webhook_warnings: bool,
 ) -> Result<Receipt> {
     verify_execution_receipt_scope(
         &ws.plan,
@@ -169,7 +170,7 @@ pub(in crate::engine) fn finish_sequential_run(
         events_path,
         exec_result.clone(),
     )?;
-    send_completion_webhook(ws, opts, state, &exec_result);
+    send_completion_webhook(ws, opts, state, &exec_result, suppress_webhook_warnings);
     Ok(receipt)
 }
 
@@ -186,6 +187,7 @@ pub(in crate::engine) fn finish_parallel_run(
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
+    suppress_webhook_warnings: bool,
 ) -> Result<Receipt> {
     verify_execution_receipt_scope(
         &ws.plan,
@@ -215,7 +217,7 @@ pub(in crate::engine) fn finish_parallel_run(
         events_path,
         exec_result.clone(),
     )?;
-    send_completion_webhook(ws, opts, state, &exec_result);
+    send_completion_webhook(ws, opts, state, &exec_result, suppress_webhook_warnings);
     Ok(receipt)
 }
 
@@ -318,6 +320,7 @@ fn send_completion_webhook(
     opts: &RuntimeOptions,
     state: &ExecutionState,
     exec_result: &ExecutionResult,
+    suppress_warnings: bool,
 ) {
     let total_packages = ws.plan.packages.len();
     let mut success_count = 0;
@@ -333,7 +336,7 @@ fn send_completion_webhook(
         }
     }
 
-    webhook::maybe_send_event(
+    webhook::dispatch_event(
         &opts.webhook,
         WebhookEvent::PublishCompleted {
             plan_id: ws.plan.plan_id.clone(),
@@ -347,6 +350,7 @@ fn send_completion_webhook(
                 ExecutionResult::CompleteFailure => "complete_failure".to_string(),
             },
         },
+        suppress_warnings,
     );
 }
 

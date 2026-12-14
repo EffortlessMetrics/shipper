@@ -2869,7 +2869,7 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
         "SHIPPER_CARGO_BIN",
         Some(fake_cargo_path(&bin).to_str().expect("utf8")),
         || {
-            crate::engine::publish::notify_publish_started(&ws_seq, &opts_seq);
+            crate::engine::publish::notify_publish_started(&ws_seq, &opts_seq, false);
             let seq_receipts = crate::engine::execute_package::run_sequential_scheduler(
                 &ws_seq,
                 &opts_seq,
@@ -3741,6 +3741,7 @@ fn test_webhook_noop_with_empty_url() {
             package_count: 1,
             registry: "crates-io".to_string(),
         },
+        false,
     );
 }
 

@@ -19,7 +19,8 @@ use crate::plan::PlannedWorkspace;
 use crate::runtime::execution::resolve_state_dir;
 use crate::state::{events, execution_state};
 use crate::types::{
-    AuthType, EventType, Finishability, PreflightReport, PublishEvent, RuntimeOptions,
+    AuthType, EventType, Finishability, PreflightCheckStatus, PreflightReport, PublishEvent,
+    RuntimeOptions,
 };
 
 pub(in crate::engine) mod dry_run;
@@ -130,7 +131,8 @@ pub(in crate::engine) fn run(
     event_log.record(PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PreflightWorkspaceVerify {
-            passed: dry_run_outcome.workspace_passed,
+            status: dry_run_outcome.workspace_status,
+            passed: dry_run_outcome.workspace_status.is_passed(),
             output: dry_run_outcome.workspace_output.clone(),
         },
         package: "all".to_string(),
@@ -149,10 +151,19 @@ pub(in crate::engine) fn run(
         reporter,
     )?;
 
-    let all_dry_run_passed = check_outcome.packages.iter().all(|p| p.dry_run_passed);
-    let finishability = if !all_dry_run_passed {
+    let all_dry_run_passed = !check_outcome.packages.is_empty()
+        && check_outcome
+            .packages
+            .iter()
+            .all(|p| p.dry_run_status.is_passed());
+    let any_dry_run_failed = dry_run_outcome.workspace_status == PreflightCheckStatus::Failed
+        || check_outcome
+            .packages
+            .iter()
+            .any(|p| p.dry_run_status == PreflightCheckStatus::Failed);
+    let finishability = if any_dry_run_failed {
         Finishability::Failed
-    } else if check_outcome.any_ownership_unverified {
+    } else if !all_dry_run_passed || check_outcome.any_ownership_unverified {
         Finishability::NotProven
     } else {
         Finishability::Proven

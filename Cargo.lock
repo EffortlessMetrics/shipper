@@ -3480,10 +3480,12 @@ dependencies = [
  "chrono",
  "clap",
  "globset",
+ "hex",
  "proc-macro2",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "syn 3.0.10",
  "toml",
 ]

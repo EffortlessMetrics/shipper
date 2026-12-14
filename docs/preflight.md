@@ -143,7 +143,18 @@ Error: unexpected status while checking crate existence: 500 Internal Server Err
 
 ### 7. Ownership Verification
 
-For each existing (non-new) crate, queries the registry owners endpoint (`GET /api/v1/crates/<name>/owners`) to verify your token has publish permissions. Behavior depends on the ownership mode:
+For each existing (non-new) crate, queries the registry owners endpoint
+(`GET /api/v1/crates/<name>/owners`). A successful response establishes that
+owner metadata was readable. This public endpoint does **not** establish the
+credential's actor, package scope or publishing authority. An empty or unrelated
+owners list cannot prove authority either.
+
+The report records the factual `owners_query_status` separately from
+`ownership_verified`. A successful public query can have status `passed` while
+publishing authority remains unverified and finishability remains `not_proven`.
+Strict mode requires credentials and rejects query errors; it does not turn
+public owner metadata into a token-permission check. Query behavior depends on
+the ownership mode:
 
 | Mode | Behavior on failure |
 |------|---------------------|
@@ -151,12 +162,12 @@ For each existing (non-new) crate, queries the registry owners endpoint (`GET /a
 | `--strict-ownership` | Fails preflight immediately with an error |
 | `--skip-ownership-check` | Skips the check entirely |
 
-New crates are always skipped for ownership checks (they have no owners endpoint).
+New crates have no existing owners record. Their first-publication authority remains unproved; the missing record is not a successful ownership check.
 
 **Warning (non-strict mode):**
 
 ```
-owners preflight failed for my-crate; continuing (non-strict mode)
+owners query failed for my-crate; publish authority remains unverified (non-strict mode)
 ```
 
 **Error (strict mode, API failure):**
@@ -260,7 +271,11 @@ Preflight produces one of three finishability states:
 
 ### Proven
 
-All checks passed — dry-runs succeeded and ownership was verified for every package. Your workspace is ready to publish.
+Every required prerequisite has supporting evidence and no check failed.
+The current public owners endpoint alone cannot establish this state: readable
+owner metadata still leaves publishing authority unproved. A `proven` assessment
+is evidence about selected inputs, not release authorization or a guarantee that
+a later registry operation will succeed.
 
 **Action:** Deliberately publish or rehearse with the same manifest, package,
 configuration, and registry selection. Shipper does not reconstruct a command
@@ -268,17 +283,24 @@ that could silently drop that context.
 
 ### NotProven
 
-Dry-runs passed, but ownership could not be verified for one or more packages. This typically happens when no token is available, the token lacks the required scope, or the ownership API returned an error in non-strict mode.
+No failed dry run was recorded, but at least one required proof is
+missing. Examples include unverified publishing authority after a successful
+public owners query, a first publication, and skipped or unavailable dry-run
+evidence. A detected token is not proof of its actor or scopes.
 
-**Action:** If every selected package is a first-publish candidate, review the
-advisory and deliberately publish or rehearse with the same selection. If the
-selection includes an existing crate, inspect authentication and ownership
-before rerunning preflight; Shipper does not treat that mixed-selection
-uncertainty as permission to publish.
+**Action:** If every selected package is new, no selected version is already
+published, and every selected dry run actually passed, review the advisory and
+deliberately publish or rehearse with the same selection. Otherwise investigate
+the named gaps before rerunning preflight. Skipped or missing verification,
+contradictory registry observations, and uncertainty about an existing crate
+do not justify a first-publication recommendation.
 
 ### Failed
 
-A critical check failed. Either a dry-run failed (any package), or `--strict-ownership` was set and ownership verification failed.
+A completed check failed, such as a Cargo dry run. Some prerequisite failures,
+including missing strict-mode credentials or a strict owners-query error, stop
+the command before a complete JSON report exists. Require both successful
+command completion and the selected typed verdict policy.
 
 **Action:** Fix the issues identified in the report before publishing.
 
@@ -286,37 +308,15 @@ A critical check failed. Either a dry-run failed (any package), or `--strict-own
 
 ### Text Output
 
-Preflight outputs a table-based report showing each package's status:
+Human output shows the selected plan, token detection, factual check results,
+finishability and the next action. For example, a completed dry run and a
+successful public owners query can still yield `NOT PROVEN` because publishing
+authority is unknown. A skipped dry run is not counted as an executed pass.
 
-```
-Preflight Report
-===============
-
-Plan ID: plan-abc123
-Timestamp: 2025-02-10T15:30:00Z
-
-Token Detected: ✓
-
-Finishability: PROVEN
-
-Packages:
-┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
-│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
-├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ my-core             │ 0.2.0   │ No       │ No       │ Token         │ ✓           │ ✓           │
-│ my-utils            │ 0.2.0   │ No       │ Yes      │ Token         │ ✓           │ ✓           │
-└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
-
-Summary:
-  Total packages: 2
-  Already published: 0
-  New crates: 1
-  Ownership verified: 2
-  Dry-run passed: 2
-
-Result: preflight proved the selected release inputs; no packages were published
-Next: publish or rehearse with the same manifest, package, configuration, and registry selection
-```
+Read the named gaps and failures rather than searching for the substring
+`PROVEN`, which also occurs in `NOT PROVEN`. Preserve the manifest, package,
+configuration, registry and state-directory selection when acting on the report.
+No preflight command uploads a crate.
 
 ### JSON Output
 
@@ -342,6 +342,13 @@ agents and CI can route on:
 | `registry_profile` | Registry pacing profile summary derived during preflight |
 | `artifacts[]` | Artifact descriptors for captured preflight evidence |
 
+Per-package `dry_run_status` and `owners_query_status` distinguish `passed`,
+`failed`, `skipped`, `not_applicable` and `unknown`. Missing historical fields
+mean `unknown`; do not infer execution from a legacy boolean. The retained
+`dry_run_passed` compatibility field is true only for an executed pass.
+`ownership_verified` does not become true merely because
+`owners_query_status` is `passed`.
+
 ### Package Status Columns
 
 | Column | Meaning |
@@ -349,66 +356,49 @@ agents and CI can route on:
 | `Published` | Whether the version already exists on the registry |
 | `New Crate` | Whether the crate doesn't exist on the registry yet |
 | `Auth Type` | Authentication method detected (`Token`, `Trusted`, `Unknown`, or `-`) |
-| `Ownership` | Whether ownership was verified for this crate (`✓` or `✗`) |
-| `Dry-run` | Whether the dry-run check passed for this crate (`✓` or `✗`) |
+| `Ownership` | Whether publishing authority was established; a public owners query alone leaves it unverified |
+| `Dry-run` | The actual verification result; a skipped or unknown check is not an executed pass |
 
 ## CI Integration
 
 ### Recommended CI Pattern
 
-Run `shipper preflight` as a separate step before `shipper publish` to catch issues early and get a clear report:
+Use the [complete GitHub Actions workflow](how-to/run-in-github-actions.md#minimal-workflow)
+as the canonical executable recipe. It retains the exact plan and report,
+checks their typed identity and verdict together, preserves evidence on failure,
+and guards the separate publish step. Keeping a shorter copy here would omit
+those dependencies.
 
-```yaml
-# GitHub Actions example
-jobs:
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install shipper
-        run: cargo install shipper --locked
-
-      - name: Preflight checks
-        run: shipper preflight --strict-ownership --format json
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Publish
-        run: shipper publish --quiet
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-
-      - name: Upload receipts
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: shipper-state
-          path: .shipper/
-```
+Before a fresh run, commit the ignore rule for the selected evidence directory
+and use `--preflight-only` to write an independent audit sidecar. Keep existing
+publish/resume evidence for recovery; a diagnostic is not a reason to erase it.
+Use the same manifest, packages, configuration and registry selection for the
+plan, preflight and any separately authorized operation.
 
 ### Using JSON Output in CI
 
-Parse the JSON output to make decisions in your pipeline:
+A successful `shipper preflight` command means it produced an assessment. It can
+exit zero with `failed` or `not_proven`. A command error, malformed report,
+unknown schema or mismatched plan must also stop the gate. Retain the report
+before reviewing the named problem.
 
-```yaml
-- name: Run preflight
-  id: preflight
-  run: |
-    shipper preflight --format json > preflight.json
-    FINISHABILITY=$(jq -r '.finishability' preflight.json)
-    echo "finishability=$FINISHABILITY" >> "$GITHUB_OUTPUT"
-  env:
-    CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+The serialized values are `proven`, `not_proven` and `failed`, under both
+`.finishability` and `.outcome.status`; they must agree. The canonical gate also
+checks package identities, actual check statuses and no-publication posture.
+Comparing only the enum is insufficient.
 
-- name: Gate on preflight
-  if: steps.preflight.outputs.finishability != 'Proven'
-  run: |
-    echo "Preflight not proven, review preflight.json"
-    cat preflight.json | jq .
-    exit 1
-```
+By default, the canonical release example requires `proven`. Its separately
+reviewed `public_owners_unverified` policy accepts only the narrow named gap for
+existing crates with successful owners queries and executed workspace dry runs.
+It is selected through the protected release environment, not the report under
+review. A new crate, skipped verification, unrelated gap or failure is not
+covered. Changing the approved policy requires the release owner's review; do
+not blanket-admit every `not_proven` assessment or relabel it `proven`.
+
+Shipper's own release uses its source-bound approval record and
+`cargo xtask verify-release-preflight`, as described in the
+[release runbook](release-runbook.md#6-prove-the-release-authority). The generic
+workflow example does not grant authority to publish Shipper itself.
 
 ### Recommended CI Flags
 
@@ -443,86 +433,26 @@ Preflight can record the following events.
 - `PreflightStarted` — preflight began
 - `PreflightWorkspaceVerify` — workspace dry-run result (passed/failed with output)
 - `PreflightNewCrateDetected` — a crate was identified as new (not yet on the registry)
-- `PreflightOwnershipCheck` — per-crate ownership verification result
+- `PreflightOwnershipCheck` — factual owners-query status and the separate authority result
 - `PreflightComplete` — preflight finished with finishability assessment
 
 These events can be used for auditing and debugging CI failures.
 
 ## Example Preflight Scenarios
 
-### Scenario 1: Proven (Ready to Publish)
+| Observation | Result and next step |
+|---|---|
+| Workspace dry run and public owners queries pass for existing crates | `not_proven`: readable owner metadata does not prove credential scope. Review authority independently; only an explicitly approved narrow release policy may accept that remaining gap. |
+| Dry run passes but no token is detected in non-strict mode | `not_proven`. Supply the intended credential through the approved mechanism, then reassess; adding a token alone does not establish every permission. |
+| Strict mode has no usable token | Command error before registry checks or dry run. Retain the diagnostic; no complete passing report exists. |
+| Strict owners query returns an error | Command error. Investigate credentials, registration and the actual response. A failed query alone does not identify every cause. |
+| Cargo dry run fails | `failed`. Inspect the retained output, fix packaging or compilation, and rerun the selected checks. An unrelated ownership gap cannot override this failure. |
+| A package is new to the registry | First-publication authority is unproved. Review the intended exact registry/name and registration; the existing-crate authority-gap policy does not cover it. |
+| Verification is skipped or historical execution evidence is missing | `not_proven`, not an executed pass. Run the required verification before a release gate can accept it. |
 
-All checks pass. The "What to do next" section shows:
-
-```
-✓ All checks passed. Ready to publish with: shipper publish
-```
-
-**Next Step:** Run `shipper publish`.
-
-### Scenario 2: NotProven (No Token)
-
-Token not detected, ownership can't be verified:
-
-```
-Token Detected: ✗
-Finishability: NOT PROVEN
-
-⚠ Some checks could not be verified. You can still publish, but may encounter permission issues.
-```
-
-**Next Steps:**
-1. Set `CARGO_REGISTRY_TOKEN` environment variable
-2. Run `cargo login` to create credentials
-3. Or proceed with `shipper publish` if you're confident
-
-### Scenario 3: Failed (Strict Ownership, No Token)
-
-`--strict-ownership` was set but no token was available. Preflight exits with an error before the report is printed:
-
-```
-Error: strict ownership requested but no token found (set CARGO_REGISTRY_TOKEN or run cargo login)
-```
-
-### Scenario 4: Failed (Ownership Check Failed, Strict Mode)
-
-Token detected but the owners API returned a 403:
-
-```
-Error: forbidden when querying owners; token may be invalid or missing required scope
-```
-
-**Next Steps:**
-1. Verify you're listed as an owner: `cargo owner --list <crate-name>`
-2. Check your token has the correct scopes
-3. Contact the crate owner to add you
-
-### Scenario 5: Failed (Dry Run Failed)
-
-The dry-run check failed. The report shows `✗` in the Dry-run column and includes failure details:
-
-```
-Dry-run Failures:
------------------
-Package: my-crate@0.2.0
-exit_code=101; stdout_tail=["..."]; stderr_tail=["error[E0433]: failed to resolve..."]
-
-✗ Preflight failed. Please fix the issues above before publishing.
-```
-
-**Next Steps:**
-1. Run `cargo publish --dry-run -p my-crate` manually to see the full error
-2. Check for missing dependencies or version conflicts
-3. Verify the package's `Cargo.toml` is valid
-
-### Scenario 6: New Crate Detected
-
-The New Crate column shows `Yes` for a package. This means the crate doesn't exist on the registry yet and will be created on first publish.
-
-**Next Steps:**
-1. Verify this is intentional: `cargo search new-crate`
-2. Confirm you want to create a new crate on the registry
-3. Proceed with `shipper publish`
+For local diagnosis, keep the same manifest/package/registry arguments when
+replaying a Cargo dry run. Do not use a successful `cargo search` or an owners
+listing as publication authorization.
 
 ## Troubleshooting
 
@@ -533,11 +463,16 @@ The New Crate column shows `Yes` for a package. This means the crate doesn't exi
 **Solutions:**
 1. Set `CARGO_REGISTRY_TOKEN` environment variable
 2. Run `cargo login` to create credentials
-3. Use `--skip-ownership-check` if you're confident (not recommended)
+3. Reassess the named authority gap; skipping the query does not prove permission
 
-### Preflight shows "FAILED" for ownership
+### Owners query failed
 
-**Cause:** You don't have permission to publish the crate.
+The owners query was refused or could not complete. In strict mode this stops
+the command with an error. In non-strict mode the package has
+`owners_query_status: "failed"` and its authority remains unverified; a
+successful dry run can still yield `not_proven`. Inspect the actual error.
+Neither a failed query nor a public owners response establishes the
+credential's scopes.
 
 **Solutions:**
 1. Verify you're listed as an owner: `cargo owner --list <crate-name>`

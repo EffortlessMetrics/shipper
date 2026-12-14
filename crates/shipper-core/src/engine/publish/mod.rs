@@ -18,7 +18,11 @@ use crate::types::RuntimeOptions;
 ///
 /// Keeping this at the publish-orchestration boundary prevents scheduler mode
 /// from changing the run-level webhook contract.
-pub(crate) fn notify_publish_started(ws: &PlannedWorkspace, opts: &RuntimeOptions) {
+pub(crate) fn notify_publish_started(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    suppress_warnings: bool,
+) {
     webhook::maybe_send_event(
         &opts.webhook,
         WebhookEvent::PublishStarted {
@@ -26,5 +30,6 @@ pub(crate) fn notify_publish_started(ws: &PlannedWorkspace, opts: &RuntimeOption
             package_count: ws.plan.packages.len(),
             registry: ws.plan.registry.name.clone(),
         },
+        suppress_warnings,
     );
 }

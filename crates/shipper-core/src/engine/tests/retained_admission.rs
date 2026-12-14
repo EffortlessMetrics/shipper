@@ -236,6 +236,7 @@ fn final_admission_does_not_initialize_state_that_disappeared_after_precheck() -
             })?;
             ensure!(is_publish_admission_error(&error));
             ensure!(format!("{error:#}").contains("retained state is required"));
+            ensure!(!crate::cli_bridge::is_empty_resume(&error));
             ensure!(fixture.snapshot()? == retained);
             ensure!(fixture.cargo_calls() == 1 && fixture.registry.hits() == hits);
         }
@@ -611,6 +612,37 @@ fn publish_and_resume_raise_the_same_cumulative_ceiling_without_resetting_histor
                 run_publish(&fixture.ws, &opts, &mut CollectingReporter::default())
             })?;
             ensure!(fixture.cargo_calls() == 2 && fixture.registry.hits() == hits);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn exhausted_retry_advice_cannot_omit_pending_work_on_a_forced_plan() -> Result<()> {
+    let mut fixture = Fixture::new(false, true);
+    let mut supplied = fixture.seed_stop()?;
+    ensure!(supplied.packages["later-sibling@0.1.0"].state == PackageState::Pending);
+    fixture.ws.plan.packages.pop().context("later sibling")?;
+    fixture.ws.plan.plan_id = "smaller".into();
+    fixture.opts.force_resume = true;
+    let retained = fixture.snapshot()?;
+    for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+        for limit in [1, 2] {
+            fixture.opts.max_attempts = limit;
+            let error = invoke(&fixture, entry, &fixture.opts, &mut supplied)
+                .expect_err("omitting a pending sibling must prevent retry advice");
+            ensure!(
+                is_publish_admission_error(&error)
+                    && classify_resume_retry_budget(&error).is_none(),
+                "{entry:?}: {error:#}"
+            );
+            ensure!(
+                format!("{error:#}").contains("restore the original plan"),
+                "{error:#}"
+            );
+            ensure!(fixture.snapshot()? == retained);
+            ensure!(fixture.cargo_calls() == 1 && fixture.registry.hits() == 2);
         }
     }
     Ok(())

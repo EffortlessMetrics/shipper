@@ -191,6 +191,45 @@ fn resume_no_state_file_shows_error() {
 
 #[test]
 #[serial]
+fn missing_projection_does_not_make_retained_evidence_a_fresh_release() {
+    let td = tempdir().expect("tempdir");
+    create_single_crate_workspace(td.path());
+    let started = br#"{"timestamp":"2026-01-01T00:00:00Z","package":"all","event_type":{"type":"execution_started"}}"#;
+    for (file, bytes) in [
+        ("events.jsonl", started.as_slice()),
+        ("receipt.json", b"{}".as_slice()),
+        ("reconciliation.json", b"{}".as_slice()),
+    ] {
+        let state_dir = td.path().join(format!("retained-{file}"));
+        fs::create_dir(&state_dir).unwrap();
+        let path = state_dir.join(file);
+        fs::write(&path, bytes).unwrap();
+        for command in ["resume", "inspect-receipt"] {
+            if file == "receipt.json" && command == "inspect-receipt" {
+                continue;
+            }
+            let refused = loopback_shipper_cmd()
+                .arg("--manifest-path")
+                .arg(td.path().join("Cargo.toml"))
+                .arg("--state-dir")
+                .arg(&state_dir)
+                .arg(command)
+                .assert()
+                .failure()
+                .get_output()
+                .clone();
+            let message = String::from_utf8(refused.stderr).unwrap();
+            assert!(!message.contains("nothing to resume"), "{message}");
+            assert!(!message.contains("run `shipper publish`"), "{message}");
+            assert!(message.contains("preserve"), "{message}");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read_dir(&state_dir).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
+#[serial]
 fn resume_missing_state_cleanup_incomplete_never_suggests_publish() {
     use shipper_core::state::events::{EventLog, events_path};
     use shipper_core::types::{EventType, PublishEvent};
