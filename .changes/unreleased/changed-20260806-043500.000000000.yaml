@@ -1,7 +1,7 @@
 kind: changed
-body: Make `shipper doctor` report explicit readiness, check counts, and the first safe next action in human and JSON output. The next action now carries the reason it is the next step, and any check that could not be evaluated is named rather than left as an unattributed count.
+body: Show readiness, check counts and the first safe next action in human and JSON output from `shipper doctor`. Explain the action and name any checks Shipper could not evaluate.
 time: 2026-08-06T04:35:00Z
 custom:
-  Audience: CLI users and CI operators
+  Audience: Operators
   Importance: Detailed
   PR: 278

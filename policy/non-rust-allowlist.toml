@@ -470,6 +470,17 @@ created = "2026-07-18"
 review_after = "2026-10-18"
 
 [[file]]
+path = "scripts/ci/check-source-guards.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Check scoped runner declarations and direct Rust layer imports on both runner types with the standard library and rejecting fixtures."
+covered_by = [".github/workflows/runner-routing-guard.yml", ".github/workflows/architecture-guard.yml", "python3 scripts/ci/check-source-guards.py runners --test"]
+created = "2026-12-13"
+review_after = "2027-03-13"
+
+[[file]]
 path = "scripts/ci/check-full-ci-hosted.py"
 kind = "ci_policy_script"
 surface = "ci"
@@ -512,6 +523,17 @@ reason = "Execute both tag-only release identity workflow steps with the product
 covered_by = ["cargo test -p xtask --test release_identity_workflow"]
 created = "2026-10-28"
 review_after = "2027-01-28"
+
+[[file]]
+path = "scripts/ci/test-operator-guide.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Execute the canonical operator guide's Bash and jq preflight gate with bounded protocol fixtures and an external publication ledger, proving that unapproved gaps, missing checks and conflicting evidence stop before publication."
+covered_by = ["cargo test -p xtask --test operator_guide", "python -B scripts/ci/test-operator-guide.py"]
+created = "2026-12-12"
+review_after = "2027-03-12"
 
 [[file]]
 path = "scripts/ci/test-release-resume-artifacts.py"
@@ -591,6 +613,28 @@ created = "2026-05-12"
 review_after = "2026-08-12"
 
 [[file]]
+path = "scripts/release/verify_crate.py"
+kind = "release_crate_verifier"
+surface = "release"
+classification = "script"
+owner = "release/ci"
+reason = "Require the exact approved crate and unyanked version in the public registry response before creating the GitHub Release."
+covered_by = [".github/workflows/release.yml", "cargo test -p xtask --test release_identity_workflow"]
+created = "2026-12-12"
+review_after = "2027-03-12"
+
+[[file]]
+path = "scripts/release/live_refs.sh"
+kind = "release_identity_verifier"
+surface = "release"
+classification = "script"
+owner = "release/ci"
+reason = "Read release-authority main and tag refs and compare the exact fetched tag object and target before publication, recovery or release attachment."
+covered_by = [".github/workflows/release.yml", "cargo test -p xtask --test release_identity_workflow"]
+created = "2026-12-12"
+review_after = "2027-03-12"
+
+[[file]]
 path = "scripts/release/verify_binary.py"
 kind = "release_binary_verifier"
 surface = "release"
@@ -602,6 +646,17 @@ created = "2026-10-28"
 review_after = "2027-01-28"
 
 [[file]]
+path = "scripts/release/reviewed_binaries.py"
+kind = "release_binary_verifier"
+surface = "release"
+classification = "script"
+owner = "release/ci"
+reason = "Check the approved binary dispatch against the six retained GitHub bundles and their native receipts. Stage and recheck only reviewed assets before attachment."
+covered_by = [".github/workflows/release.yml", "cargo test -p xtask --test release_binary_workflow"]
+created = "2026-12-12"
+review_after = "2027-03-12"
+
+[[file]]
 path = "scripts/ci/test-release-binary-proof.py"
 kind = "ci_policy_script"
 surface = "ci"
@@ -611,6 +666,28 @@ reason = "Exercise actual native smoke and aggregate workflow steps with explici
 covered_by = ["cargo test -p xtask --test release_binary_workflow"]
 created = "2026-10-28"
 review_after = "2027-01-28"
+
+[[file]]
+path = "scripts/release/verify_finalization.py"
+kind = "release_binary_verifier"
+surface = "release"
+classification = "script"
+owner = "release/ci"
+reason = "Check the approved checkpoint history, public packages and reviewed release assets after a successful publish or resume. Report only missing operator steps."
+covered_by = ["docs/release-runbook.md", "cargo test -p xtask --test release_finalization"]
+created = "2026-12-12"
+review_after = "2027-03-12"
+
+[[file]]
+path = "scripts/ci/test-release-finalization.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Exercise release completion, missing steps, stale checkpoints and conflicting public evidence using offline fixtures."
+covered_by = ["cargo test -p xtask --test release_finalization"]
+created = "2026-12-12"
+review_after = "2027-03-12"
 
 # ─── Per-crate agent docs and per-crate README ──────────────────────────────
 
@@ -670,3 +747,14 @@ reason = "Authoritative TOML ledgers consumed by the cargo xtask check-* family.
 covered_by = ["cargo xtask check-file-policy", "cargo xtask policy-report"]
 created = "2026-05-11"
 review_after = "2026-11-12"
+
+[[file]]
+path = "scripts/release/recovery.py"
+kind = "release_identity_verifier"
+surface = "release"
+classification = "script"
+owner = "release/ci"
+reason = "Bind fresh recovery evidence to a specific prior checkpoint, current run and authentication receipt."
+covered_by = ["cargo test -p xtask --test release_identity_workflow", "cargo test -p xtask --test release_finalization"]
+created = "2026-12-14"
+review_after = "2027-03-14"

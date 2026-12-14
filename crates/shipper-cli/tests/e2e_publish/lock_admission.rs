@@ -9,7 +9,7 @@ fn publish_guard_contention_is_state_conflict_and_preserves_evidence_even_with_f
     let (path, real_cargo, fake_cargo) = setup_fake_cargo(workspace.path());
     let state_dir = workspace.path().join(".shipper");
     let cargo_log = workspace.path().join("publish.log");
-    let registry = spawn_bounded_registry(vec![200], 1);
+    let registry = spawn_bounded_registry(vec![200, 404, 404], 3);
     let api_base = registry.base_url.clone();
     let command = || {
         let mut command = loopback_shipper_cmd();
@@ -56,8 +56,6 @@ fn publish_guard_contention_is_state_conflict_and_preserves_evidence_even_with_f
         String::from_utf8_lossy(&initial.stderr)
     );
     ensure!(read_publish_log(&cargo_log).is_empty());
-    registry.finish(Duration::from_secs(2))?;
-
     let owner = shipper_core::lock::LockFile::acquire(&state_dir, Some(&workspace_root))?;
     owner.set_plan_id(plan_id)?;
     let lock_path = shipper_core::lock::lock_path(&state_dir, Some(&workspace_root));
@@ -79,7 +77,25 @@ fn publish_guard_contention_is_state_conflict_and_preserves_evidence_even_with_f
     let lock_bytes = fs::read(&lock_path)?;
     retained.push((lock_path, Some(lock_bytes)));
 
+    // An isolated assessment may use its own sidecar while a publisher
+    // holds the shared journal. The retained bytes below must not change.
+    let isolated = command().args(["preflight", "--preflight-only"]).output()?;
+    ensure!(
+        isolated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&isolated.stderr)
+    );
+    registry.finish(Duration::from_secs(2))?;
+
     for force in [false, true] {
+        let mut preflight = command();
+        if force {
+            preflight.arg("--force");
+        }
+        let blocked = preflight.arg("preflight").output()?;
+        ensure!(!blocked.status.success());
+        ensure!(String::from_utf8_lossy(&blocked.stderr).contains("--preflight-only"));
+
         let mut publish = command();
         if force {
             publish.arg("--force");

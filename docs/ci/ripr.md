@@ -6,12 +6,12 @@ This document describes the `ripr` advisory lane for `shipper`: what it does, wh
 
 ## What ripr Does
 
-`ripr` is **static mutation-exposure analysis**. It reads a PR diff, builds mutation-shaped probes from the changed behavior, and asks whether the existing tests appear to expose that behavior to a meaningful discriminator. It does **not** find or run actual mutants — mutation testing remains the runtime backstop, scoped to targeted/nightly/release lanes.
+`ripr` is **static mutation-exposure analysis**. The pinned 0.5.0 pilot reads the checked-out repository and checks whether tests could detect changes to the behavior it finds. Its report can include code untouched by the PR. It does **not** find or run actual mutants — mutation testing remains the runtime backstop, scoped to targeted/nightly/release lanes.
 
 The question ripr answers at draft time:
 
 ```text
-For the behavior changed in this diff, do the current tests include
+For this behavior, do the current tests include
 an assertion or check that would catch the changed behavior?
 ```
 
@@ -45,7 +45,14 @@ policy/ripr-suppressions.toml
 .github/workflows/ripr.yml
 ```
 
-It also runs on `workflow_dispatch`.
+It also runs on `workflow_dispatch`. Only same-repository PRs can run the job.
+`EffortlessMetrics/shipper-swarm` runs the shared steps on GitHub-hosted
+Ubuntu 24.04. Other repositories retain the `em-ci-small` runner group.
+The job has 30 minutes for installation, analysis and artifact upload.
+
+The pilot analyzes the full checkout. `--base origin/main` is accepted for
+compatibility and has no effect on the analysis. Compare a finding with the
+actual patch before attributing it to the PR.
 
 ## Concurrency
 
@@ -53,7 +60,15 @@ The ripr job cancels in-progress runs for the same PR when a new commit is pushe
 
 ## How to Read a ripr Report
 
-ripr produces both human-readable markdown summaries and structured JSON (`repo-exposure-json` and SARIF variants). The PR-time pilot writes its outputs under `target/ripr/pilot/`.
+Open the selected job and check **Verify complete repository analysis**.
+A green advisory workflow alone cannot establish that the analysis finished.
+Inspect the `ripr-pr` artifact. Its `ripr/pilot/pilot-summary.json` should
+report `scope: repo` and `status: complete`. A missing or partial report is
+incomplete evidence. The workflow retains partial output for diagnosis.
+
+The pilot writes its output under `target/ripr/pilot/`. The wrapper copies
+its JSON and Markdown summaries to `target/policy/ripr-report.*`. CI checks
+both copies against the originals and caches only Cargo downloads.
 
 Findings classify each probe's evidence via `[severity.findings]` in `ripr.toml`. The canonical severity assignments (out of the box):
 
@@ -152,13 +167,16 @@ The mutation workflow uses `.cargo/mutants.toml` to set per-mutant and minimum t
 # Run ripr's zero-config pilot against the current workspace.
 cargo xtask ripr-pr
 
+# Reproduce CI's 450-second analysis budget. The local default is 30 seconds.
+cargo xtask ripr-pr --base origin/main --timeout-ms 450000
+
 # Regenerate the public README badge endpoints.
 cargo xtask repo-ripr-badge-artifacts
 ```
 
 `cargo xtask ripr-pr` is a thin wrapper that invokes `ripr pilot --root .` after confirming the external `ripr` binary is on PATH. If `ripr` is not installed locally, the wrapper prints install instructions and exits success — local sessions are never blocked by a missing tool. CI installs a pinned version via `cargo install ripr --locked --version <pinned>` before the wrapper runs.
 
-For richer flags (`--base`, `--diff`, `--format`, `--mode`), call `ripr` directly. Future PRs may extend the wrapper with `cargo xtask mutants-pr --changed` to scope `cargo-mutants` to a PR's changed files, but that is not part of #182.
+Use `ripr pilot --help` to see the supported modes and output options.
 
 ## Repo Badges
 

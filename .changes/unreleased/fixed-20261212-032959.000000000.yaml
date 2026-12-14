@@ -1,0 +1,7 @@
+kind: fixed
+body: Bind release recovery to the reviewed run, attempt, archive ID, digest and cumulative retry limit. Reject stale checkpoints and fresh publication reruns to preserve retry evidence.
+time: 2026-12-12T03:29:59Z
+custom:
+  Audience: Operators
+  Importance: Detailed
+  PR: 500

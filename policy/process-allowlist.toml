@@ -82,3 +82,14 @@ owner = "release/ci"
 reason = "Manual swarm-only fake-Cargo recovery rehearsal. Python verifies the immutable checkout and retained checkpoint; Git reads source identity; gh performs read-only Actions metadata/archive requests; Bash and jq execute the unchanged production artifact selector. No release environment, OIDC, registry publication or write API. Existing ci/release profiles are unchanged."
 created = "2026-11-04"
 review_after = "2027-02-04"
+
+[[profile]]
+name = "native-candidate"
+allowed_processes = [
+  "bash", "git", "rustup", "cargo", "rustc", "tar", "7z", "python", "shipper",
+  "cat", "grep", "tr", "tee", "mv", "kill", "sleep", "cmd", "powershell.exe",
+]
+owner = "release/ci"
+reason = "Read-only swarm proof uses Git to bind the selected main or Windows diagnostic checkout, Cargo to fetch and build the locked workspace and run tests, tar or 7z for archives and the Python verifier to exercise each extracted executable. The bounded process fixtures use kill, sleep and Windows cmd. The Windows watchdog calls powershell.exe to read handle and thread counts for its own test process. Shell utilities collect the exact test outcomes and assemble same-run receipts."
+created = "2026-12-12"
+review_after = "2027-03-12"

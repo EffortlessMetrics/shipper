@@ -1,0 +1,6 @@
+kind: fixed
+body: Require the independently approved crates.io plan ID before release authentication, on resume and during finalization.
+time: 2026-12-14T17:03:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

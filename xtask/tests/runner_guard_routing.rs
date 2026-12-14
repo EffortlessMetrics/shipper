@@ -137,6 +137,7 @@ fn guard_contract(source: &str) -> bool {
         "**/action.yml",
         "**/action.yaml",
         "scripts/ci/no-bare-self-hosted.sh",
+        "scripts/ci/check-source-guards.py",
         "scripts/ci/normalize-routed-rust-result.py",
         "xtask/tests/runner_guard_routing.rs",
     ];
@@ -216,6 +217,7 @@ fn guard_contract_rejects_paths_moved_between_events() {
     let (before_push, after_push) = WORKFLOW.split_once("\n  push:\n").expect("push event");
     for path in [
         ".github/actionlint.yaml",
+        "scripts/ci/check-source-guards.py",
         "scripts/ci/normalize-routed-rust-result.py",
         "xtask/tests/runner_guard_routing.rs",
     ] {
@@ -252,5 +254,96 @@ fn guard_contract_rejects_changed_event_filters() {
             let changed = WORKFLOW.replacen(header.as_str(), replacement.as_str(), 1);
             assert!(!guard_contract(&changed), "changed event filter: {event}");
         }
+    }
+}
+
+// Keep the original scoped jobs outside the swarm. Both routes must run
+// the same analysis, and only the pilot may tolerate analysis failure.
+fn shared_review_steps(workflow: &str, job: &str, anchor: &str, budget: u32) -> bool {
+    let Some((header, jobs)) = workflow.split_once("\njobs:\n") else {
+        return false;
+    };
+    let Some((original, hosted)) = jobs.split_once(&format!("\n  {job}-hosted:\n")) else {
+        return false;
+    };
+    let pilot = job == "ripr-pilot";
+    let permissions = if pilot {
+        "  contents: read\n  pull-requests: read"
+    } else {
+        "  contents: read"
+    };
+    let (group, tier) = if pilot {
+        ("small", "cx43, rust-medium")
+    } else {
+        ("nano", "cx23, ci-nano")
+    };
+    header.ends_with(&format!("\npermissions:\n{permissions}\n"))
+        && !jobs.contains("\n    permissions:")
+        && original.starts_with(&format!("  {job}:\n"))
+        && has_line(original, &format!("      group: em-ci-{group}"))
+        && has_line(
+            original,
+            &format!("      labels: [self-hosted, linux, x64, em-ci, {tier}, trusted-pr]"),
+        )
+        && has_line(original, &format!("    steps: &{anchor}"))
+        && has_line(hosted, "    runs-on: ubuntu-24.04")
+        && has_line(hosted, &format!("    steps: *{anchor}"))
+        && [(original, "!="), (hosted, "==")]
+            .iter()
+            .all(|(route, op)| {
+                route.matches("    steps:").count() == 1
+                    && has_line(
+                        route,
+                        &format!("    if: github.repository {op} '{SWARM}' && ({TRUST})"),
+                    )
+                    && has_line(route, &format!("    timeout-minutes: {budget}"))
+                    && has_line(route, "    continue-on-error: true") == pilot
+            })
+        && !original
+            .lines()
+            .any(|line| line.starts_with("        if:") && line != "        if: always()")
+}
+
+#[test]
+fn trusted_review_routes_preserve_analysis_and_runner_scope() {
+    let layers = include_str!("../../.github/workflows/architecture-guard.yml");
+    let pilot = include_str!("../../.github/workflows/ripr.yml");
+    for (workflow, job, anchor, budget) in [
+        (layers, "layer-imports", "layer_steps", 5),
+        (pilot, "ripr-pilot", "ripr_steps", 30),
+    ] {
+        let valid = |source: &str| shared_review_steps(source, job, anchor, budget);
+        assert!(valid(workflow));
+        for (from, to) in [
+            (TRUST, "true"),
+            ("contents: read", "contents: write"),
+            ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
+            ("steps: *", "steps: &"),
+            ("trusted-pr]", "untrusted]"),
+            (
+                "actions/checkout@v7.0.1",
+                "actions/checkout@v7.0.1\n        if: false",
+            ),
+        ] {
+            assert!(!valid(&workflow.replacen(from, to, 1)), "missed {from}");
+        }
+    }
+    assert!(has_line(
+        layers,
+        "        run: scripts/ci/no-bare-self-hosted.sh"
+    ));
+    for layer in ["ops", "runtime", "state", "plan"] {
+        assert!(has_line(
+            layers,
+            &format!("        run: python3 scripts/ci/check-source-guards.py {layer}")
+        ));
+    }
+    for step in [
+        "        run: cargo xtask ripr-pr --base origin/main --timeout-ms 450000",
+        "      - name: Verify complete repository analysis",
+        "      - name: Upload ripr artifacts",
+        "          if-no-files-found: error",
+    ] {
+        assert!(has_line(pilot, step), "missing {step}");
     }
 }

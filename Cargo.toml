@@ -83,6 +83,7 @@ shipper-output-sanitizer = { path = "crates/shipper-output-sanitizer", version =
 
 # External crates.
 serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
 proptest = "1.11.0"
 insta = { version = "1.47.2", features = ["yaml"] }
 serial_test = "4.0.1"
@@ -90,3 +91,12 @@ serial_test = "4.0.1"
 [profile.release]
 strip = true
 lto = true
+
+# Keep the full 600,000-iteration round trips in debug tests. PBKDF2's
+# generic loop is instantiated in shipper-encrypt and calls SHA-256 from
+# sha2. Optimize both, including across SHA-2 dependency upgrades.
+[profile.test.package.shipper-encrypt]
+opt-level = 3
+
+[profile.test.package.sha2]
+opt-level = 3

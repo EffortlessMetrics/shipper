@@ -74,28 +74,41 @@ cargo run -p shipper -- --help
 
 ## First useful path
 
-Start with reversible evidence before the irreversible publish step:
+Start from a clean commit. Include `/.shipper/` in the workspace root's
+`.gitignore` so Git ignores local evidence, including preflight events.
+Review and commit any intended `.shipper.toml` configuration separately.
+Run a standalone assessment of the intended release.
 
 ```bash
-shipper doctor      # diagnose workspace, auth, and registry posture
-shipper plan        # show the dependency-ordered publication graph
-shipper preflight   # assess readiness as PROVEN / NOT PROVEN / FAILED
-shipper publish     # publish missing versions and retain evidence
+shipper doctor
+shipper plan
+shipper preflight --preflight-only
 ```
 
-After a run:
+Check that the plan matches the intended packages, versions and registry.
+Read the preflight verdict even if the command exits successfully. In 0.5,
+a completed assessment can report `FAILED` or `NOT PROVEN` with exit code
+`0`. Stop and investigate either result. The standalone check records
+events separately from the publication journal.
+
+After a proven assessment, rehearsal and explicit release approval,
+follow the [publishing guide](docs/how-to/publish-missing-workspace-crates.md).
+Running `shipper publish` can permanently add versions to the registry.
+
+After a run, inspect the available evidence.
 
 ```bash
 shipper status          # registry-aware status view
 shipper inspect-events  # chronological event detail
 shipper inspect-receipt # summarized retained evidence
-shipper resume          # continue only after the retained evidence agrees
 ```
 
-The 0.5.0 candidate also provides `shipper status --durable`, a local,
-registry-bypassing view derived from retained evidence. It fails closed when
-identity, evidence, or liveness is inconclusive; an old or missing lock is not
-by itself permission to resume. The current command surface is always
+Use `shipper resume` only when the evidence agrees and the recovery
+decision calls for it. The 0.5.0 candidate also provides
+`shipper status --durable`, which evaluates retained evidence without live
+publication checks. Cargo metadata can still fetch dependencies during
+workspace discovery. If identity, evidence or liveness is inconclusive,
+stop. An old or missing lock alone cannot authorize resume. The current command surface is always
 `shipper --help` and `shipper <command> --help`.
 
 ## Evidence and recovery
@@ -107,7 +120,8 @@ directory):
 |---|---|
 | `events.jsonl` | Append-only authoritative truth. |
 | `state.json` | Resumable projection of the events. |
-| `receipt.json` | Derived end-of-run summary. |
+| `receipt.json` | Derived end-of-run summary, when finalized. |
+| `receipt.prior.<sha256>.json` | Historical receipt retained for audit in 0.5. |
 | `reconciliation.json` | Registry-truth evidence for ambiguous outcomes. |
 
 If these sources disagree, stop and investigate; events win, and drift is a

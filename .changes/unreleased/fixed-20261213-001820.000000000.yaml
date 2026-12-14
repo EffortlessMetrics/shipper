@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep release records outside the checkout. Check the frozen tree, both histories and the approved tag object. Disable automatic tag following on sync, release and backfill pushes to avoid sending unrelated tags.
+time: 2026-12-13T00:18:20Z
+custom:
+  Audience: Maintainers
+  Importance: Detailed

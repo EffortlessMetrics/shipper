@@ -65,8 +65,8 @@ use std::fmt;
 use std::path::Path;
 
 use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit, OsRng, Payload, rand_core::RngCore},
+    Aes256Gcm,
+    aead::{Aead, KeyInit, Payload},
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
@@ -235,8 +235,8 @@ fn encrypt_with_iterations(data: &[u8], passphrase: &str, iterations: u32) -> Re
     // Generate random salt and nonce
     let mut salt = [0u8; SALT_SIZE];
     let mut nonce_bytes = [0u8; NONCE_SIZE];
-    OsRng.fill_bytes(&mut salt);
-    OsRng.fill_bytes(&mut nonce_bytes);
+    getrandom::fill(&mut salt).context("failed to obtain encryption randomness")?;
+    getrandom::fill(&mut nonce_bytes).context("failed to obtain encryption randomness")?;
 
     // Build the versioned header; it is authenticated as AAD below so the
     // recorded KDF parameters cannot be tampered with.
@@ -248,7 +248,7 @@ fn encrypt_with_iterations(data: &[u8], passphrase: &str, iterations: u32) -> Re
     // Create cipher and encrypt
     let cipher =
         Aes256Gcm::new_from_slice(key.as_slice()).context("failed to create AES-256-GCM cipher")?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = &nonce_bytes.into();
     let ciphertext = cipher
         .encrypt(
             nonce,
@@ -359,7 +359,7 @@ fn try_decrypt_v2(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
 
     let key = derive_key(passphrase, salt, iterations);
     let cipher = Aes256Gcm::new_from_slice(key.as_slice()).ok()?;
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = nonce_bytes.try_into().ok()?;
     cipher
         .decrypt(
             nonce,
@@ -390,7 +390,7 @@ fn decrypt_v1(data: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     // Create cipher and decrypt
     let cipher =
         Aes256Gcm::new_from_slice(key.as_slice()).context("failed to create AES-256-GCM cipher")?;
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = nonce_bytes.try_into().context("invalid encryption nonce")?;
     let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|e| {
         anyhow::anyhow!(
             "decryption failed - wrong passphrase or corrupted data: {:?}",
@@ -632,20 +632,19 @@ mod test_kdf {
     /// decrypts, without checking in a binary fixture.
     pub(crate) fn encrypt_v1_legacy(data: &[u8], passphrase: &str) -> Vec<u8> {
         use super::{
-            Aes256Gcm, BASE64, Engine, KeyInit, NONCE_SIZE, Nonce, OsRng, PBKDF2_ITERATIONS_V1,
-            RngCore, SALT_SIZE,
+            Aes256Gcm, BASE64, Engine, KeyInit, NONCE_SIZE, PBKDF2_ITERATIONS_V1, SALT_SIZE,
         };
         use aes_gcm::aead::Aead;
 
         let mut salt = [0u8; SALT_SIZE];
         let mut nonce_bytes = [0u8; NONCE_SIZE];
-        OsRng.fill_bytes(&mut salt);
-        OsRng.fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut salt).unwrap();
+        getrandom::fill(&mut nonce_bytes).unwrap();
 
         let key = super::derive_key(passphrase, &salt, PBKDF2_ITERATIONS_V1);
         let cipher = Aes256Gcm::new_from_slice(key.as_slice()).expect("cipher");
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), data)
+            .encrypt(&nonce_bytes.into(), data)
             .expect("v1 encrypt");
 
         let mut raw = Vec::with_capacity(SALT_SIZE + NONCE_SIZE + ciphertext.len());
@@ -667,6 +666,13 @@ mod tests {
     use tempfile::tempdir;
 
     // ── Core encrypt/decrypt roundtrip ──────────────────────────────────
+
+    #[test]
+    fn reads_state_written_before_rustcrypto_upgrade() {
+        // Written by the production encrypt() at c8e3ab1 with aes-gcm 0.10 and pbkdf2 0.12.
+        let saved = "U0hQUkVOQwIBAAknwB6O19+zFSCgjQV5RnKHNcNlraPUnGxXNTFdKcRObZmTcaZzdGS3/Pkw5TBSwp3OC/OF+oA4x/o=";
+        assert_eq!(decrypt(saved, "compatibility").unwrap(), b"saved state");
+    }
 
     #[test]
     fn encrypt_decrypt_roundtrip() {
@@ -2462,7 +2468,7 @@ mod tests {
         let key = super::derive_key(passphrase, &salt, PBKDF2_ITERATIONS_V1);
         let cipher = Aes256Gcm::new_from_slice(key.as_slice()).expect("cipher");
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), &plaintext[..])
+            .encrypt(&nonce_bytes.into(), &plaintext[..])
             .expect("v1 encrypt");
 
         let mut raw = Vec::new();
@@ -2526,7 +2532,7 @@ mod tests {
         // the header as AAD exactly as `decrypt` does.
         let key = super::derive_key(passphrase, salt, TEST_ITERATIONS);
         let cipher = Aes256Gcm::new_from_slice(key.as_slice()).expect("cipher");
-        let nonce = Nonce::from_slice(nonce_bytes);
+        let nonce = nonce_bytes.try_into().unwrap();
         let decrypted = cipher
             .decrypt(
                 nonce,

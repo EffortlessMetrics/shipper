@@ -394,11 +394,22 @@ Before another Cargo attempt, Shipper checks registry visibility for pending
 packages and retained `failed` packages classified as `retryable`. A version
 already visible is recorded as `skipped` with reason `already published`, while
 its cumulative attempt count and prior event history are retained. This applies
-to sequential and parallel execution. A failed precheck is reported as a warning
-and keeps the existing retry policy for this non-ambiguous work; it is not
-recorded as proof of absence. Ambiguous and uploaded packages continue through
-their dedicated reconciliation paths. This check does not reset retry ceilings
-or change permanent-error classification.
+to sequential and parallel execution.
+
+With readiness enabled and `index` or `both` selected, Shipper checks the API and
+index before starting pending or retryable work and again after retry backoff.
+If a version appears during backoff, Shipper records the package as published
+without another attempt. If neither source sees the version and one cannot
+confirm absence, Shipper stops. Check registry availability and mirror freshness
+before resuming. For the API-only precheck (also used when polling is disabled),
+no HTTP response stops a pending package before its first available upload.
+Restore registry access and inspect the journal before resuming. Unexpected
+HTTP statuses and retained retryable work keep the existing warning policy.
+A warning never establishes absence. With no attempts available, pending
+work can still produce a partial receipt.
+
+Ambiguous and uploaded packages continue through their dedicated reconciliation
+paths. These checks preserve retry ceilings and permanent-error classification.
 
 ### Controlled-stop admission
 
@@ -415,6 +426,39 @@ validation merely because both the terminal marker and derived report identity
 are damaged. This event signal requires the complete evidence check; it never
 authorizes continuation by itself. Superseding attempts and outcomes retain
 the existing ordinary-failure, ambiguous-upload and uploaded-package recovery.
+
+If a selected suffix omits a controlled retry, admission stops before any
+new attempt. Restore the plan containing that package, remove
+`--resume-from` and review the remaining attempt budget. Keep the same
+registry. Force flags cannot discard the retry.
+
+A prior partial result is retained as
+[receipt history](reference/state-files.md#receipt-history) before the
+next execution starts. If an older run already left a receipt alongside
+a controlled stop, or lost the stop marker when it finished a suffix,
+preserve the directory and compare the event tail, state, reconciliation and
+registry. Shipper does not automatically repair these conflicting records.
+Do not delete one artifact to make the others appear consistent.
+
+If an index precheck is inconclusive while a controlled stop remains
+unresolved, the error still reports the inconclusive check. Shipper records a
+current stop marker for the exhausted attempt only after verifying its event
+history, state and reconciliation. The marker refers to that earlier attempt.
+It supplies no new observation of absence. Restore registry access and use
+the original readiness options when resuming. The attempt ceiling must
+still cover the next attempt.
+
+If Shipper observes an interruption during the probe, interruption takes
+priority. If reading, checking or saving the stop evidence also fails,
+preserve the entire state directory. Inspect the event tail, state and
+reconciliation before retrying. Restoring registry access alone cannot
+repair inconsistent evidence. The original probe method remains in the
+diagnostic when that probe was inconclusive.
+
+An abrupt exit during a probe can prevent that marker from being saved.
+A stale lock alone cannot authorize continuation. If admission reports
+missing or inconsistent evidence, preserve the run and investigate before
+attempting another upload. See the [durability limits](INVARIANTS.md).
 
 An early check provides diagnostics, then Shipper reserves local OS ownership
 and rereads the durable evidence before claiming holder metadata, recording a
@@ -533,8 +577,9 @@ closed; cancellation by itself does not prove that the old process is gone.
 
 ### Lock file safety
 
-Shipper holds a persistent OS-lock sidecar while publish, resume, or cleanup
-owns a workspace/state-directory key. The separate JSON record carries advisory
+Shipper holds the persistent `lock.guard` OS sidecar while publish, resume, or
+cleanup owns a state directory. Different workspace roots sharing that directory
+cannot own its evidence concurrently. The separate JSON record carries advisory
 PID, hostname, timestamp, plan, and optional process-identity evidence. Never
 remove the guard sidecar to break a lock: a replacement inode would allow two
 independent owners.
@@ -563,10 +608,24 @@ registry-reconciliation decisions remain separate admission requirements.
 Cleanup retains ownership across all deletions and preserves artifacts when
 ownership is refused.
 
-The ownership guarantee is for cooperating processes using the same key and a
-filesystem supporting the OS primitive. It does not cover older binaries that
-ignore the sidecar, external deletion of the sidecar, distributed/network
-filesystem semantics, path aliases, or power-loss durability. Linux process
+Predecessor lookup covers canonical owner metadata for every workspace key in
+the directory. Moving a checkpoint to another checkout cannot hide an old
+uncertain owner. A single predecessor is retained for admission; multiple
+records refuse as ambiguous. After admission, a new workspace key is claimed
+before the unchanged old record is retired. If transfer fails, no external
+effect starts; retain the remaining metadata alongside the execution evidence.
+
+Before upgrading, stop older writers using the directory. Current acquisition
+also locks its selected workspace sidecar and every existing workspace sidecar,
+so an already held legacy guard refuses and existing keys remain excluded for
+the ownership lifetime. An unaware older binary can create a new workspace key
+after discovery; concurrent mixed-version writers are unsupported.
+
+The ownership guarantee is for cooperating current processes using the same
+state directory and a filesystem supporting the OS primitive. Paths that reach
+the same guard inode share ownership. It does not cover external replacement or
+deletion of a sidecar, distributed/network filesystem semantics, or power-loss
+durability. Linux process
 identity supports conservative legacy recovery; other platforms retain unknown
 liveness when they cannot provide that evidence.
 
@@ -615,9 +674,10 @@ shipper doctor                         # check environment, auth, tools
 ```
 
 `inspect-events` is authoritative history, not process-liveness proof.
-`inspect-receipt` fails when no finalized receipt exists. Durable status is the
-read-only local classifier; malformed evidence exits `1` before it can render a
-durable result.
+`inspect-receipt` fails when no finalized receipt exists. Durable status reads
+local evidence. A malformed lock record can leave liveness `unknown`. If
+Shipper cannot load the run evidence, it exits with code `1` before it can
+render a durable result.
 
 ### Cleaning up
 

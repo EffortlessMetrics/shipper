@@ -109,7 +109,8 @@ pub struct RehearsalRegistrySeparation {
     /// At least one rehearsal API/index authority overlaps the live registry
     /// family.
     pub live_authority_conflict: bool,
-    /// At least one rehearsal API/index host belongs to the crates.io family.
+    /// Cargo's built-in registry name or a rehearsal API/index host
+    /// identifies the crates.io family.
     pub crates_io_authority: bool,
 }
 
@@ -196,7 +197,8 @@ impl ValidatedRegistry {
     /// Compare this rehearsal registry with a validated live target.
     ///
     /// The built-in crates.io family is denied independently of the live
-    /// target. That known-domain rule intentionally covers `crates.io` and
+    /// target. Cargo resolves `--registry crates-io` independently of the
+    /// endpoints configured in Shipper. The host check covers `crates.io` and
     /// every `.crates.io` subdomain without attempting generic public-suffix
     /// inference. Other registries conflict only when a normalized API/index
     /// pair belongs to the same trusted family, including effective ports.
@@ -212,9 +214,10 @@ impl ValidatedRegistry {
                 .iter()
                 .any(|live| registry_families_overlap(rehearsal, live))
         });
-        let crates_io_authority = rehearsal_authorities
-            .iter()
-            .any(|authority| is_crates_io_family(authority));
+        let crates_io_authority = self.display.name.eq_ignore_ascii_case("crates-io")
+            || rehearsal_authorities
+                .iter()
+                .any(|authority| is_crates_io_family(authority));
 
         RehearsalRegistrySeparation {
             name_conflict: self.display.name == live.display.name,
@@ -244,7 +247,7 @@ impl ValidatedRegistry {
         }
         if separation.crates_io_authority {
             reasons
-                .push("configured API/index authority belongs to the crates.io family".to_string());
+                .push("Cargo registry name or configured API/index authority belongs to the crates.io family".to_string());
         }
 
         bail!(
@@ -709,6 +712,19 @@ mod tests {
                 .rehearsal_separation_from(&live)
                 .live_authority_conflict
         );
+    }
+
+    #[test]
+    fn rehearsal_separation_rejects_cargos_public_registry_name_on_private_endpoints() {
+        let live = validated("live", "https://live.example", "https://index.live.example");
+        for name in ["crates-io", "CRATES-IO"] {
+            let rehearsal = validated(name, "https://test.example", "https://index.test.example");
+            let separation = rehearsal.rehearsal_separation_from(&live);
+            assert!(!separation.name_conflict);
+            assert!(!separation.live_authority_conflict);
+            assert!(separation.crates_io_authority);
+            assert!(!separation.is_isolated());
+        }
     }
 
     #[test]

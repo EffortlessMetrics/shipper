@@ -121,6 +121,48 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
         ensure!(report["current_attempts"] == 1 && report["minimum_max_attempts"] == 2);
         ensure!(report["safe_to_resume"]["value"] == true);
         ensure!(snapshot()? == coherent && read_publish_log(&cargo_log).len() == 1);
+
+        // A later busy child must not turn an uncertain stop into resume advice.
+        check_refused_clean(&state_dir, || command("1"))?;
+        ensure!(snapshot()? == coherent && read_publish_log(&cargo_log).len() == 1);
+    }
+    Ok(())
+}
+
+fn check_refused_clean(state_dir: &Path, command: impl Fn() -> Command) -> Result<()> {
+    let output = command().arg("plan").output()?;
+    ensure!(output.status.success());
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let root = Path::new(plan["workspace_root"].as_str().context("workspace root")?);
+    let selected = shipper_core::lock::lock_path(state_dir, Some(root));
+    let other = shipper_core::lock::lock_path(state_dir, Some(&root.join("other")));
+    ensure!(selected != other);
+    ensure!(selected.with_extension("guard").is_file());
+
+    let child = state_dir.join("other");
+    fs::create_dir(&child)?;
+    let held = fs::File::create_new(child.join("lock.guard"))?;
+    held.try_lock()?;
+    let status = || -> Result<serde_json::Value> {
+        let output = command().args(["status", "--durable"]).output()?;
+        ensure!(output.status.success());
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    ensure!(status()?["outcome"]["next_action"]["kind"] == "resume");
+    for path in [selected, other] {
+        ensure!(!path.exists());
+        let predecessor = b"uncertain predecessor";
+        fs::write(&path, predecessor)?;
+        let before = status()?;
+        ensure!(before["outcome"]["next_action"]["kind"] == "inspect_events");
+        let refused = command().args(["--force", "clean"]).output()?;
+        ensure!(refused.status.code() == Some(1));
+        ensure!(String::from_utf8_lossy(&refused.stderr).contains("OS ownership is active"));
+        let preserved =
+            fs::read(&path).with_context(|| format!("refused clean removed {}", path.display()))?;
+        ensure!(preserved == predecessor, "changed {}", path.display());
+        ensure!(status()? == before, "durable status changed after refusal");
+        fs::remove_file(path)?;
     }
     Ok(())
 }

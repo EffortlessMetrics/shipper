@@ -22,8 +22,8 @@ shipper-retry = { path = "../crates/shipper-retry" }
 shipper-sparse-index = { path = "../crates/shipper-sparse-index" }
 shipper-webhook = { path = "../crates/shipper-webhook" }
 chrono = "0.4.44"
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 url = "2"
 shipper-types = { path = "../crates/shipper-types" }
 tempfile = "3"

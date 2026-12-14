@@ -1,0 +1,6 @@
+kind: fixed
+body: Verify the exact unyanked crate and version before creating a GitHub Release. Reject conflicting API responses and wrong-crate or duplicate sparse index records.
+time: 2026-12-12T20:05:00Z
+custom:
+  Audience: Maintainers
+  Importance: Detailed

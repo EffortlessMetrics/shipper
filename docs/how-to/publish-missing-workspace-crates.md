@@ -12,17 +12,31 @@ workspace package versions.
 
 ## Quick local sequence
 
+Start with a clean checkout and commit `/.shipper/` in its root
+`.gitignore`. [Check your evidence path](../reference/state-files.md#before-the-first-run).
+If the directory already contains a release, preserve it and use the
+version-specific inspection steps below. A standalone preflight cannot
+clear a prior run or authorize a fresh publish.
+
 ```bash
 cargo install shipper --locked
+shipper --version
 
 shipper doctor
 shipper status
-shipper preflight --policy safe
+shipper plan
+shipper preflight --policy safe --preflight-only
 ```
 
 The unversioned install resolves the version exposed by the live public
 registry; this source checkout alone does not prove that a candidate version
 is published.
+
+Check the plan against the approved versions and destination. Read the
+preflight verdict for that plan. In 0.5, a completed assessment can exit
+`0` even for `failed` or `not_proven`. Stop on either result and follow the
+reported next action. The standalone flag keeps this assessment's events
+separate from the publication journal.
 
 > **Destructive live-registry fence:** `shipper publish` can create permanent
 > registry history. Run the next command only from an approved release commit,
@@ -33,62 +47,29 @@ is published.
 shipper publish --policy safe
 ```
 
-If the run is interrupted, preserve `.shipper/` and classify its durable
-evidence before choosing a command:
+If the run is interrupted, preserve `.shipper/` and inspect its evidence
+with the release binary.
 
-```bash
-shipper status --durable
-shipper inspect-events
-shipper resume --policy safe
-```
-
-Run the final line only when the durable result says the evidence agrees and
-resume is safe. `StillUnknown` and uncertain liveness do not authorize retry.
+- **0.4.0** supports `shipper inspect-events` and, when available,
+  `shipper inspect-receipt`. Review registry state and the evidence with
+  the release owner. The `--durable` flag is unavailable.
+- **0.5.0** adds `shipper status --durable`. Run
+  `shipper resume --policy safe` only when the evidence agrees and the
+  result recommends resume. `StillUnknown` and uncertain liveness do not
+  authorize retry.
 
 ## Minimal GitHub Actions recipe
 
-```yaml
-name: Publish missing workspace crates
+Use the [complete workflow](run-in-github-actions.md#minimal-workflow).
+It checks the structured preflight verdict, matches the package list and
+plan ID, and retains evidence even if a step fails. Keep its approval
+environment and its check for previous release evidence.
 
-on:
-  workflow_dispatch:
-
-jobs:
-  publish:
-    runs-on: ubuntu-latest
-    environment: release
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Shipper
-        run: cargo install shipper --locked
-
-      - name: Diagnose local release prerequisites
-        run: shipper doctor
-
-      - name: Check registry state
-        run: shipper status --format json
-
-      - name: Preflight
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: shipper preflight --policy safe --format json
-
-      - name: Publish missing package versions
-        # Destructive: protect the `release` environment and require approval.
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: shipper publish --policy safe --format json
-
-      - name: Upload Shipper evidence
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: shipper-evidence
-          path: .shipper/
-          include-hidden-files: true
-```
+The example deliberately requires existing crates with new versions.
+If a previous attempt already uploaded some versions, preserve its state
+directory and [inspect the interruption](../tutorials/recover-from-interruption.md)
+before choosing a recovery step. A fresh workflow run cannot decide which
+uploads to repeat from an exit code alone.
 
 ## Exit behavior contract
 
@@ -96,12 +77,13 @@ jobs:
 |---|---:|
 | All versions already exist | `0` |
 | Mixed existing and missing, publish succeeds | `0` |
-| General or permanent failure | `1` |
-| Finalized partial result | `2` |
+| Error before a receipt is finalized | `1` |
+| Finalized partial result, including all packages failed | `2` |
 | Ambiguous cargo result reconciled to published | `0` |
 | Ambiguous cargo result still unknown | `1` and no retry command |
 
-For a completed run that finalized a receipt, use the
+A command-line usage error can also exit `2`. For a completed run that
+finalized a receipt, use the
 `outcome.next_action.kind` field in `shipper publish --format json` rather than
 inferring recovery from the exit code alone. A completed receipt with retryable
 unfinished work points to `resume`; a permanent failure points to
@@ -112,7 +94,9 @@ same Result, rerun posture, next action, and retained evidence paths.
 
 Plan-build failures and errors returned by the publish engine before a receipt
 is finalized still exit 1. For `publish --format json`, those wrapped failures write a
-`shipper.publish.error.v1` envelope to stderr and keep stdout empty. A null
+`shipper.publish.error.v1` envelope to stderr. For a single target, stdout
+stays empty. With multiple registries an earlier target can already have
+emitted its own result and saved a receipt. A null
 safe-rerun value means no completed receipt proves whether a rerun is safe; fix
 or investigate the reported category instead of blindly retrying.
 If the engine persisted a `StillUnknown` reconciliation outcome before
@@ -131,7 +115,9 @@ from `shipper.publish.v1`'s completed-receipt outcome.
 Shipper publishes missing **versions**, not changed sources.
 
 If `foo@1.2.3` already exists, Shipper skips it even if local code changed.
-Bump the version first, then rerun publish.
+For a new release, resolve any interrupted work first. Commit the new
+versions and review a fresh plan in a clean checkout with its own state
+directory. Keep the previous run's evidence intact.
 
 ## See also
 

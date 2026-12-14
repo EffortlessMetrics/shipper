@@ -57,6 +57,27 @@ fn core_warnings_do_not_disclose_webhook_transport_secrets() {
 }
 
 #[test]
+fn structured_delivery_still_sends_but_leaves_stderr_to_the_reporter() {
+    for api in ["structured-optional", "structured-parallel"] {
+        // The child waits for a real loopback request and an HTTP 503.
+        // Suppressing delivery would leave the server waiting and fail.
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "webhook::transport_privacy_tests::warning_child",
+                "--nocapture",
+            ])
+            .env("SHIPPER_WEBHOOK_WARNING_API", api)
+            .env("SHIPPER_WEBHOOK_WARNING_CASE", "response")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[test]
 fn warning_child() {
     let Ok(case) = std::env::var("SHIPPER_WEBHOOK_WARNING_CASE") else {
         return;
@@ -106,9 +127,14 @@ fn warning_child() {
     {
         "client" => WebhookClient::new(&config).unwrap().send_event(event),
         "optional" => maybe_send_event(&config, event),
-        "parallel" => {
+        "structured-optional" => dispatch_event(&config, event, true),
+        api @ ("parallel" | "structured-parallel") => {
             let event = serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
-            crate::engine::parallel::webhook::maybe_send_event(&config, event);
+            crate::engine::parallel::webhook::maybe_send_event(
+                &config,
+                event,
+                api == "structured-parallel",
+            );
         }
         other => panic!("unexpected fixture API: {other}"),
     }

@@ -1,6 +1,7 @@
 kind: changed
-body: Define the retry configuration contract (`RetryStrategyType`, `RetryStrategyConfig`, `PerErrorConfig`) in `shipper-types` and consume it from `shipper-retry`, so embedding `shipper-types` no longer pulls `rand` and its CSPRNG chain into the dependency graph for jitter it never applies. The `shipper_retry::*` paths are unchanged and the serialized form is identical.
+body: Define `RetryStrategyType`, `RetryStrategyConfig` and `PerErrorConfig` in `shipper-types` so embedders avoid the retry jitter dependency on `rand`. Keep the `shipper_retry` re-exports and serialized form unchanged.
 time: 2026-09-05T07:00:00Z
 custom:
   Audience: Embedders
   Importance: Detailed
+  PR: 361

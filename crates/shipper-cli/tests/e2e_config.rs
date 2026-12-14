@@ -23,7 +23,8 @@ fn config_init_creates_default_file() {
         .args(["config", "init"])
         .assert()
         .success()
-        .stdout(contains("Created configuration file"));
+        .stdout(contains("Created configuration file"))
+        .stdout(contains("Run `shipper config validate`"));
 
     let content = fs::read_to_string(&config_path).expect("read config");
     assert!(
@@ -49,7 +50,8 @@ fn config_init_output_flag_writes_to_custom_path() {
         .args(["config", "init", "-o", custom.to_str().unwrap()])
         .assert()
         .success()
-        .stdout(contains("Created configuration file"));
+        .stdout(contains("Created configuration file"))
+        .stdout(contains("shipper config validate --path <file>"));
 
     assert!(
         custom.exists(),
@@ -58,6 +60,42 @@ fn config_init_output_flag_writes_to_custom_path() {
 
     let content = fs::read_to_string(&custom).expect("read");
     assert!(content.contains("schema_version"));
+}
+
+#[test]
+#[serial_test::serial]
+fn quiet_config_init_writes_the_same_template_and_preserves_existing_files() {
+    let td = tempdir().expect("tempdir");
+    let custom = td.path().join("custom config.toml");
+
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["-q", "config", "init", "--output"])
+        .arg(&custom)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    let template = fs::read(&custom).expect("quiet init wrote the custom path");
+    let default = td.path().join(".shipper.toml");
+    assert!(!default.exists());
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["config", "init"])
+        .assert()
+        .success();
+    assert_eq!(template, fs::read(default).expect("default template"));
+
+    fs::write(&custom, b"# keep my changes\n").expect("customize file");
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["config", "init", "--quiet", "-o"])
+        .arg(&custom)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains("existing paths are preserved"));
+    assert_eq!(fs::read(custom).unwrap(), b"# keep my changes\n");
 }
 
 #[test]
@@ -294,10 +332,19 @@ fn config_validate_missing_file_fails() {
     let missing = td.path().join("nonexistent.toml");
 
     shipper_cmd()
-        .args(["config", "validate", "-p", missing.to_str().unwrap()])
+        .args([
+            "config",
+            "validate",
+            "--quiet",
+            "-p",
+            missing.to_str().unwrap(),
+        ])
         .assert()
-        .failure()
-        .stderr(contains("Config file not found"));
+        .code(1)
+        .stdout("")
+        .stderr(contains("Config file not found"))
+        .stderr(contains("shipper config init --output <file>"));
+    assert!(!missing.exists());
 }
 
 #[test]

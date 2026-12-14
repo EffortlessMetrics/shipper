@@ -1,0 +1,7 @@
+kind: maintenance
+body: Run the native supervision checks on both macOS architectures with the system Bash 3.2 shell. Reject non-branch diagnostics explicitly and retain Windows timing evidence.
+time: 2026-12-12T06:49:55Z
+custom:
+  Audience: Maintainers
+  Importance: Maintenance
+  PR: 505

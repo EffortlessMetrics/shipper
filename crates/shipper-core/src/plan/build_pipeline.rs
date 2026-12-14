@@ -20,6 +20,10 @@ pub(super) fn build_plan_from_metadata(
     spec: &ReleaseSpec,
     metadata: &Metadata,
 ) -> Result<PlannedWorkspace> {
+    anyhow::ensure!(
+        !spec.registry.name.trim().is_empty(),
+        "release plan requires an explicit registry name"
+    );
     let workspace_root = metadata.workspace_root.clone().into_std_path_buf();
 
     let pkg_map = metadata

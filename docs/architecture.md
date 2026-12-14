@@ -130,9 +130,20 @@ private packages: 1
 private package: xtask
 ```
 
-For this architecture contract, the important fields are package counts,
-publishability, targets, workspace dependencies, surface hashes, and the
-`architecture_contract` section. That section proves:
+The JSON report lists every declared dependency, including optional, build,
+development and target-specific dependencies. Each package's `surface_hash`
+covers those declarations and the feature definitions that enable them.
+Changing a requirement, alias, source, target or feature changes the fingerprint
+even when the dependency count stays the same. A workspace dependency must
+match both the member name and its directory. Remote source locations are
+represented by fingerprints to keep URLs out of the report.
+
+Compare the separate `lockfile_hash` for changes to `Cargo.lock`, including
+transitive updates. These FNV-1a fingerprints help spot drift. Use
+`cargo tree --locked -e features` to inspect actual feature selection and the
+release checklist's SHA-256 digests to verify artifacts.
+
+The `architecture_contract` section checks the workspace against these rules.
 
 - `shipper` depends on `shipper-cli` and `shipper-core`;
 - `shipper-cli` depends on `shipper-core`;

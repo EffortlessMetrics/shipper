@@ -297,6 +297,10 @@ pub enum VerifyMode {
 
 /// Method for verifying crate visibility after publishing.
 ///
+/// Before publishing pending or retryable work, enabled index checks
+/// supplement the existing API safeguard. This includes retries after
+/// backoff. Either source can prevent a duplicate upload.
+///
 /// After a crate is published, Shipper can verify it becomes visible on
 /// the registry before proceeding. This catches issues like propagation
 /// delays or rejected publishes that Cargo might not report immediately.
@@ -312,33 +316,19 @@ pub enum VerifyMode {
 /// // Accurate: check the sparse index directly
 /// let index = ReadinessMethod::Index;
 ///
-/// // Reliable: check both (slowest)
+/// // Accept a positive result from either source
 /// let both = ReadinessMethod::Both;
 /// ```
-///
-/// # Performance
-///
-/// - `Api`: ~1-2 requests per crate (fastest)
-/// - `Index`: ~10-50 requests per crate (slower, most accurate)
-/// - `Both`: Combines both methods (slowest, most reliable)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessMethod {
-    /// Check crates.io HTTP API (default, fast)
-    ///
-    /// Makes HTTP requests to the registry's API to check if the
-    /// version is visible. Fast but may not catch all edge cases.
+    /// Query the registry HTTP API (default).
     #[default]
     Api,
-    /// Check sparse index (slower, more accurate)
-    ///
-    /// Downloads and checks the sparse index for the crate.
-    /// More accurate than API but requires more requests.
+    /// Check the sparse index for the requested version.
     Index,
-    /// Check both (slowest, most reliable)
-    ///
-    /// Uses both API and index methods, only passing if both
-    /// confirm visibility. Most reliable but slowest.
+    /// Either source can establish visibility. Both must establish absence
+    /// in the same poll. `prefer_index` changes the query order only.
     Both,
 }
 
@@ -386,8 +376,8 @@ pub enum ReadinessMethod {
 pub struct ReadinessConfig {
     /// Enable readiness checks
     ///
-    /// When disabled, Shipper will not verify crate visibility after
-    /// publishing. This speeds up publishing but may miss failures.
+    /// Disabling polling leaves the single API check in place for
+    /// reconciliation and the best-effort API precheck for pending work.
     pub enabled: bool,
     /// Method for checking version visibility
     pub method: ReadinessMethod,
@@ -579,9 +569,10 @@ impl Default for ParallelConfig {
 pub struct RuntimeOptions {
     /// Allow publishing from a dirty git working tree.
     pub allow_dirty: bool,
-    /// Skip crate-ownership preflight checks.
+    /// Skip public owners queries during preflight.
     pub skip_ownership_check: bool,
-    /// Fail preflight if ownership verification fails.
+    /// Require a token and successful public owners queries during preflight.
+    /// Query success does not prove that credential's publish authority.
     pub strict_ownership: bool,
     /// Pass `--no-verify` to `cargo publish` (skip pre-publish build).
     pub no_verify: bool,
@@ -1833,6 +1824,7 @@ pub enum EventType {
     RehearsalPackagePublished {
         name: String,
         version: String,
+        #[serde(deserialize_with = "deserialize_rehearsal_millis")]
         duration_ms: u128,
     },
     RehearsalPackageFailed {
@@ -1865,6 +1857,7 @@ pub enum EventType {
     RehearsalSmokeCheckSucceeded {
         name: String,
         version: String,
+        #[serde(deserialize_with = "deserialize_rehearsal_millis")]
         duration_ms: u128,
     },
     RehearsalSmokeCheckFailed {
@@ -1939,6 +1932,9 @@ pub enum EventType {
     // Preflight events
     PreflightStarted,
     PreflightWorkspaceVerify {
+        /// Actual execution status. Legacy events without this field are unknown.
+        #[serde(default)]
+        status: PreflightCheckStatus,
         passed: bool,
         output: String,
     },
@@ -1947,11 +1943,23 @@ pub enum EventType {
     },
     PreflightOwnershipCheck {
         crate_name: String,
+        /// A public owners query does not establish publish authority.
+        #[serde(default)]
+        owners_query_status: PreflightCheckStatus,
         verified: bool,
     },
     PreflightComplete {
         finishability: Finishability,
     },
+}
+
+// Serde buffers internally tagged variants and cannot replay a u128 directly.
+// Decode elapsed milliseconds as a JSON integer and widen without changing
+// the public fields or the event format.
+fn deserialize_rehearsal_millis<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u128, D::Error> {
+    u64::deserialize(deserializer).map(u128::from)
 }
 
 /// Why the engine deliberately stopped before receipt finalization.
@@ -2077,32 +2085,56 @@ pub enum AuthEvidenceMode {
     Unknown,
 }
 
-/// Whether a preflight-verified publish is guaranteed to succeed.
+/// Whether the selected preflight checks established their required evidence.
 ///
-/// This is determined during preflight checks based on various
-/// factors like whether the crate is new, if ownership is verified, etc.
+/// This describes local verification and authority evidence, not a guarantee
+/// that a later upload will be accepted or become visible in the registry.
 ///
 /// # Example
 ///
 /// ```ignore
 /// use shipper::types::Finishability;
 ///
-/// let proven = Finishability::Proven;       // Should succeed
-/// let not_proven = Finishability::NotProven; // Might succeed
-/// let failed = Finishability::Failed;        // Won't succeed
+/// let proven = Finishability::Proven;       // Required preflight evidence exists
+/// let not_proven = Finishability::NotProven; // Some evidence remains unknown
+/// let failed = Finishability::Failed;        // A verification failed
 /// ```
 ///
 /// # Determination
 ///
-/// - `Proven`: All preflight checks passed strongly (new crate, owned, etc.)
-/// - `NotProven`: Some uncertainty (already published version, etc.)
-/// - `Failed`: Preflight checks failed (auth issues, dry-run failed, etc.)
+/// - `Proven`: Required checks executed successfully and authority was established.
+/// - `NotProven`: A check was skipped, evidence is missing, or authority is unknown.
+/// - `Failed`: An executed verification failed; intentional skips are not failures.
+///
+/// Public owners queries cannot establish credential scope or publish authority.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Finishability {
     Proven,
     NotProven,
     Failed,
+}
+
+/// Factual execution status of a preflight check, separate from policy eligibility.
+///
+/// Missing fields in older reports/events deserialize as `Unknown`; an older
+/// `passed` boolean cannot prove that a check actually executed.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightCheckStatus {
+    Passed,
+    Failed,
+    Skipped,
+    NotApplicable,
+    #[default]
+    Unknown,
+}
+
+impl PreflightCheckStatus {
+    /// True only for an executed successful check.
+    pub const fn is_passed(self) -> bool {
+        matches!(self, Self::Passed)
+    }
 }
 
 /// Report from preflight verification checks.
@@ -2114,12 +2146,12 @@ pub enum Finishability {
 ///
 /// ```ignore
 /// use chrono::Utc;
-/// use shipper::types::{PreflightReport, Finishability, PreflightPackage, Registry};
+/// use shipper::types::{PreflightReport, Finishability, PreflightPackage, PreflightCheckStatus};
 ///
 /// let report = PreflightReport {
 ///     plan_id: "abc123".to_string(),
 ///     token_detected: true,
-///     finishability: Finishability::Proven,
+///     finishability: Finishability::NotProven,
 ///     packages: vec![
 ///         PreflightPackage {
 ///             name: "my-crate".to_string(),
@@ -2127,11 +2159,16 @@ pub enum Finishability {
 ///             already_published: false,
 ///             is_new_crate: true,
 ///             auth_type: Some(shipper::types::AuthType::Token),
-///             ownership_verified: true,
+///             ownership_verified: false,
+///             owners_query_status: PreflightCheckStatus::NotApplicable,
 ///             dry_run_passed: true,
+///             dry_run_status: PreflightCheckStatus::Passed,
+///             dry_run_output: None,
 ///         },
 ///     ],
 ///     timestamp: Utc::now(),
+///     estimated_publish_duration: None,
+///     dry_run_output: None,
 /// };
 /// # Ok::<(), anyhow::Error>(())
 /// ```
@@ -2188,7 +2225,7 @@ pub struct PreflightDurationEstimate {
 /// # Example
 ///
 /// ```ignore
-/// use shipper::types::{PreflightPackage, AuthType};
+/// use shipper::types::{PreflightPackage, AuthType, PreflightCheckStatus};
 ///
 /// let pkg = PreflightPackage {
 ///     name: "my-crate".to_string(),
@@ -2196,8 +2233,10 @@ pub struct PreflightDurationEstimate {
 ///     already_published: false,
 ///     is_new_crate: true,
 ///     auth_type: Some(AuthType::Token),
-///     ownership_verified: true,
+///     ownership_verified: false,
+///     owners_query_status: PreflightCheckStatus::NotApplicable,
 ///     dry_run_passed: true,
+///     dry_run_status: PreflightCheckStatus::Passed,
 ///     dry_run_output: None,
 /// };
 /// ```
@@ -2208,8 +2247,16 @@ pub struct PreflightPackage {
     pub already_published: bool,
     pub is_new_crate: bool,
     pub auth_type: Option<AuthType>,
+    /// Whether credential authority was established, not merely owners enumerated.
     pub ownership_verified: bool,
+    /// Actual result of the public owners query; it does not prove authority.
+    #[serde(default)]
+    pub owners_query_status: PreflightCheckStatus,
+    /// Compatibility projection: true only when `dry_run_status` is `Passed`.
     pub dry_run_passed: bool,
+    /// Actual dry-run execution status. Legacy evidence remains unknown.
+    #[serde(default)]
+    pub dry_run_status: PreflightCheckStatus,
     /// Detailed output from package-level dry-run verification
     pub dry_run_output: Option<String>,
 }
@@ -2217,6 +2264,70 @@ pub struct PreflightPackage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_preflight_booleans_do_not_upgrade_unknown_execution_evidence() {
+        let package: PreflightPackage = serde_json::from_value(serde_json::json!({
+            "name": "legacy", "version": "0.4.0", "already_published": false,
+            "is_new_crate": false, "auth_type": "token", "ownership_verified": true,
+            "dry_run_passed": true, "dry_run_output": "old successful-looking summary"
+        }))
+        .unwrap();
+        assert_eq!(package.owners_query_status, PreflightCheckStatus::Unknown);
+        assert_eq!(package.dry_run_status, PreflightCheckStatus::Unknown);
+        assert!(!package.dry_run_status.is_passed());
+
+        let workspace: EventType = serde_json::from_value(serde_json::json!({
+            "type": "preflight_workspace_verify", "passed": true, "output": "skipped"
+        }))
+        .unwrap();
+        assert!(matches!(
+            workspace,
+            EventType::PreflightWorkspaceVerify {
+                status: PreflightCheckStatus::Unknown,
+                passed: true,
+                ..
+            }
+        ));
+        let owners: EventType = serde_json::from_value(serde_json::json!({
+            "type": "preflight_ownership_check", "crate_name": "legacy", "verified": true
+        }))
+        .unwrap();
+        assert!(matches!(
+            owners,
+            EventType::PreflightOwnershipCheck {
+                owners_query_status: PreflightCheckStatus::Unknown,
+                verified: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn preflight_statuses_roundtrip_and_unrecognized_values_fail_closed() {
+        for (status, wire) in [
+            (PreflightCheckStatus::Passed, "passed"),
+            (PreflightCheckStatus::Failed, "failed"),
+            (PreflightCheckStatus::Skipped, "skipped"),
+            (PreflightCheckStatus::NotApplicable, "not_applicable"),
+            (PreflightCheckStatus::Unknown, "unknown"),
+        ] {
+            let value = serde_json::to_value(status).unwrap();
+            assert_eq!(value, serde_json::json!(wire));
+            assert_eq!(
+                serde_json::from_value::<PreflightCheckStatus>(value).unwrap(),
+                status
+            );
+            assert_eq!(status.is_passed(), status == PreflightCheckStatus::Passed);
+        }
+        for value in [
+            serde_json::json!("eligible"),
+            serde_json::json!(true),
+            serde_json::Value::Null,
+        ] {
+            assert!(serde_json::from_value::<PreflightCheckStatus>(value).is_err());
+        }
+    }
 
     #[test]
     fn cleanup_incomplete_vocabulary_roundtrips_without_ordinary_state_changes() {
@@ -3263,10 +3374,33 @@ mod tests {
     // ===== EventType serde =====
 
     #[test]
+    fn rehearsal_durations_replay_from_numeric_json() {
+        for kind in [
+            "rehearsal_package_published",
+            "rehearsal_smoke_check_succeeded",
+        ] {
+            for millis in ["0", "11", "18446744073709551615"] {
+                let json = format!(
+                    r#"{{"type":"{kind}","name":"demo","version":"0.1.0","duration_ms":{millis}}}"#
+                );
+                let event: EventType = serde_json::from_str(&json).expect("replay rehearsal");
+                assert_eq!(serde_json::to_string(&event).unwrap(), json);
+            }
+            for invalid in ["-1", "3.5", r#""11""#, "null", "18446744073709551616"] {
+                let json = format!(
+                    r#"{{"type":"{kind}","name":"demo","version":"0.1.0","duration_ms":{invalid}}}"#
+                );
+                assert!(serde_json::from_str::<EventType>(&json).is_err(), "{json}");
+            }
+        }
+    }
+
+    #[test]
     fn event_type_preflight_variants_roundtrip() {
         let events = vec![
             EventType::PreflightStarted,
             EventType::PreflightWorkspaceVerify {
+                status: PreflightCheckStatus::Passed,
                 passed: true,
                 output: "all good".to_string(),
             },
@@ -3274,6 +3408,7 @@ mod tests {
                 crate_name: "new-crate".to_string(),
             },
             EventType::PreflightOwnershipCheck {
+                owners_query_status: PreflightCheckStatus::Passed,
                 crate_name: "my-crate".to_string(),
                 verified: true,
             },
@@ -3623,7 +3758,9 @@ mod tests {
                         is_new_crate: true,
                         auth_type: Some(AuthType::Token),
                         ownership_verified: true,
+                        owners_query_status: PreflightCheckStatus::Passed,
                         dry_run_passed: true,
+                        dry_run_status: PreflightCheckStatus::Passed,
                         dry_run_output: None,
                     },
                     PreflightPackage {
@@ -3633,7 +3770,9 @@ mod tests {
                         is_new_crate: false,
                         auth_type: Some(AuthType::TrustedPublishing),
                         ownership_verified: true,
+                        owners_query_status: PreflightCheckStatus::Passed,
                         dry_run_passed: true,
+                        dry_run_status: PreflightCheckStatus::Passed,
                         dry_run_output: Some("dry-run ok".to_string()),
                     },
                 ],
@@ -4323,7 +4462,9 @@ mod tests {
                     is_new_crate: true,
                     auth_type: None,
                     ownership_verified: false,
+                    owners_query_status: PreflightCheckStatus::Unknown,
                     dry_run_passed: false,
+                    dry_run_status: PreflightCheckStatus::Failed,
                     dry_run_output: Some("error: could not compile".to_string()),
                 }],
                 timestamp: fixed_time(),
@@ -4364,7 +4505,9 @@ mod tests {
                         is_new_crate: i % 3 == 0,
                         auth_type: if i % 2 == 0 { Some(AuthType::Token) } else { None },
                         ownership_verified: i % 3 != 0,
+                        owners_query_status: if i % 3 != 0 { PreflightCheckStatus::Passed } else { PreflightCheckStatus::Failed },
                         dry_run_passed: i % 5 != 0,
+                        dry_run_status: if i % 5 != 0 { PreflightCheckStatus::Passed } else { PreflightCheckStatus::Failed },
                         dry_run_output: if i % 5 == 0 { Some("failed".to_string()) } else { None },
                     })
                     .collect();
@@ -4427,7 +4570,9 @@ mod tests {
                     is_new_crate,
                     auth_type: auth_type.clone(),
                     ownership_verified,
+                    owners_query_status: if ownership_verified { PreflightCheckStatus::Passed } else { PreflightCheckStatus::Failed },
                     dry_run_passed,
+                    dry_run_status: if dry_run_passed { PreflightCheckStatus::Passed } else { PreflightCheckStatus::Failed },
                     dry_run_output: dry_run_output.clone(),
                 };
 

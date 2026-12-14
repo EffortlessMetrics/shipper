@@ -46,8 +46,11 @@ cd /path/to/your/workspace
 shipper config init --output .shipper.toml
 ```
 
-Review the generated file. Shipper chooses versions neither here nor during
-publish; versions and changelog entries must already be intentional.
+Review the generated file. Commit the intended settings without credentials
+and include `/.shipper/` in the root `.gitignore`. Check that
+`git status --porcelain` is empty. Preflight writes events before checking
+the worktree, so [Git must ignore the evidence directory](../reference/state-files.md#before-the-first-run).
+Choose versions and write the changelog before release.
 
 ## 3. Ask Doctor for local blockers
 
@@ -71,12 +74,13 @@ refuse recovery against a different workspace plan.
 ## 5. Run preflight
 
 ```bash
-shipper preflight
+shipper preflight --preflight-only
 ```
 
 Preflight packages the workspace, checks registry and version posture, and
-applies the configured policy without publishing. Treat its finishability as a
-three-state decision:
+applies the configured policy without publishing. The standalone flag writes
+a separate event log. Read the verdict for the plan you reviewed. All three
+assessments can finish with exit code `0` in 0.5.
 
 - `PROVEN`: every required check was affirmatively proved.
 - `NOT PROVEN`: no definitive failure, but at least one proof is missing.
@@ -84,6 +88,12 @@ three-state decision:
 
 `NOT PROVEN` is not permission to publish. Review the named gap; do not convert
 unknown evidence into success.
+
+A successful public owners query does not prove token scope, even for an
+existing crate. A new crate has no existing owners record. Skipped verification
+also remains a gap rather than an executed pass. See the
+[finishability explanation](../explanation/finishability.md) before choosing
+the next operation.
 
 ## 6. Rehearse safely
 

@@ -1,288 +1,131 @@
-# How-to: Run the Recover rehearsal
+# How to rehearse recovery after an interruption
 
-Goal: prove that Shipper's `resume` path works under a real workflow
-interruption, without confusing safe runner-artifact proof with destructive
-crates.io rehearsal. This is the operator side of
-[#90](https://github.com/EffortlessMetrics/shipper/issues/90).
+Use the development rehearsals to check how Shipper resumes a partially
+published workspace. Both use a loopback registry and fake Cargo. They create
+no public versions. Repeat these checks after a change to release recovery,
+persistence, reconciliation or the Actions handoff.
 
-Synthetic coverage lives in
-`crates/shipper-cli/tests/e2e_rehearse.rs`, which exercises the same
-invariants (state/events/skip/idempotency) against a mock registry and
-fake cargo. That test runs on every CI commit. The safe runner-artifact
-workflow below is the default live-runner proof. The crates.io rehearsal is a
-release-authority exercise for the rare case where a release line explicitly
-needs real-registry interruption proof.
+## Check the local fixture
 
-## Safe runner-artifact rehearsal
-
-The source-level fake-Cargo/mock-registry test is available to every checkout:
+From a clean checkout with the pinned Rust toolchain, run the three-crate test
+and the release artifact controls. Check that each command actually ran tests.
 
 ```bash
-cargo test -p shipper-cli --test e2e_rehearse \
+cargo test -p shipper-cli --test e2e_rehearse --locked \
   rehearsal_interrupted_publish_then_resume_preserves_invariants \
   -- --exact --nocapture
+cargo test -p xtask --test release_resume_workflow --locked
 ```
 
-Maintainers with Actions write permission on `EffortlessMetrics/shipper` can
-then use the dedicated cross-job workflow before attempting the crates.io
-rehearsal below:
+The [selector tests](../../scripts/ci/test-release-resume-artifacts.py)
+execute the release workflow's Bash and jq with fixture responses. They also
+cover the protected checkpoint approval, invalid archive metadata, refusal
+of stale evidence and the cumulative retry ceiling.
+
+## Check the handoff between two runners
+
+With Actions write access in the development repository, dispatch the
+[live runner rehearsal](../../.github/workflows/live-runner-interruption-rehearsal.yml)
+on the merged commit you are testing.
 
 ```bash
-gh workflow run live-runner-interruption-rehearsal.yml \
-  --repo EffortlessMetrics/shipper \
-  --ref main
+repo=EffortlessMetrics/shipper-swarm
+gh workflow run live-runner-interruption-rehearsal.yml --repo "$repo" --ref main
 ```
 
-This workflow does not publish to crates.io. It runs the same fake-Cargo/mock
-registry fixture across two real GitHub jobs:
-
-1. `interrupt` creates a three-crate fixture, runs `shipper publish` until the
-   third crate fails, and uploads the interrupted `.shipper/` directory.
-2. `resume` downloads that `.shipper/` artifact into a fresh runner, recreates
-   the same workspace, runs `shipper resume`, verifies no duplicate publishes,
-   and uploads the resumed `.shipper/` directory.
-
-Download both artifacts after the run:
+The first job publishes two fixture crates, stops on the third and uploads
+its evidence. A fresh runner restores that directory, recreates the same
+workspace, calls `shipper resume` and uploads the result. Use the ID of your
+specific dispatch. Check its source SHA and both job results.
 
 ```bash
-gh run download <run-id> \
-  --repo EffortlessMetrics/shipper \
-  --name shipper-live-interruption-seed-<run-id> \
-  --dir seed-evidence
-
-gh run download <run-id> \
-  --repo EffortlessMetrics/shipper \
-  --name shipper-live-interruption-resume-<run-id> \
-  --dir resumed-evidence
+: "${RUN_ID:?Set RUN_ID to this rehearsal run}"
+gh run view "$RUN_ID" --repo "$repo" --json headSha,conclusion,jobs
+gh run download "$RUN_ID" --repo "$repo" \
+  --name "shipper-live-interruption-seed-$RUN_ID" --dir "seed-$RUN_ID"
+gh run download "$RUN_ID" --repo "$repo" \
+  --name "shipper-live-interruption-resume-$RUN_ID" --dir "resumed-$RUN_ID"
 ```
 
-The workflow passes only if:
+Check for the original event prefix, the original package attempts and a
+terminal `receipt.json` in the resumed evidence. The fake Cargo log must
+show no second upload for either completed crate.
 
-- the interrupted artifact contains `state.json`, `events.jsonl`, and the
-  fake-Cargo command log;
-- the resume job consumes that artifact from a separate runner job;
-- already-published crates are skipped, not republished;
-- the resumed artifact contains `receipt.json`;
-- `events.jsonl` has no state/event drift and records one
-  `package_published` event per crate.
+## Check two successive resumptions
 
-This is the safe proof for artifact upload/download and runner handoff. The
-0.4.0 support tier cites run `26051581056` as the stable/internal live-runner
-interruption proof. This safe rehearsal does not publish to crates.io and does
-not prove live crates.io rate-limit or sparse-index behavior.
-
-## Prerequisites
-
-The remainder of this guide is a **destructive release-authority-only**
-crates.io rehearsal. It creates permanent registry history even when every
-version is later yanked. Do not run it from a normal pull request, documentation
-review, or active-development repository. Require explicit release authority,
-approved throwaway versions, credentials, and a containment plan first.
-
-- Admin access to <https://github.com/EffortlessMetrics/shipper>.
-- `CARGO_REGISTRY_TOKEN` with publish scope for all 13 public crates already
-  configured (or Trusted Publishing registration complete — see
-  [run-in-github-actions.md](run-in-github-actions.md)).
-- A throwaway version suffix that has not been used. Convention:
-  `v<next-version>-test-resume-<YYYYMMDD>`.
-
-## The rehearsal
-
-### Step 1 — prep the throwaway tag
-
-On a clean `origin/main`:
+The [cross-run rehearsal](../../.github/workflows/cross-run-recovery-rehearsal.yml)
+uses three separate dispatches. Keep `main` on the same SHA throughout.
+Capture each run ID, confirm the source and wait for that phase to pass
+before starting the next. If the source moves, start a new rehearsal.
 
 ```bash
-git fetch origin
-git checkout origin/main
-git tag -a v<next-version>-test-resume-$(date +%Y%m%d) -m "recover rehearsal"
-git push origin v<next-version>-test-resume-$(date +%Y%m%d)
+repo=EffortlessMetrics/shipper-swarm
+workflow=cross-run-recovery-rehearsal.yml
+gh workflow run "$workflow" --repo "$repo" --ref main -f phase=seed
 ```
 
-> **Do NOT** use a real RC version. Yanking is containment, not undo —
-> a rehearsal tag pollutes crates.io if left unyanked.
-
-### Step 2 — kick off the release workflow
-
-Pushing the tag triggers `.github/workflows/release.yml` →
-`publish-crates-io` job automatically.
-
-Alternatively, dispatch manually:
+After the seed passes, set `SEED_ID` to its run ID. The first resume deliberately
+stops again on the third crate.
 
 ```bash
-gh workflow run release.yml --ref <tag>
+gh workflow run "$workflow" --repo "$repo" --ref main -f phase=retry \
+  -f predecessor_run_id="${SEED_ID:?Set SEED_ID to the seed run ID}"
 ```
 
-### Step 3 — watch for the mid-run kill point
+After the retry passes, set `RETRY_ID` to that new run ID. Reusing the seed
+would discard an attempt.
 
 ```bash
-gh run watch --repo EffortlessMetrics/shipper
+gh workflow run "$workflow" --repo "$repo" --ref main -f phase=finish \
+  -f predecessor_run_id="${RETRY_ID:?Set RETRY_ID to the retry run ID}"
 ```
 
-Once 2–3 crates have authoritative `package_published` events in the retained
-event stream:
+Every phase retains `shipper-state-final` and `shipper-toolchain`. Record
+the run, attempt, artifact ID and archive digest for each phase. Compare
+`cross-run-harness.json`, `state.json`, `events.jsonl` and `fake-cargo.log`
+across downloads in separate empty directories. Only the final phase should
+have a receipt.
 
-```bash
-gh run cancel <run-id> --repo EffortlessMetrics/shipper
-```
+| Phase | Predecessor | Cumulative fake uploads for A, B, C |
+| --- | --- | --- |
+| Seed | None | 1, 1, 1 |
+| Retry | Seed run | 1, 1, 2 |
+| Finish | Retry run | 1, 1, 3 |
 
-The `shipper-state-preflight` and `shipper-state-plan` artifacts will
-already be uploaded. The `shipper-state-final` artifact is uploaded
-`if: always()` so the cancellation itself triggers it — wait ~30s after
-cancelling for the artifact upload to complete.
+The plan ID must stay fixed, each journal must contain its predecessor's
+bytes as a prefix, and all three crates must finish published. A green
+workflow means the controlled stops and the final recovery matched the
+fixture. This exercise does not test abrupt runner loss, public registry
+propagation or production authorization.
 
-### Step 4 — collect evidence
+## Recover an actual release
 
-```bash
-gh run download <run-id> --repo EffortlessMetrics/shipper
-```
+A production interruption is a separate release-authority operation in
+`EffortlessMetrics/shipper`. A tag can create permanent registry history.
+Never push a throwaway tag or cancel a live train to run this exercise.
+A manual `mode=rehearse` dispatch runs preflight only.
 
-Expect four directories:
+1. Stop and reconcile the interrupted operation with the registry. A lost
+   runner may never upload evidence. Without a complete, verified checkpoint,
+   preserve the available records and escalate to the release owner.
+2. Identify the immediate producer of `shipper-state-final`. Use the original
+   publication on the first recovery and the most recent interrupted resume
+   on the next one. Check the archive's identity, auth receipt, journal and
+   cumulative attempts. A preflight or development fixture is ineligible.
+3. Follow [checkpoint approval](../release/release-preparation-checklist.md#approve-the-immediate-recovery-checkpoint)
+   to bind the reviewed retry ceiling and the exact archive. Use the
+   [release runbook](../release-runbook.md#9-resume-an-interrupted-train)
+   for a new `mode=resume` dispatch. Do not rerun the tag job.
+4. Verify that the new `shipper-state-final` retains the journal prefix
+   and cumulative attempts. Resolve each ambiguous outcome before any further
+   upload. For durable status, restore the evidence as `.shipper/` in the
+   matching workspace and use the approved binary.
+5. After successful recovery, [verify the entire release](../release-runbook.md#10-verify-and-close-the-release),
+   including all 13 exact public versions and the installed facade. Confirm
+   GitHub Release finalization separately. A successful resume does not
+   trigger the original tag job's release step.
 
-- `shipper-state-plan/` — plan stage artifact
-- `shipper-state-preflight/` — post-preflight artifact
-- `shipper-state-final/` — the crucial one. Contains `state.json` and
-  `events.jsonl` at the moment of cancellation. A terminal `receipt.json` is
-  expected only after a run finalizes, not merely because it was cancelled.
-
-### Step 5 — sanity-check the artifacts
-
-Pull up `shipper-state-final/`:
-
-```bash
-cd shipper-state-final
-# state.json parses; events.jsonl is valid NDJSON
-jq '.' state.json
-jq -c '.' events.jsonl | head
-# Run this only when the artifact actually contains a terminal receipt:
-jq '.' receipt.json
-```
-
-This downloaded directory contains retained `.shipper/` evidence, not the
-matching source workspace. Do not run `status --durable` here: it recomputes
-the release plan. Restore the artifact as `.shipper/` inside the exact source
-checkout and use the matching candidate binary before asking Shipper for a
-durable classification.
-
-Expected shape:
-
-- `state.json` has `state_version: "shipper.state.v1"` and a non-empty
-  `plan_id`.
-- Some packages have `state: "published"`; at least one is still
-  `state: "pending"` (or `"uploaded"` / `"failed"`).
-- `events.jsonl` ends with a complete line (no half-written event).
-- `package_published` event count equals the count of `published`
-  packages in state.json — events-as-truth.
-
-### Step 6 — trigger the resume
-
-```bash
-gh workflow run release.yml \
-  --repo EffortlessMetrics/shipper \
-  --ref <same-tag> \
-  --field mode=resume \
-  --field artifact_run_id=<run-id-from-step-3>
-```
-
-### Step 7 — verify the resume
-
-The resume run should:
-
-- Download `shipper-state-final` from the cancelled run into `.shipper/`.
-- Validate `plan_id` matches current workspace plan_id (it should, same
-  tag).
-- Log `already published (skipping)` for each crate that was Published
-  in the downloaded state.
-- Run `cargo publish` **only** for the remaining packages.
-- Produce a final `shipper-state-final` artifact with all 13 public packages
-  showing `state: "published"`.
-
-Download the resume's artifact and spot-check:
-
-```bash
-gh run download <resume-run-id> --repo EffortlessMetrics/shipper
-jq '.packages | to_entries | map({name: .key, state: .value.state.state})' \
-    shipper-state-resume-*/state.json
-```
-
-Every entry should be `{"state": "published"}`.
-
-### Step 8 — spot-check crates.io
-
-```bash
-for c in shipper shipper-cli shipper-core shipper-config shipper-types \
-         shipper-duration shipper-retry shipper-encrypt shipper-webhook \
-         shipper-registry shipper-sparse-index shipper-cargo-failure \
-         shipper-output-sanitizer; do
-  echo "- $c:"
-  cargo search --limit 1 "$c" | head -1
-done
-```
-
-Each line should show the rehearsal version.
-
-### Step 9 — plan, review, and yank the rehearsal
-
-```bash
-shipper plan-yank \
-  --from-receipt <downloaded-resume-receipt.json> \
-  --reason "authorized rehearsal containment" \
-  --format json > yank-plan.json
-
-# Review every package, version, registry, reason, and dependents-first order.
-jq '.' yank-plan.json
-
-# Destructive: execute only after the reviewed plan is approved.
-shipper yank --plan yank-plan.json
-```
-
-Yanking is containment, not deletion — the bytes remain on crates.io,
-but new resolves skip them.
-
-`plan-yank --reason` embeds the approved reason into every selected entry. The
-reviewed final plan preserves that reason, and plan execution keeps that
-evidence while replacing the direct, unreviewed `cargo yank` loop.
-
-## Pass / fail rubric
-
-The rehearsal passes iff **all** of the following are true:
-
-- [ ] `shipper-state-final` artifact exists after the cancelled run.
-- [ ] `state.json` parses; `plan_id` non-empty.
-- [ ] `events.jsonl` is valid NDJSON (every line parses).
-- [ ] `package_published` event count = published-package count in
-      state.json (events-as-truth).
-- [ ] Resume does not re-`cargo publish` any crate that was already
-      Published (check logs for duplicate `Publishing X@...` lines).
-- [ ] Final state has every package Published.
-- [ ] All crates visible on crates.io from a fresh resolver.
-
-Any `[ ]` → file a bug citing the specific artifact. Don't ship the
-release line the rehearsal was cut from until the regression is fixed
-**and** the rehearsal has been re-run green.
-
-## When to re-run
-
-- Before a release line that explicitly requires real crates.io interruption
-  proof. Prefer the safe runner-artifact rehearsal unless release policy calls
-  for destructive real-registry proof.
-- After any change to `crates/shipper-core/src/engine/`,
-  `crates/shipper-core/src/state/`, or `crates/shipper-core/src/runtime/`
-  that touches persistence, resumption, or reconciliation.
-- Whenever `.github/workflows/release.yml` changes the dispatch /
-  resume shape.
-
-The synthetic test at `crates/shipper-cli/tests/e2e_rehearse.rs` runs
-on every CI commit and acts as a cheap pre-flight, but it's not a
-substitute for this procedure. The safe rehearsal proves a real runner
-handoff with fake Cargo and a mock registry; the destructive crates.io
-path is the only rehearsal here that touches a real registry.
-
-## See also
-
-- [Inspect a stalled run](inspect-a-stalled-run.md) — what to look for
-  inside `.shipper/` without a rehearsal.
-- [Release runbook](../release-runbook.md) — the production release
-  procedure this rehearsal validates.
-- [#90](https://github.com/EffortlessMetrics/shipper/issues/90) — the
-  issue this procedure closes.
+If any check fails, retain the run IDs and archive digests and stop.
+See [Inspect a stalled run](inspect-a-stalled-run.md) for investigation
+steps and [the recovery issue](https://github.com/EffortlessMetrics/shipper/issues/90)
+for the original acceptance criteria.

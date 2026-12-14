@@ -46,9 +46,9 @@ def checked(args, *, cwd, env):
     return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=True, timeout=45).stdout.strip()
 
 
-def workflow_step(name):
-    text = WORKFLOW.read_text(encoding="utf-8")
-    match = re.search(r"^      - name: " + re.escape(name) + r"\n(?P<body>.*?)(?=^      - |^  [a-z]|\Z)", text, re.M | re.S)
+def workflow_step(name, workflow=None):
+    text = (workflow or WORKFLOW).read_text(encoding="utf-8")
+    match = re.search(r"^      - (?:&[a-z_]+\n        )?name: " + re.escape(name) + r"\n(?P<body>.*?)(?=^      - |^  [a-z]|\Z)", text, re.M | re.S)
     if match is None:
         raise AssertionError(f"missing workflow step: {name}")
     block = re.search(r"^        run: \|\n(?P<script>(?:^          .*\n|^\n)+)", match["body"], re.M)
@@ -77,7 +77,15 @@ fn main() {
         let name = if case == "wrong-package" { "unexpected-package" } else { "shipper-packaged-smoke-fixture" };
         let registry = if case == "wrong-registry" { "other-registry" } else { "crates-io" };
         let published = case == "published";
-        println!(r#"{{"schema_version":"shipper.plan.v1","outcome":{{"status":"planned","publication_performed":{published}}},"plan_id":"{}","workspace_root":{root:?},"publishable_count":1,"skipped_count":0,"packages":[{{"name":{name:?},"version":"0.0.0","dependencies":[],"manifest_path":{manifest:?}}}],"registry":{{"name":{registry:?},"api_base":"https://crates.io"}}}}"#, "a".repeat(64));
+        let report = format!(r#"{{"schema_version":"shipper.plan.v1","outcome":{{"status":"planned","publication_performed":{published}}},"plan_id":"{}","workspace_root":{root:?},"publishable_count":1,"skipped_count":0,"packages":[{{"name":{name:?},"version":"0.0.0","dependencies":[],"manifest_path":{manifest:?}}}],"registry":{{"name":{registry:?},"api_base":"https://crates.io"}}}}"#, "a".repeat(64));
+        let report = match case.as_str() {
+            "duplicate" => report.replace(r#""status":"planned""#, r#""status":"failed","status":"planned""#),
+            "boolean-count" => report.replace(r#""publishable_count":1"#, r#""publishable_count":true"#),
+            "float-count" => report.replace(r#""skipped_count":0"#, r#""skipped_count":0.0"#),
+            "numeric-id" => report.replace(&format!("{:?}", "a".repeat(64)), &"1".repeat(64)),
+            _ => report,
+        };
+        println!("{report}");
     } else {
         process::exit(99);
     }
@@ -135,6 +143,7 @@ class BinaryProof(unittest.TestCase):
         helper = cls.repo / "scripts/release/verify_binary.py"
         helper.parent.mkdir(parents=True)
         shutil.copyfile(ROOT / "scripts/release/verify_binary.py", helper)
+        shutil.copyfile(ROOT / "scripts/release/reviewed_binaries.py", helper.with_name("reviewed_binaries.py"))
         shutil.copyfile(ROOT / "rust-toolchain.toml", cls.repo / "rust-toolchain.toml")
         checked(["git", "add", "Cargo.lock", "rust-toolchain.toml", "scripts"], cwd=cls.repo, env=cls.env)
         checked(["git", "commit", "--quiet", "-m", "bounded source fixture"], cwd=cls.repo, env=cls.env)
@@ -238,6 +247,226 @@ class BinaryProof(unittest.TestCase):
         return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=self.repo, env=self.env,
                               capture_output=True, text=True, timeout=60)
 
+    def candidate_step(self, name, *, prefix="", **values):
+        script = workflow_step(name, ROOT / ".github/workflows/native-candidate.yml")
+        env = dict(self.env, SOURCE_SHA=self.sha, SOURCE_TREE=self.tree, VERSION=VERSION,
+                   GITHUB_JOB="native", GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA=self.sha, GITHUB_WORKFLOW_SHA=self.sha, TARGET=self.native_target,
+                   ARCHIVE=self.archive_path(self.native_target).name)
+        env.update(values)
+        return subprocess.run(["bash", "-c", prefix + script], cwd=self.repo, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def test_candidate_is_manual_read_only_and_limited_to_swarm_main(self):
+        workflow = (ROOT / ".github/workflows/native-candidate.yml").read_text(encoding="utf-8")
+        trigger = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"^  ([^ ]+):", trigger, re.M), ["workflow_dispatch"])
+        self.assertIn("\npermissions:\n  contents: read\n", workflow)
+        for forbidden in ("secrets.", "environment:", ": write", "cargo publish", "shipper publish",
+                          "gh release", "id-token:"):
+            self.assertNotIn(forbidden, workflow)
+        guard = ("github.repository == 'EffortlessMetrics/shipper-swarm' && "
+                 "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'")
+        self.assertEqual(workflow.count("    if: " + guard), 2)
+        self.assertIn(guard + " && !inputs.windows_diagnostic", workflow)
+        self.assertIn(guard + " && needs.native.result == 'success'", workflow)
+        self.assertEqual(workflow.count("persist-credentials: false"), 2)
+        self.assertIn("digest-mismatch: error", workflow)
+        self.assertLess(workflow.index("verify_binary.py source"), workflow.index("cargo fetch"))
+
+    def test_windows_diagnostic_is_explicit_branch_only_and_cannot_upload(self):
+        workflow = (ROOT / ".github/workflows/native-candidate.yml").read_text(encoding="utf-8")
+        proof, diagnostic = workflow.split("\n  windows-diagnostic:\n")
+        self.assertIn("windows_diagnostic:", proof)
+        self.assertIn("type: boolean\n        default: false", proof)
+        self.assertIn("    if: github.repository == 'EffortlessMetrics/shipper-swarm' && "
+                      "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && "
+                      "github.ref != 'refs/heads/main' && inputs.windows_diagnostic\n", diagnostic)
+        self.assertIn("          - *windows_host\n", diagnostic)
+        self.assertIn("          - &windows_host\n            target: x86_64-pc-windows-msvc", proof)
+        self.assertNotIn("upload-artifact", diagnostic)
+        expected = ["native_checkout", "native_python", "native_identity", "native_toolchain",
+                    "native_build", "native_smoke", "native_pipes", "native_supervision", "native_ownership"]
+        self.assertEqual(re.findall(r"^      - &(\w+)$", proof, re.M), expected)
+        self.assertEqual(diagnostic.split("    steps:\n")[1].splitlines(),
+                         ["      - *" + step for step in expected])
+        script = workflow_step("Check process supervision and interruption",
+                               ROOT / ".github/workflows/native-candidate.yml")
+        self.assertIn("--show-output", script)
+        self.assertIn("for probe in capture resources cleanup", script)
+        self.assertIn('grep -F "verified Windows $probe in "', script)
+
+    def test_candidate_matches_dispatch_and_runs_actual_smoke_step(self):
+        check = "Match dispatched workflow and source"
+        self.assert_pass(self.candidate_step(check))
+        diagnostic = dict(GITHUB_JOB="windows-diagnostic", TARGET="x86_64-pc-windows-msvc")
+        self.assert_pass(self.candidate_step(check, GITHUB_REF="refs/heads/topic", **diagnostic))
+        for ref in ("refs/heads/Main", "refs/heads/topic", "refs/tags/main"):
+            self.assertNotEqual(self.candidate_step(check, GITHUB_REF=ref).returncode, 0)
+        for ref in ("refs/heads/main", "refs/tags/topic", "refs/pull/1/merge", "refs/Heads/topic"):
+            self.assertNotEqual(self.candidate_step(check, GITHUB_REF=ref, **diagnostic).returncode, 0)
+        self.assertNotEqual(self.candidate_step(check, GITHUB_REF="refs/heads/topic",
+                                               GITHUB_JOB="windows-diagnostic", TARGET="aarch64-apple-darwin").returncode, 0)
+        for field in ("GITHUB_SHA", "GITHUB_WORKFLOW_SHA", "SOURCE_SHA", "SOURCE_TREE"):
+            with self.subTest(field=field):
+                self.assertNotEqual(self.candidate_step(check, **{field: "f" * 40}).returncode, 0)
+        lock = self.repo / "Cargo.lock"
+        before = lock.read_bytes()
+        try:
+            lock.write_bytes(before + b"# changed before build\n")
+            self.assertNotEqual(self.candidate_step(check).returncode, 0)
+        finally:
+            lock.write_bytes(before)
+        archive = self.archive_path(self.native_target)
+        make_archive(archive, self.native_target, self.native_data)
+        smoke = "Run the archived executable"
+        output = archive.with_name(archive.name + ".smoke.json")
+        self.assertNotEqual(self.candidate_step(smoke, VERSION="0.4.0").returncode, 0)
+        self.assertFalse(output.exists())
+        self.assert_pass(self.candidate_step(smoke))
+        self.assertEqual(json.loads(output.read_text())["archive_sha256"], sha256(archive.read_bytes()))
+
+    def test_candidate_aggregate_requires_all_same_run_archives(self):
+        output = self.repo / "target/native-candidate.json"
+        for missing in (True, False):
+            with self.subTest(missing=missing):
+                output.unlink(missing_ok=True)
+                shutil.rmtree(self.artifacts, ignore_errors=True)
+                for target, (archive, _) in self.aggregate_fixtures().items():
+                    if missing and target == "x86_64-pc-windows-msvc":
+                        archive.unlink()
+                    archive.parent.rename(self.artifacts / ("candidate-" + archive.parent.name))
+                if not missing:
+                    for key in ("GITHUB_SHA", "GITHUB_WORKFLOW_SHA"):
+                        changed = self.candidate_step("Verify all four native receipts and archives",
+                                                      **{key: "f" * 40})
+                        self.assertNotEqual(changed.returncode, 0)
+                        self.assertFalse(output.exists())
+                        self.assertEqual(len(list(self.artifacts.glob("candidate-shipper-*"))), 4)
+                result = self.candidate_step("Verify all four native receipts and archives")
+                if missing:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assert_pass(result)
+                    self.assertEqual(len(json.loads(output.read_text())["targets"]), 4)
+
+    def test_candidate_rejects_empty_partial_filtered_or_failed_native_tests(self):
+        (self.repo / "target").mkdir(exist_ok=True)
+        cases = ["sequential_publish_captures_noisy_cargo_without_false_timeout",
+                 "parallel_publish_captures_noisy_cargo_without_false_timeout",
+                 "windows_timeout_with_inherited_pipes_preserves_ambiguous_event_authority",
+                 "windows_open_pipe_records_a_hold_without_a_duplicate_upload"]
+        stub = 'cargo() { printf "%s" "$TEST_LINES"; return "$STATUS"; }\n'
+        for count, status in [(0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (4, 0)]:
+            lines = "".join(f"test {case} ... ok\r\n" for case in cases[:count])
+            for target in ["x86_64-pc-windows-msvc", "x86_64-apple-darwin"]:
+                needed = 4 if "windows" in target else 2
+                with self.subTest(target=target, count=count, status=status):
+                    result = self.candidate_step("Exercise native Cargo pipe cleanup", prefix=stub,
+                                                 TARGET=target, TEST_LINES=lines, STATUS=str(status))
+                    self.assertEqual(result.returncode == 0, count >= needed and not status, result.stderr)
+
+    def test_candidate_runs_serial_supervision_on_both_macos_hosts(self):
+        (self.repo / "target").mkdir(exist_ok=True)
+        step = "Check process supervision and interruption"
+        cases = ("timeout_kills_owned_descendants_without_waiting_for_inherited_pipes",
+                 "escaped_inherited_pipe_returns_typed_cleanup_failure_within_allowance",
+                 "repeated_cleanup_reaps_children_and_releases_pipes_without_reader_threads")
+        stub = r'''
+cargo() {
+    [[ "$*" == "test --locked --offline -p shipper-core --lib ops::process::timeout:: -- --test-threads=1" ]] || return 93
+    printf '%s' "$TEST_LINES"
+    return "$STATUS"
+}
+'''
+        for target in ("aarch64-apple-darwin", "x86_64-apple-darwin"):
+            for count, status in ((2, 0), (3, 1), (3, 0)):
+                (self.repo / "target/native-tests.txt").unlink(missing_ok=True)
+                lines = "".join(f"test ops::process::timeout::cleanup_tests::{case} ... ok\n"
+                                for case in cases[:count])
+                with self.subTest(target=target, count=count, status=status):
+                    result = self.candidate_step(step, prefix=stub, TARGET=target,
+                                                 TEST_LINES=lines, STATUS=str(status))
+                    self.assertEqual(result.returncode == 0, count == len(cases) and not status, result.stderr)
+        # Stock macOS Bash 3.2 treats an empty array as unset under nounset.
+        script = workflow_step(step, ROOT / ".github/workflows/native-candidate.yml")
+        self.assertNotRegex(script, r"(?m)^\s*\w+=\(\)\s*$")
+
+    def test_candidate_requires_all_guard_tests_on_their_own_targets(self):
+        (self.repo / "target").mkdir(exist_ok=True)
+        core = [
+            "ops::lock::ownership::tests::held_legacy_workspace_guard_refuses_other_workspace_even_with_force",
+            "ops::lock::ownership::tests::canonical_registry_directory_does_not_hide_a_held_legacy_guard",
+            "engine::tests::run_rehearsal_smoke_install_happy_path_emits_succeeded_event",
+        ]
+        cli = [
+            "clean_refuses_a_held_legacy_guard_beside_a_canonical_registry_directory",
+            "clean_preserves_a_child_guard_across_refusal_and_success",
+            "retained_admission::retained_admission_reports_refusal_without_consuming_the_checkpoint",
+        ]
+        stub = r'''
+cargo() {
+    case "$*" in
+      "test --locked --offline -p shipper-core --lib -- --test-threads=1 --exact "*) printf '%s' "$CORE" ;;
+      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
+      *) return 95 ;;
+    esac
+    return "$STATUS"
+}
+'''
+        def lines(names):
+            return "".join(f"test {name} ... ok\r\n" for name in names)
+
+        def run(first, second, status=0):
+            return self.candidate_step("Verify shared evidence guards and cleanup", prefix=stub,
+                                       CORE=lines(first), CLI=lines(second), STATUS=str(status))
+
+        retained = self.repo / "target/native-tests.txt"
+        earlier = retained.read_bytes() if retained.exists() else b""
+        self.assert_pass(run(core, cli))
+        expected = earlier + lines(core + cli).replace("\r\n", "\n").encode()
+        self.assertEqual(retained.read_bytes(), expected)
+        # The preceding successful run must not qualify a later missing case.
+        for missing in core + cli:
+            with self.subTest(missing=missing):
+                result = run([x for x in core if x != missing], [x for x in cli if x != missing])
+                self.assertNotEqual(result.returncode, 0)
+        self.assertNotEqual(run(cli, core).returncode, 0)
+        self.assertNotEqual(run(core, cli, 1).returncode, 0)
+        self.assertEqual(retained.read_bytes(), expected)
+
+    def test_candidate_requires_native_supervision_and_both_windows_schedulers(self):
+        (self.repo / "target").mkdir(exist_ok=True)
+        step = "Check process supervision and interruption"
+        windows = "test ops::process::timeout::windows_tests::bounded_windows_supervision_has_an_external_watchdog ... ok"
+        stub = r'''
+cargo() {
+    [[ "$*" == "test --locked --offline -p shipper-core --lib ops::process::timeout:: -- --test-threads=1 --show-output" ]] || return 93
+    printf '%s\n' "$TEST_LINES"
+}
+python() {
+    if [[ "$2" == scripts/ci/check-windows-publish-interruption.py ]]; then
+        [[ "$4" == "target/$TARGET/release/shipper.exe" ]] || exit 91
+        printf '{"stage":"%s","parallel":false,"upload_attempts":1}\n' "$3"
+        if [[ "$3" != "timeout" || "$MODE" != "missing" ]]; then
+            printf '{"stage":"%s","parallel":true,"upload_attempts":%s}\n' "$3" "$ATTEMPTS"
+        fi
+        if [[ "$3" == "timeout" && "$MODE" == "failed" ]]; then return 1; fi
+    else
+        command python "$@"
+    fi
+}
+'''
+        stages = ("capture", "resources", "cleanup")
+        for mode in ("filtered", "missing", "duplicate", "failed", *stages, "complete"):
+            timings = "".join(f"\nverified Windows {stage} in 1s" for stage in stages if stage != mode)
+            (self.repo / "target/native-tests.txt").unlink(missing_ok=True)
+            result = self.candidate_step(step, prefix=stub, TARGET="x86_64-pc-windows-msvc",
+                                         TEST_LINES=("" if mode == "filtered" else windows) + timings, MODE=mode,
+                                         ATTEMPTS="2" if mode == "duplicate" else "1")
+            self.assertEqual(result.returncode == 0, mode == "complete", (mode, result.stderr))
+
     def test_native_archive_executes_version_help_and_offline_plan(self):
         self.assert_pass(self.smoke())
         receipt = json.loads(self.output.read_text())
@@ -261,7 +490,10 @@ class BinaryProof(unittest.TestCase):
         self.assert_refused(self.smoke(env={**self.env, "SMOKE_FIXTURE_CASE": "bad-help"}), "help is missing")
 
     def test_native_incorrect_plan_is_rejected(self):
-        for case, message in [("wrong-package", "package name"), ("wrong-registry", "registry metadata"), ("published", "nonpublishing plan")]:
+        for case, message in [("wrong-package", "package name"), ("wrong-registry", "registry metadata"),
+                              ("published", "nonpublishing plan"), ("duplicate", "duplicate JSON fields"),
+                              ("boolean-count", "one expected package"), ("float-count", "one expected package"),
+                              ("numeric-id", "plan ID")]:
             with self.subTest(case=case):
                 self.assert_refused(self.smoke(env={**self.env, "SMOKE_FIXTURE_CASE": case}), message)
 
@@ -349,6 +581,35 @@ class BinaryProof(unittest.TestCase):
                     self.write_receipt(archive, changed)
                     self.assert_refused(self.aggregate(), "proof")
 
+    def test_aggregate_rejects_wrong_json_types_in_smoke_receipts(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        numeric_digest = int("1" * 64)
+        for check, field, value in [
+            ("version", "exit_code", False), ("help", "exit_code", 0.0), ("plan", "exit_code", False),
+            ("plan", "cargo_offline", 1), ("plan", "publication_performed", 0),
+            ("help", "stdout_sha256", numeric_digest), ("plan", "plan_id", numeric_digest),
+            ("plan", "stdout_sha256", numeric_digest),
+        ]:
+            with self.subTest(check=check, field=field):
+                changed = copy.deepcopy(receipt)
+                changed["checks"][check][field] = value
+                self.write_receipt(archive, changed)
+                self.assert_refused(self.aggregate(), check)
+
+    def test_aggregate_rejects_contradictory_nested_receipt_fields(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        path = self.write_receipt(archive, receipt)
+        path.write_text(json.dumps(receipt).replace('"publication_performed": false',
+                        '"publication_performed": true, "publication_performed": false'), encoding="utf-8")
+        self.assert_refused(self.aggregate(), "duplicate JSON fields")
+
+    def test_aggregate_rejects_nonstandard_json_constants(self):
+        archive, receipt = next(iter(self.aggregate_fixtures().values()))
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                self.write_receipt(archive, dict(receipt, duration=float(constant)))
+                self.assert_refused(self.aggregate(), f"invalid JSON constant {constant}")
+
     def test_aggregate_rejects_foreign_host_or_missing_toolchain(self):
         archive, receipt = next(iter(self.aggregate_fixtures().values()))
         for field, value, message in [("host", {"system": "other", "machine": "other"}, "host evidence"),
@@ -391,10 +652,222 @@ class BinaryProof(unittest.TestCase):
         self.assertIn(f'RUSTUP_TOOLCHAIN: "{TOOLCHAIN}"', build)
         self.assertIn("toolchain: ${{ env.RUSTUP_TOOLCHAIN }}", build)
         self.assertLess(build.index("name: Install Rust"), build.index("name: Record runner and target"))
-        self.assertIn("cargo build --locked --release --target", build)
+        self.assertIn("persist-credentials: false", build)
+        self.assertLess(build.index("*source_python"), build.index("run: *check_release_source"))
+        self.assertLess(build.index("run: *check_release_source"), build.index("name: Install Rust"))
+        self.assertNotIn("actions/cache", build)
+        self.assertIn('cargo fetch --locked --target "$TARGET"', build)
+        self.assertIn('cargo build --locked --release --target "$TARGET" -p shipper --offline', build)
         self.assertLess(build.index("name: Smoke packaged release executable"), build.index("name: Upload artifact"))
         self.assertNotIn("continue-on-error", build)
-        self.assertIn("artifacts/**/shipper-*.smoke.json", text)
+        self.assertIn("target/reviewed-binaries/shipper-*", text)
+
+    def test_release_pins_approval_and_staged_artifact(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        gate = text.split("  release-identity-gate:\n", 1)[1].split("  build-binaries:", 1)[0]
+        verify = text.split("  verify-binaries:\n", 1)[1].split("  msrv-gate:", 1)[0]
+        publish = text.split("  publish-crates-io:\n", 1)[1].split("  create-release:", 1)[0]
+        release = text.split("  create-release:\n", 1)[1].split("  release-rehearse:", 1)[0]
+        self.assertIn("APPROVED_BINARY_SET: ${{ vars.SHIPPER_APPROVED_BINARY_SET }}", gate)
+        self.assertIn("approved_binary_set: ${{ steps.binary-approval.outputs.approved_binary_set }}", gate)
+        self.assertIn("APPROVED_BINARY_SET: ${{ needs.release-identity-gate.outputs.approved_binary_set }}", verify)
+        self.assertIn("env: *binary_approval", release)
+        self.assertIn("reviewed_artifact_id: ${{ steps.stage.outputs.artifact-id }}", verify)
+        for job in (publish, release):
+            self.assertIn("needs.verify-binaries.outputs.reviewed_artifact_id != ''", job.split("    runs-on:")[0])
+        self.assertIn("artifact-ids: ${{ needs.verify-binaries.outputs.reviewed_artifact_id }}", release)
+        self.assertNotIn("pattern:", release)
+        self.assertNotIn("artifacts/**", release)
+        self.assertIn("target/reviewed-binaries/shipper-*", release)
+        self.assertIn("fail_on_unmatched_files: true", release)
+        self.assertNotIn("continue-on-error:", verify + release)
+        for block, order in (
+            (verify, ["verify_binary.py aggregate", "reviewed_binaries.py record", "name: release-binary-smoke",
+                      "reviewed_binaries.py select", "name: reviewed-release-binaries"]),
+            (release, ["Download reviewed release archives", "reviewed_binaries.py verify", "softprops/action-gh-release"])
+        ):
+            positions = [block.index(token) for token in order]
+            self.assertEqual(positions, sorted(positions))
+
+        valid = "89:1:sha256:" + "a" * 64
+        for value in (valid, "", "89:0:sha256:" + "a" * 64, "0" + valid, valid + "\ninjected=x", valid[:-1]):
+            self.output.unlink(missing_ok=True)
+            result = subprocess.run(["bash", "-c", workflow_step("Bind reviewed binary dispatch")],
+                                    env={**self.env, "APPROVED_BINARY_SET": value, "GITHUB_OUTPUT": str(self.output)},
+                                    text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode == 0, value == valid)
+            if value == valid:
+                self.assertEqual(self.output.read_text(), "approved_binary_set=" + valid + "\n")
+            else:
+                self.assertFalse(self.output.exists())
+
+    def test_reviewed_binary_handoff(self):
+        # Actual producer, selection CLI and final consumer. Only the GitHub
+        # transport, archive headers and native receipts are fixtures.
+        folder = Path(self.storage.name) / "responses"
+        folder.mkdir()
+        gh = folder / "gh"
+        gh.write_text("#!" + sys.executable + "\n" + """
+import os, sys
+from pathlib import Path
+assert sys.argv[1:4] == ["api", "--method", "GET"]
+prefix = "repos/EffortlessMetrics/shipper/actions/"
+assert sys.argv[4].startswith(prefix)
+path = sys.argv[4][len(prefix):].replace("/", "_")
+sys.stdout.buffer.write((Path(os.environ["RESPONSE_DIR"]) / path).read_bytes())
+""")
+        gh.chmod(0o755)
+        repo = "EffortlessMetrics/shipper"
+        workflow = ".github/workflows/release.yml"
+        env = {**self.env, "PATH": str(folder) + os.pathsep + os.environ["PATH"], "RESPONSE_DIR": str(folder),
+               "APPROVAL_RECORD_REF": "review", "APPROVAL_RECORD_SHA": "fixture", "APPROVED_REGISTRY": "crates-io",
+               "GITHUB_REPOSITORY": repo, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_SHA": self.sha,
+               "GITHUB_WORKFLOW_REF": f"{repo}/{workflow}@refs/tags/review", "GITHUB_WORKFLOW_SHA": self.sha,
+               "GITHUB_RUN_ID": "89", "GITHUB_RUN_ATTEMPT": "1", "DISPATCH_MODE": "binaries"}
+        env["APPROVED_AUTH_POSTURE"] = "trusted_publishing"
+        stage = self.repo / "target/reviewed-binaries"
+
+        def command(*args, success=True, **changes):
+            result = subprocess.run([sys.executable, "-IB", "scripts/release/reviewed_binaries.py", *args],
+                                    cwd=self.repo, env={**env, **changes}, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            if not success and args == ("select",):
+                self.assertFalse(stage.exists())
+            return result.stdout
+
+        def respond(path, data):
+            (folder / path.replace("/", "_")).write_bytes(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+        run = dict(id=89, run_attempt=1, repository={"full_name": repo}, head_repository={"full_name": repo},
+                   path=workflow, event="workflow_dispatch", head_sha=self.sha, head_branch="review",
+                   status="completed", conclusion="success")
+        jobs, artifacts = [], []
+        job_path = "runs/89/attempts/1/jobs?per_page=100"
+        artifact_path = "runs/89/artifacts?per_page=100"
+
+        def bundle(name, job, step, members):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as z:
+                for filename, raw in members.items():
+                    z.writestr(filename, raw)
+            raw = data.getvalue()
+            artifact_id = len(artifacts) + 101
+            respond(f"artifacts/{artifact_id}/zip", raw)
+            jobs.append(dict(id=artifact_id + 10, name=job, run_id=89, run_attempt=1, head_sha=self.sha,
+                             status="completed", conclusion="success", steps=[
+                                 dict(name=step, number=11, status="completed", conclusion="success",
+                                      started_at="2026-11-01T01:59:59-04:00", completed_at="2026-11-01T01:00:02-05:00")]))
+            artifacts.append(dict(id=artifact_id, name=name, size_in_bytes=len(raw), digest="sha256:" + sha256(raw),
+                                  created_at="2026-11-01T06:00:00Z", expires_at="2099-12-01T06:00:00Z", expired=False,
+                                  workflow_run=dict(id=89, head_sha=self.sha)))
+
+        fixtures = self.aggregate_fixtures()
+        self.assert_pass(self.run_workflow("Verify binary identity and checksums"))
+        summary = self.repo / "target/policy/release-binary-smoke.json"
+        for field, value in (("DISPATCH_MODE", "rehearse"), ("GITHUB_EVENT_NAME", "push"),
+                             ("GITHUB_WORKFLOW_SHA", "b" * 40), ("GITHUB_REPOSITORY", "wrong/repo")):
+            command("record", success=False, **{field: value})
+        for ref in ("refs/heads/main", "refs/heads/review", "refs/tags/main", "refs/tags/v0.5.0",
+                    "refs/tags/refs/heads/main", "refs/tags/" + self.sha, "b" * 40):
+            command("record", success=False, GITHUB_WORKFLOW_REF=f"{repo}/{workflow}@" + ref)
+        command("record")
+        identity = dict(schema_version="shipper.release_identity.v1", approved_sha=self.sha, approved_tree=self.tree,
+                        approved_version=VERSION, tag=None, registry="crates-io", approval_record_ref="review",
+                        approval_record_sha="fixture", auth_posture=env["APPROVED_AUTH_POSTURE"],
+                        preflight_authority_policy="require_proven")
+        bundle("release-identity-gate", "Release identity gate", "Retain sanitized identity evidence",
+               {"release-identity.json": json.dumps(identity)})
+        bundle("release-binary-smoke", "Verify release binaries", "Retain packaged executable verification",
+               {summary.name: summary.read_bytes()})
+        runners = {"x86_64-unknown-linux-gnu": "ubuntu-24.04", "x86_64-apple-darwin": "macos-15-intel",
+                   "aarch64-apple-darwin": "macos-15", "x86_64-pc-windows-msvc": "windows-2025"}
+        for target, (archive, _) in fixtures.items():
+            metadata = archive.with_name(archive.name + ".metadata.json")
+            metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "runner": runners[target]}))
+            bundle("shipper-" + target, "Build " + target, "Upload artifact",
+                   {path.name: path.read_bytes() for path in archive.parent.iterdir()})
+
+        respond("runs/89", run)
+        respond(job_path, {"total_count": len(jobs), "jobs": jobs})
+        respond(artifact_path, {"total_count": len(artifacts), "artifacts": artifacts})
+        raw = command("inspect", "--run-id", "89", "--attempt", "1")
+        self.assertEqual(len(json.loads(raw)["assets"]), 16)
+        env["APPROVED_BINARY_SET"] = "89:1:sha256:" + sha256(raw)
+        command("select", success=False, APPROVED_BINARY_SET="89:1:sha256:" + "0" * 64)
+        command("select", success=False, APPROVAL_RECORD_SHA="changed")
+        command("select", success=False, APPROVED_PREFLIGHT_AUTHORITY="public_owners_unverified")
+        command("select", success=False, APPROVED_PREFLIGHT_AUTHORITY="allow_any_gap")
+
+        for path, data, attr, values in [
+            ("runs/89", run, "event", ["push"]),
+            ("runs/89", run, "run_attempt", [2]),
+            ("runs/89", run, "conclusion", ["failure"]),
+            ("runs/89", run, "head_branch", ["different"]),
+            ("runs/89", run, "head_repository", [{"full_name": "fork/release"}]),
+            ("runs/89", run, "head_sha", ["b" * 40]),
+            (job_path, jobs[0]["steps"][0], "conclusion", ["skipped", "failure"]),
+            (job_path, jobs[0]["steps"][0], "number", [0]),
+            (job_path, jobs[0], "run_attempt", [2]),
+            (artifact_path, artifacts[0], "expired", [True]),
+            (artifact_path, artifacts[0], "expires_at", ["2000-01-01T00:00:00Z", "2099-01-01T01:00:00"]),
+            (artifact_path, artifacts[0], "created_at", ["2026-11-01T05:59:50Z"]),
+            (artifact_path, artifacts[0], "digest", [None, "sha256:" + "c" * 64]),
+            (artifact_path, artifacts[0], "id", [artifacts[1]["id"]]),
+            (artifact_path, artifacts[0], "name", [artifacts[1]["name"]]),
+        ]:
+            for value in values:
+                with self.subTest(endpoint=path, field=attr, value=value):
+                    before = data[attr]
+                    data[attr] = value
+                    current = {"runs/89": run, job_path: {"total_count": len(jobs), "jobs": jobs},
+                               artifact_path: {"total_count": len(artifacts), "artifacts": artifacts}}[path]
+                    respond(path, current)
+                    command("inspect", "--run-id", "89", "--attempt", "1", success=False)
+                    data[attr] = before
+                    respond(path, current)
+
+        # A provider digest authenticates a ZIP, not its inner file set.
+        item = artifacts[0]
+        endpoint = f"artifacts/{item['id']}/zip"
+        original_zip = (folder / endpoint.replace("/", "_")).read_bytes()
+        for extra_name in ("../release-identity.json", "unexpected.json", "release-identity.json"):
+            broken = io.BytesIO()
+            with zipfile.ZipFile(broken, "w") as z:
+                z.writestr(extra_name, b'{"tag": null, "tag": "unexpected"}')
+            changed = broken.getvalue()
+            respond(endpoint, changed)
+            respond(artifact_path, {"total_count": len(artifacts), "artifacts": [
+                dict(item, size_in_bytes=len(changed), digest="sha256:" + sha256(changed)), *artifacts[1:]]})
+            command("inspect", "--run-id", "89", "--attempt", "1", success=False)
+        respond(artifact_path, {"total_count": len(artifacts), "artifacts": artifacts})
+        respond(endpoint, original_zip[:-1])
+        command("inspect", "--run-id", "89", "--attempt", "1", success=False)
+        respond(endpoint, original_zip)
+
+        # A second valid build from the same commit can have a different
+        # archive hash even when only the gzip timestamp has changed.
+        original, receipt = fixtures["x86_64-unknown-linux-gnu"]
+        expected = original.read_bytes()
+        original.write_bytes(expected[:4] + bytes([expected[4] ^ 1]) + expected[5:])
+        rebuilt = sha256(original.read_bytes())
+        self.write_receipt(original, dict(receipt, archive_sha256=rebuilt))
+        original.with_name(original.name + ".sha256").write_text(f"{rebuilt} *{original.name}\n")
+        self.assert_pass(self.run_workflow("Verify binary identity and checksums"))
+        self.assertIn(rebuilt, summary.read_text())
+        # Selection must still consume the earlier approved bytes.
+        command("select")
+        staged = stage / original.name
+        self.assertEqual(staged.read_bytes(), expected)
+        self.assertEqual((stage / "reviewed-binaries.json").read_bytes(), raw)
+        command("verify")
+        extra = stage / "shipper-surprise.zip"
+        extra.write_bytes(expected)
+        command("verify", success=False)
+        extra.unlink()
+        staged.write_bytes(original.read_bytes())
+        command("verify", success=False)
+        staged.unlink()
+        command("verify", success=False)
 
 
 class SourceIdentityProof(unittest.TestCase):

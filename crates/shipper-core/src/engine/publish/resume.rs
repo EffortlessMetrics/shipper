@@ -8,6 +8,34 @@ use crate::types::{
     EventType, PackageProgress, PackageState, PlannedPackage, PublishEvent, RuntimeOptions,
 };
 
+/// Admission and finalization must agree on the scheduler's selected scope.
+/// A parallel target selects its entire dependency level.
+pub(in crate::engine) fn selected_package_keys(
+    plan: &crate::types::ReleasePlan,
+    resume_from: Option<&str>,
+    parallel: bool,
+) -> Result<std::collections::BTreeSet<String>> {
+    let key = |package: &crate::types::PlannedPackage| {
+        crate::runtime::execution::pkg_key(&package.name, &package.version)
+    };
+    Ok(if parallel {
+        let levels = plan.group_by_levels();
+        let start = crate::engine::parallel::parallel_resume_start_level(&levels, resume_from)
+            .ok_or_else(|| anyhow::anyhow!("validated resume target has no publish level"))?;
+        levels
+            .iter()
+            .skip(start)
+            .flat_map(|level| level.packages.iter().map(key))
+            .collect()
+    } else {
+        plan.packages
+            .iter()
+            .skip_while(|package| resume_from.is_some_and(|name| package.name != name))
+            .map(key)
+            .collect()
+    })
+}
+
 pub(in crate::engine) enum ResumeGate {
     Publish,
     Skip,
@@ -58,21 +86,28 @@ pub(in crate::engine) fn record_terminal_resume_skip_event(
     events_path: &std::path::Path,
     event_log: &mut events::EventLog,
 ) -> Result<()> {
+    event_log.record(terminal_resume_skip_event(progress, pkg_label));
+    event_log.write_to_file(events_path)?;
+    event_log.clear();
+    Ok(())
+}
+
+pub(super) fn terminal_resume_skip_event(
+    progress: &PackageProgress,
+    pkg_label: &str,
+) -> PublishEvent {
     let short = short_state(&progress.state);
 
     // #125: explicitly record resume's "state already terminal, trusting it"
     // decision so events.jsonl stays legible even though historical receipt
     // shape excludes already-terminal packages in the resume path.
-    event_log.record(PublishEvent {
+    PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PackageSkipped {
             reason: format!("resume: state already {short}"),
         },
         package: pkg_label.to_string(),
-    });
-    event_log.write_to_file(events_path)?;
-    event_log.clear();
-    Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -322,54 +357,46 @@ mod tests {
 
     // ---- record_terminal_resume_skip_event ----
 
-    #[test]
-    fn record_terminal_resume_skip_event_persists_package_skipped() {
+    #[track_caller]
+    fn assert_persisted_skip(state: PackageState, expected_reason: &str) {
         let dir = TempDir::new().expect("tempdir");
         let events_path = dir.path().join("events.jsonl");
         let mut event_log = events::EventLog::new();
-
         record_terminal_resume_skip_event(
-            &progress(PackageState::Published),
+            &progress(state),
             "a@1.2.3",
             &events_path,
             &mut event_log,
         )
         .expect("write events");
 
-        // Event was persisted and cleared from the in-memory log.
-        let contents = std::fs::read_to_string(&events_path).expect("read events");
-        assert!(!contents.is_empty(), "events file should be written");
         assert!(
-            contents.contains("PackageSkipped") || contents.contains("package_skipped"),
-            "expected PackageSkipped event, got: {contents}"
+            event_log.all_events().is_empty(),
+            "flush must clear buffered events"
         );
-        assert!(
-            contents.contains("a@1.2.3"),
-            "event should carry the package label"
-        );
+        let log = events::EventLog::read_from_file(&events_path).expect("read events");
+        let [event] = log.all_events() else {
+            panic!("expected one persisted skip");
+        };
+        assert_eq!(event.package, "a@1.2.3");
+        let EventType::PackageSkipped { reason } = &event.event_type else {
+            panic!("unexpected event: {:?}", event.event_type);
+        };
+        assert_eq!(reason, expected_reason);
+    }
+
+    #[test]
+    fn record_terminal_resume_skip_event_persists_package_skipped() {
+        assert_persisted_skip(PackageState::Published, "resume: state already published");
     }
 
     #[test]
     fn record_terminal_resume_skip_event_writes_skipped_reason_with_state_short_form() {
-        let dir = TempDir::new().expect("tempdir");
-        let events_path = dir.path().join("events.jsonl");
-        let mut event_log = events::EventLog::new();
-
-        record_terminal_resume_skip_event(
-            &progress(PackageState::Skipped {
-                reason: "irrelevant".into(),
-            }),
-            "a@1.2.3",
-            &events_path,
-            &mut event_log,
-        )
-        .expect("write events");
-
-        // The reason in the recorded event should include "resume: state already <short-state>"
-        let contents = std::fs::read_to_string(&events_path).expect("read events");
-        assert!(
-            contents.contains("resume: state already"),
-            "expected resume-skip reason prefix, got: {contents}"
+        assert_persisted_skip(
+            PackageState::Skipped {
+                reason: "prior reason".into(),
+            },
+            "resume: state already skipped",
         );
     }
 }

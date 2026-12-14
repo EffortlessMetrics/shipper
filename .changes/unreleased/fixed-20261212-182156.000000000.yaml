@@ -1,0 +1,6 @@
+kind: fixed
+body: Isolate ordinary preflight diagnostics when a publication has retained evidence. Preserve the original stop marker and refuse rehearsal over a stopped or unfinished run.
+time: 2026-12-12T18:21:56Z
+custom:
+  Audience: Mixed
+  Importance: Detailed

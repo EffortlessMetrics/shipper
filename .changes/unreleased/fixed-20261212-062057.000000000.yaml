@@ -1,0 +1,7 @@
+kind: fixed
+body: Require a matching crate name and version for sparse-index readiness and reconciliation. Entries for workspace peers cannot prove publication or absence through HTTP, cached data or a local mirror.
+time: 2026-12-12T06:20:57Z
+custom:
+  Audience: Mixed
+  Importance: Detailed
+  PR: 504

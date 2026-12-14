@@ -58,10 +58,24 @@ The effective registry is resolved before Shipper selects publishable packages
 or computes the plan ID. Values in `[registry]` apply unless the corresponding
 `--registry` or `--api-base` option overrides them. Configuration loaded from the
 workspace root also applies when `--manifest-path` points to a member crate.
-Equivalent configuration and CLI registry values produce the same plan.
+Repeating the same API for the same registry keeps its configured sparse
+index. The built-in `crates-io` target uses `https://index.crates.io` even
+when you spell out `--api-base https://crates.io`. A different explicit API
+also becomes the index endpoint for a custom target. For separate endpoints,
+set both in the configuration and check the resulting `shipper plan --format json`.
+Use the original API spelling for recovery. The plan ID still includes that
+exact text, even when equivalent host or trailing-slash spellings resolve to
+the same sparse index.
 
 For a registry catalog, select entries with `--registries NAME` or
-`--all-registries`; declaring entries alone does not select them. `plan` and
+`--all-registries`. Declaring entries alone does not select them. Use
+distinct, nonempty names in a comma-separated list. Every custom name must
+appear in `[[registries.registries]]`. An explicit `crates-io` name uses the
+built-in entry if the catalog omits it. `--all-registries` requires a nonempty
+catalog and cannot be combined with a list. For plan, preflight, status,
+doctor, publish and resume, omit both `--registry` and `--api-base` when
+using a catalog selector. Rehearsal keeps the live plan and uses a catalog
+entry as the alternate target. `plan` and
 `preflight` accept one effective target per invocation. Run them with
 `--registries NAME` for each target before publishing to several registries.
 Each publish/resume target uses its own registry-eligible package graph and
@@ -74,13 +88,16 @@ subdirectory.
 
 ```toml
 [policy]
-# Publishing policy: safe (verify+strict), balanced (verify when needed), or fast (no verify)
+# Choose safe, balanced or fast. Configure strict ownership separately.
 mode = "safe"
 ```
 
-- **safe** (default): Run verify with strict checks. Recommended for production.
-- **balanced**: Run verify only when needed. Good balance of speed and safety.
-- **fast**: No verify. Fastest option, but carries risk of publishing broken packages.
+- **safe** (default) honors configured verification and readiness. It checks
+  ownership unless skipped. Strict ownership must be enabled separately.
+- **balanced** keeps configured verification and readiness but skips ownership
+  checks.
+- **fast** skips preflight dry runs, ownership checks and readiness polling.
+  Reserve it for disposable test registries.
 
 ### Verify Mode
 
@@ -132,9 +149,13 @@ Readiness checks ensure your published packages are visible on the registry befo
 
 **Readiness Methods:**
 
-- **api** (default): Check crates.io HTTP API. Fast and usually reliable.
-- **index**: Check the sparse index. Slower but more accurate, as it directly verifies the crate index entry.
-- **both**: Check both methods. Slowest but most reliable. Use `prefer_index` to prioritize index checks.
+- **api** (default) checks the registry HTTP API.
+- **index** checks the sparse index after an upload.
+- **both** accepts visibility from either source and requires both to confirm absence in the same poll. Use `prefer_index` to query the index first.
+
+With readiness enabled, `index` and `both` also check the index alongside the API
+before pending or retryable uploads, including after backoff. An inconclusive
+result stops the attempt. See [readiness checking](readiness.md).
 
 > **Note:** `prefer_index` and `index_path` are config-file-only settings with no corresponding CLI flags.
 
@@ -156,10 +177,12 @@ Controls how many lines of stdout/stderr are captured for each publish attempt. 
 timeout = "1h"
 ```
 
-Shipper holds an exclusive operating-system guard for cooperating publishers
-and cleanup commands. Its sidecar (`lock.guard`, or `lock_<workspace-hash>.guard`)
-is persistent; do not delete it to force acquisition. The JSON lock record
-remains readable holder metadata, and its age does not establish ownership.
+Shipper holds the directory-wide `lock.guard` for cooperating publishers
+and cleanup commands, including when their workspace roots differ. It also
+holds the selected and existing `lock_<workspace-hash>.guard` sidecars for
+legacy compatibility. Every guard is persistent; do not delete one to force
+acquisition. The JSON lock record remains readable holder metadata, and its
+age does not establish ownership.
 
 After acquiring the guard, Shipper can recover an abandoned same-host record
 from the current ownership protocol. Legacy records additionally need positive
@@ -172,8 +195,11 @@ any noncooperating legacy or foreign publisher is quiescent. It cannot steal an
 active OS guard or a positively observed live legacy holder, and does not
 bypass retained-state admission or authorize another upload. `shipper clean`
 holds the same guard throughout deletion and leaves the guard sidecar in place.
-These guarantees require cooperating processes using the same lock key on a
-filesystem with supported OS locking; they do not establish distributed or
+These guarantees require cooperating current processes reaching the same
+directory guard on a filesystem with supported OS locking. Stop all older
+writers before upgrading a shared directory: an unaware older binary could
+create a new workspace key after discovery, so concurrent mixed-version
+writing is unsupported. These guards do not establish distributed or
 network-filesystem exclusion.
 
 ### Retry
@@ -321,7 +347,7 @@ The `--policy fast` flag will override the config file and use `fast` mode.
 schema_version = "shipper.config.v1"
 
 [policy]
-# Publishing policy: safe (verify+strict), balanced (verify when needed), or fast (no verify)
+# Choose safe, balanced or fast. Configure strict ownership separately.
 mode = "safe"
 
 [verify]

@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep every --package selection before and after the command. Reject repeated single-value global options before a wrapper can silently change a release target, evidence directory or policy.
+time: 2026-12-12T19:52:40Z
+custom:
+  Audience: Operators
+  Importance: Detailed

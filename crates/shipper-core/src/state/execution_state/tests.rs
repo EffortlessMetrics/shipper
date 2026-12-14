@@ -281,6 +281,41 @@ fn load_receipt_migrates_v1_to_v2() {
 }
 
 #[test]
+fn load_receipt_recovers_only_implicit_v040_partial_outcomes() -> Result<()> {
+    use shipper_types::ExecutionResult;
+
+    let dir = tempdir()?;
+    let path = receipt_path(dir.path());
+    let mut receipt = sample_receipt();
+    receipt.environment.shipper_version = "0.4.0".into();
+    receipt.packages[0].state = PackageState::Pending;
+    receipt.packages[0].attempts = 0;
+    let mut raw = serde_json::to_value(&receipt)?;
+    let read = |value: &serde_json::Value| -> Result<ExecutionResult> {
+        let bytes = serde_json::to_vec(value)?;
+        fs::write(&path, &bytes)?;
+        let result = load_receipt(dir.path())?
+            .context("receipt")?
+            .execution_result;
+        assert_eq!(migrate_receipt(&path)?.execution_result, result);
+        assert_eq!(fs::read(&path)?, bytes, "never rewrite retained evidence");
+        Ok(result)
+    };
+    assert_eq!(
+        read(&raw)?,
+        ExecutionResult::Success,
+        "explicit result wins"
+    );
+    raw.as_object_mut()
+        .context("receipt object")?
+        .remove("execution_result");
+    assert_eq!(read(&raw)?, ExecutionResult::PartialFailure);
+    raw["environment"]["shipper_version"] = "0.5.0".into();
+    assert_eq!(read(&raw)?, ExecutionResult::Success);
+    Ok(())
+}
+
+#[test]
 fn load_receipt_loads_v2_directly() {
     let td = tempdir().expect("tempdir");
     let dir = td.path().join("out");

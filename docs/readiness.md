@@ -14,65 +14,56 @@ Readiness checking is especially important for:
 
 ## Readiness Methods
 
-Shipper supports three readiness verification methods:
+| Method | After upload or during reconciliation | Before starting pending or retryable work |
+|--------|--------------------------------------|--------------------------------------------|
+| `api` (default) | Query the registry API. | Stop before the first upload if the API gives no HTTP response. Other errors follow the policy below. |
+| `index` | Read the version entry in the sparse index. | Check the index first and keep the API safeguard. |
+| `both` | Check the API and the sparse index, in the configured order. | Check both sources in that order. |
 
-| Method | Speed | Accuracy | Use Case |
-|--------|-------|----------|----------|
-| **API** | Fast | Good | Default choice for most users |
-| **Index** | Slower | High | When API is unreliable or slow |
-| **Both** | Slowest | Highest | Critical production publishes |
+### Interpreting registry evidence
 
-### API Method (Default)
+When checking two sources, a positive result from **either** source is enough.
+For example, if the API returns a 404 while the index already lists the version,
+Shipper skips that upload. A positive result can end the poll immediately.
+To establish absence, **both** sources must confirm absence in the same poll.
 
-Queries the registry's HTTP API to check if the crate version exists.
+With readiness enabled and `index` or `both` selected, Shipper also makes this
+two-source check before retrying after backoff or on an explicit retry after
+repairing a permanent failure. If index-only reconciliation reports an
+ambiguous upload absent, Shipper checks both sources before starting a new
+attempt. A permanent failure never schedules an automatic retry. The
+API-only mode retains its previous behavior for an explicit retry of a
+permanent failure, which can start Cargo directly.
 
-**Advantages:**
-- Fast - typically completes in seconds
-- Low overhead
-- Works well for most registries
+The indexed precheck makes one immediate
+poll without waiting for the post-upload polling budget. If neither source
+confirms the version and one is unavailable or malformed, Shipper stops before
+starting another Cargo attempt. Check the registry and the freshness of any
+configured mirror. Inspect the retained run with `shipper status --durable`.
+An ordinary refusal can release the lock without completing a receipt. In
+that case durable status may report unknown liveness. Inspect the events
+and confirm that no publisher is active before proceeding. A returned
+precheck error does not by itself prove that a retry is safe.
 
-**Disadvantages:**
-- May have propagation delays
-- API rate limits may apply
+Keep the same registry, state directory and readiness settings on resume.
+For example, if you selected `--readiness-method both` on the command line,
+repeat that option. A bare resume can fall back to the API-only default.
+The same rules apply to sequential and parallel execution.
 
-```bash
-# Use API-based readiness (default)
-shipper publish --readiness-method api
-```
+Ambiguous uploads and retained successful Cargo uploads have their own
+[reconciliation rules](INVARIANTS.md#unknown-observations-cannot-authorize-another-upload).
+Disabling readiness or using a policy that disables polling preserves the
+single API precheck for pending and retryable work.
 
-### Index Method
-
-Checks the sparse index for the crate version entry.
-
-**Advantages:**
-- More accurate - directly verifies the crate index
-- Less affected by API rate limits
-- Better for large registries
-- **Fast performance** - Shipper uses ETag-based disk caching to avoid redundant downloads when polling
-
-**Disadvantages:**
-- Slower than API for the *first* check (requires downloading index file)
-- More initial network overhead
-
-```bash
-# Use index-based readiness
-shipper publish --readiness-method index
-```
-
-### Both Method
-
-Verifies using both API and index methods for maximum reliability.
-
-**Advantages:**
-- Highest reliability - confirms through multiple sources
-- Reduces false positives/negatives
-
-**Disadvantages:**
-- Slowest - performs both checks
-- Highest network overhead
+For this API-only check, a pending package with an available first attempt
+stays pending if the request gets no HTTP response. Restore registry access
+and inspect the journal before resuming. No attempt is spent. A 404 permits
+the upload and a 200 skips it. Other HTTP statuses still produce a warning
+and leave the retry policy in effect. Retained retryable failures also keep
+that policy on transport errors. A zero attempt limit still produces a
+partial receipt for pending work.
 
 ```bash
-# Use both methods for maximum reliability
 shipper publish --readiness-method both
 ```
 
@@ -92,7 +83,7 @@ prefer_index = true
 [readiness]
 # Enable readiness checks (wait for registry visibility after publish)
 enabled = true
-# Method for checking version visibility: api (fast), index (slower, more accurate), both (slowest, most reliable)
+# With "both", either API or index can confirm a version. Both must confirm absence.
 method = "api"
 # Initial delay before first poll
 initial_delay = "1s"
@@ -226,7 +217,16 @@ actual_delay = delay * (1 ± jitter_factor)
 1. Use API-based readiness instead: `--readiness-method api`
 2. Use both methods: `--readiness-method both` (set `prefer_index = false` in `.shipper.toml` to prioritize API)
 3. Increase the timeout to allow index propagation
-4. Manually update the index: `cargo update`
+4. Check mirror freshness or wait for propagation. Keep the reviewed lockfile unchanged.
+
+### Issue: Index records do not match the crate
+
+For HTTP, cached and local sparse-index data, each record needs a `name` and
+a valid Cargo `vers`. Check the spelling and case of the crate name. A local
+`index_path` selects one file. A file for one workspace member cannot prove
+that a second member is present or absent, even if both share a version.
+Use a registry with a sparse-index endpoint for each member or omit the local
+override. Keep the reviewed registry selection and lockfile unchanged.
 
 ### Issue: Custom index path not found
 
@@ -306,7 +306,7 @@ enabled = false
 
 1. **Always enable readiness checks for workspaces** - Prevents dependency failures
 2. **Use API method for speed in most cases** - Fast and reliable enough for most users
-3. **Use Both method for critical publishes** - Maximum reliability for production
+3. **Use both for critical publishes** - Require consistent negative evidence before retrying
 4. **Adjust timeout based on registry performance** - Some registries are slower than others
 5. **Monitor readiness check times** - Use `shipper inspect-events` to track performance
 6. **Use jitter to avoid thundering herd** - Especially important for CI/CD with multiple jobs

@@ -59,13 +59,61 @@ pub fn contains_version(content: &str, version: &str) -> bool {
 /// at the transport boundary.
 /// The permissive [`contains_version`] helper retains its existing contract.
 pub fn observe_version(content: &str, version: &str) -> Result<bool, InvalidIndexObservation> {
+    observe_records(content, version, |line| {
+        serde_json::from_str::<SparseIndexEntry>(line)
+            .ok()
+            .map(|entry| entry.vers)
+    })
+}
+
+/// Observe a specific crate and version in a Cargo sparse-index response.
+///
+/// A row for a different crate, or a row without a name, cannot establish
+/// presence or absence. A valid matching name and version still establishes
+/// presence if another row is unreadable. Callers that have already scoped
+/// the data to one crate can continue to use [`observe_version`].
+///
+/// ```
+/// use shipper_sparse_index::observe_crate_version;
+///
+/// let index = r#"{"name":"demo","vers":"1.0.0"}"#;
+/// assert_eq!(observe_crate_version(index, "demo", "1.0.0"), Ok(true));
+/// assert_eq!(observe_crate_version(index, "demo", "2.0.0"), Ok(false));
+/// assert!(observe_crate_version(index, "peer", "1.0.0").is_err());
+/// ```
+pub fn observe_crate_version(
+    content: &str,
+    crate_name: &str,
+    version: &str,
+) -> Result<bool, InvalidIndexObservation> {
+    #[derive(Deserialize)]
+    struct NamedEntry {
+        name: String,
+        vers: String,
+    }
+    observe_records(content, version, |line| {
+        // Serde also accepts positional arrays for a derived struct.
+        // Cargo index rows require an object with named fields.
+        if !line.trim_start().starts_with('{') {
+            return None;
+        }
+        let entry = serde_json::from_str::<NamedEntry>(line).ok()?;
+        (entry.name == crate_name).then_some(entry.vers)
+    })
+}
+
+fn observe_records(
+    content: &str,
+    version: &str,
+    parse: impl Fn(&str) -> Option<String>,
+) -> Result<bool, InvalidIndexObservation> {
     let mut records = 0;
     let mut invalid = false;
     for line in content.lines().filter(|line| !line.trim().is_empty()) {
         records += 1;
-        match serde_json::from_str::<SparseIndexEntry>(line) {
-            Ok(entry) if semver::Version::parse(&entry.vers).is_ok() => {
-                if entry.vers == version {
+        match parse(line) {
+            Some(vers) if semver::Version::parse(&vers).is_ok() => {
+                if vers == version {
                     return Ok(true);
                 }
             }
@@ -94,6 +142,33 @@ impl std::error::Error for InvalidIndexObservation {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_observations_require_matching_crate_and_version() {
+        let absent = r#"{"name":"demo","vers":"0.9.0"}"#;
+        let present = r#"{"name":"demo","vers":"1.0.0"}"#;
+        let observe = |body: &str| observe_crate_version(body, "demo", "1.0.0");
+        assert_eq!(observe(absent), Ok(false));
+        assert_eq!(observe(&format!("   {present}")), Ok(true));
+        for other in [
+            r#"["demo","1.0.0"]"#,
+            r#"["demo","0.9.0"]"#,
+            r#"{"name":"peer","vers":"1.0.0"}"#,
+            r#"{"name":"peer","vers":"0.9.0"}"#,
+            r#"{"name":"Demo","vers":"1.0.0"}"#,
+            r#"{"name":null,"vers":"1.0.0"}"#,
+            r#"{"vers":"1.0.0"}"#,
+            r#"{"name":"demo","vers":"bad"}"#,
+        ] {
+            assert_eq!(observe(other), Err(InvalidIndexObservation));
+            assert_eq!(
+                observe(&format!("{absent}\n{other}")),
+                Err(InvalidIndexObservation)
+            );
+            assert_eq!(observe(&format!("{other}\n{present}")), Ok(true));
+        }
+        assert_eq!(observe_version(r#"{"vers":"1.0.0"}"#, "1.0.0"), Ok(true));
+    }
 
     #[test]
     fn observe_version_distinguishes_valid_absence_from_unreadable_records() {

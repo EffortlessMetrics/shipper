@@ -17,6 +17,7 @@ use super::windows::{CLEANUP_ALLOWANCE, Fault, run_supervised, spawn_in_job, wit
 const FIXTURE: &str = "ops::process::timeout::windows_tests::windows_fixture";
 const PROBE: &str = "ops::process::timeout::windows_tests::windows_probe";
 const CHILD_MODE: &str = "SHIPPER_WINDOWS_SUPERVISOR_TEST_CHILD";
+const PROBE_STAGE: &str = "SHIPPER_WINDOWS_SUPERVISOR_TEST_STAGE";
 const SIBLING_MODE: &str = "sibling";
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CLEANUP: Duration = Duration::from_secs(3);
@@ -50,6 +51,7 @@ fn fixture(
     timeout: Duration,
     capture: CaptureMode,
 ) -> CapturedCommandOutput {
+    eprintln!("starting {mode} with {timeout:?} timeout");
     fs::write(dir.join("mode"), mode).unwrap();
     run_supervised(
         test_exe().to_str().unwrap(),
@@ -87,6 +89,7 @@ fn descendant_is_gone(dir: &Path) -> bool {
 fn process_resources() -> (usize, usize) {
     // Read the resource counts of this probe while it remains alive. The
     // outer watcher also bounds the diagnostic subprocess.
+    eprintln!("sampling probe handles and threads");
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
@@ -160,6 +163,17 @@ fn windows_fixture() {
 #[serial_test::serial]
 #[ignore = "the watchdog launches this probe in a separate process"]
 fn windows_probe() {
+    let stage = std::env::var(PROBE_STAGE).unwrap();
+    match stage.as_str() {
+        "capture" => check_capture(),
+        "resources" => check_resources(),
+        "cleanup" => check_cleanup(),
+        _ => panic!("unexpected probe stage {stage}"),
+    }
+    eprintln!("completed Windows probe {stage}");
+}
+
+fn check_capture() {
     let root = tempfile::tempdir().unwrap();
     let tail = CaptureMode::PublishTail(8);
     let full = CaptureMode::Full;
@@ -198,6 +212,13 @@ fn windows_probe() {
     runtime.block_on(async {
         assert_clean(&fixture(root.path(), "quiet0", TEST_TIMEOUT, tail), 0);
     });
+}
+
+fn check_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let tail = CaptureMode::PublishTail(8);
+    // Initialize process-wide facilities before taking the baseline.
+    assert_clean(&fixture(root.path(), "quiet0", TEST_TIMEOUT, tail), 0);
     let before = process_resources();
     for _ in 0..20 {
         assert_clean(&fixture(root.path(), "quiet0", TEST_TIMEOUT, tail), 0);
@@ -208,7 +229,11 @@ fn windows_probe() {
         assert!(descendant_is_gone(dir.path()));
     }
     assert_eq!(process_resources(), before);
+}
 
+fn check_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let tail = CaptureMode::PublishTail(8);
     // The sibling holds its own exclusive handle for the duration of every
     // destructive branch. Its process handle remains with this test only.
     let sibling_dir = tempfile::tempdir().unwrap();
@@ -392,6 +417,15 @@ impl Drop for Sibling {
 #[test]
 #[serial_test::serial]
 fn bounded_windows_supervision_has_an_external_watchdog() {
+    // Repeated process launches and PowerShell accounting must not consume
+    // the cleanup and interruption probe's deadline. Each stage has its
+    // own outer job and fixed deadline, even if the last stage ran slowly.
+    for stage in ["capture", "resources", "cleanup"] {
+        external_probe(stage);
+    }
+}
+
+fn external_probe(stage: &str) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("probe.log");
     let log = fs::File::create(&path).unwrap();
@@ -401,19 +435,27 @@ fn bounded_windows_supervision_has_an_external_watchdog() {
     let mut command = windows_spawn::Command::new(test_exe());
     command
         .args(fixture_args(PROBE))
+        .env(PROBE_STAGE, stage)
         .stdin(windows_spawn::Stdio::null())
         .stdout(windows_spawn::Stdio::from(log.try_clone().unwrap()))
         .stderr(windows_spawn::Stdio::from(log));
     let mut child = spawn_in_job(&outer_job, command).unwrap();
-    let deadline = Instant::now() + OUTER_WATCHDOG;
+    let started = Instant::now();
+    let deadline = started + OUTER_WATCHDOG;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{}", fs::read_to_string(&path).unwrap());
+            let log = fs::read_to_string(&path).unwrap();
+            let marker = format!("completed Windows probe {stage}");
+            assert!(
+                status.success() && log.lines().any(|line| line == marker),
+                "Windows {stage} probe failed or did not run: {log}"
+            );
+            eprintln!("verified Windows {stage} in {:?}", started.elapsed());
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Windows supervisor exceeded the external watchdog: {}",
+            "Windows {stage} probe exceeded its {OUTER_WATCHDOG:?} watchdog: {}",
             fs::read_to_string(&path).unwrap_or_default()
         );
         thread::sleep(Duration::from_millis(15));

@@ -21,6 +21,10 @@ mod resume_scope;
 #[path = "e2e_publish/retained_admission.rs"]
 mod retained_admission;
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -176,40 +180,8 @@ fn fake_cargo_bin_path(bin_dir: &Path) -> String {
     }
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 struct BoundedTestRegistry {
@@ -276,7 +248,12 @@ fn spawn_bounded_registry(statuses: Vec<u16>, expected_requests: usize) -> Bound
                 .copied()
                 .or_else(|| statuses.last().copied())
                 .unwrap_or(404);
-            let response = Response::from_string("{}")
+            let body = if req.url().ends_with("/owners") {
+                r#"{"users":[]}"#
+            } else {
+                "{}"
+            };
+            let response = Response::from_string(body)
                 .with_status_code(StatusCode(status))
                 .with_header(
                     Header::from_bytes("Content-Type", "application/json").expect("header"),
@@ -566,6 +543,7 @@ fn single_crate_publish_creates_state_and_receipt() {
 
     let state_dir = td.path().join(".shipper");
 
+    let publish_log = td.path().join("cargo.log");
     let output = loopback_shipper_cmd()
         .timeout(Duration::from_secs(20))
         .arg("--manifest-path")
@@ -585,6 +563,8 @@ fn single_crate_publish_creates_state_and_receipt() {
         .env("PATH", &new_path)
         .env("REAL_CARGO", &real_cargo)
         .env("SHIPPER_CARGO_BIN", &fake_cargo)
+        .env("SHIPPER_FAKE_PUBLISH_LOG", &publish_log)
+        .env("CARGO_REGISTRY_DEFAULT", "other-registry")
         .env("SHIPPER_FAKE_PUBLISH_EXIT", "0")
         .assert()
         .success()
@@ -642,6 +622,27 @@ fn single_crate_publish_creates_state_and_receipt() {
     assert!(
         receipt.get("finished_at").is_some(),
         "receipt should have finished_at"
+    );
+
+    // A different Cargo default must never retarget the recorded attempt.
+    let invocations = read_publish_log(&publish_log);
+    assert_eq!(invocations.len(), 1);
+    let command = format!("cargo {}", invocations[0].trim());
+    assert_eq!(
+        command,
+        "cargo publish -p demo --registry crates-io --allow-dirty"
+    );
+    assert_eq!(receipt["registry"]["name"], "crates-io");
+    let events = fs::read_to_string(state_dir.join("events.jsonl")).expect("read events");
+    let attempts = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("event"))
+        .filter(|event| event["event_type"]["type"] == "package_attempted")
+        .collect::<Vec<_>>();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0]["event_type"]["command"],
+        "cargo publish -p demo --registry crates-io"
     );
 
     registry.join();
@@ -1035,35 +1036,123 @@ fn publish_non_git_workspace_emits_typed_json_error() {
 
 #[test]
 fn publish_unreachable_registry_emits_typed_json_error() {
+    for parallel in [false, true] {
+        assert_first_registry_transport_failure(parallel);
+    }
+}
+
+fn assert_first_registry_transport_failure(parallel: bool) {
     let td = tempdir().expect("tempdir");
     create_single_crate_workspace(td.path());
     let state_dir = td.path().join("state-unreachable");
-    let output = loopback_shipper_cmd()
+    let (new_path, real_cargo, fake_cargo) = setup_fake_cargo(td.path());
+    let publish_log = td.path().join("cargo-publish.log");
+    // Accept the exact version request, then close without an HTTP status.
+    // A returned 500 and a transport failure have distinct retry policies.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind registry");
+    listener.set_nonblocking(true).expect("nonblocking accept");
+    let base = format!("http://{}/token", listener.local_addr().expect("address"));
+    let handler = thread::spawn(move || {
+        use std::io::{BufRead, BufReader, ErrorKind};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept registry request: {error}"),
+            }
+        };
+        stream
+            .set_nonblocking(false)
+            .expect("blocking request read");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .expect("bounded read");
+        let mut request_line = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut request_line)
+            .expect("read request");
+        assert_eq!(
+            request_line,
+            "GET /token/api/v1/crates/demo/0.1.0 HTTP/1.1\r\n"
+        );
+        stream
+            .shutdown(std::net::Shutdown::Both)
+            .expect("close without responding");
+    });
+    let mut cmd = loopback_shipper_cmd();
+    if parallel {
+        cmd.args(["--parallel", "--max-concurrent", "2"]);
+    }
+    let output = cmd
+        .args(["--max-attempts", "1", "--readiness-timeout", "0ms"])
         .timeout(Duration::from_secs(20))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
-        .arg("http://127.0.0.1:9")
+        .arg(base)
         .arg("--allow-dirty")
         .arg("--skip-ownership-check")
-        .arg("--verify-timeout")
-        .arg("0ms")
+        .args(["--verify-timeout", "0ms"])
         .arg("--state-dir")
         .arg(&state_dir)
         .arg("--quiet")
         .arg("--format")
         .arg("json")
         .arg("publish")
+        .env("PATH", new_path)
+        .env("REAL_CARGO", real_cargo)
+        .env("SHIPPER_CARGO_BIN", fake_cargo)
+        .env("SHIPPER_FAKE_PUBLISH_LOG", &publish_log)
+        .env("SHIPPER_FAKE_PUBLISH_EXIT", "1")
         .env("CARGO_REGISTRY_TOKEN", "EARLY_ERROR_SECRET")
         .assert()
         .get_output()
         .clone();
+    handler.join().expect("registry lookup");
+    assert!(read_publish_log(&publish_log).is_empty());
     let report = assert_publish_early_error_json(&output, "registry_unreachable", &state_dir);
     assert_eq!(
         report["next_action"]["kind"].as_str(),
         Some("stop_and_investigate")
     );
+    let guidance = report["next_action"]["reason"]
+        .as_str()
+        .expect("recovery advice");
+    assert!(guidance.contains("--readiness-method api"));
+    assert!(!guidance.contains("index"));
     assert!(!state_dir.join("receipt.json").exists());
+    assert!(!state_dir.join("reconciliation.json").exists());
+    let state = shipper_core::state::execution_state::load_state(&state_dir)
+        .expect("read execution state")
+        .expect("pending state");
+    let progress = &state.packages["demo@0.1.0"];
+    assert_eq!(progress.state, shipper_types::PackageState::Pending);
+    assert_eq!(progress.attempts, 0);
+    assert!(state.attempt_history.is_empty());
+    let journal =
+        shipper_core::state::events::EventLog::read_from_file(&state_dir.join("events.jsonl"))
+            .expect("read events");
+    assert!(journal.all_events().iter().any(|event| matches!(
+        event.event_type,
+        shipper_types::EventType::PackageStarted { .. }
+    )));
+    assert!(
+        journal.all_events().iter().all(|event| matches!(
+            event.event_type,
+            shipper_types::EventType::ExecutionStarted
+                | shipper_types::EventType::PlanCreated { .. }
+                | shipper_types::EventType::RegistryPolicyApplied { .. }
+                | shipper_types::EventType::AuthEvidenceRecorded { .. }
+                | shipper_types::EventType::PackageStarted { .. }
+        )),
+        "unexpected journal entries: {:?}",
+        journal.all_events()
+    );
 }
 
 #[test]
@@ -1751,6 +1840,20 @@ index_base = "{beta}"
         .expect("alpha registry completion");
     beta.finish(Duration::from_secs(2))
         .expect("beta registry completion");
+}
+
+#[test]
+#[should_panic(expected = "mock registry request count mismatch")]
+fn registry_join_rejects_a_missing_request() {
+    spawn_registry(vec![200], 1).join();
+}
+
+#[test]
+#[should_panic(expected = "mock registry request count mismatch")]
+fn registry_join_rejects_a_request_when_none_were_expected() {
+    let registry = spawn_registry(vec![200], 0);
+    send_registry_request(&registry.base_url).expect("unexpected request still gets a response");
+    registry.join();
 }
 
 #[test]

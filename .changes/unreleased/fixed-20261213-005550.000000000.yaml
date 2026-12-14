@@ -1,0 +1,6 @@
+kind: fixed
+body: Run the architecture guard and static test analysis on hosted runners in shipper-swarm. Check runner labels and imports even without ripgrep, and flag incomplete analysis reports.
+time: 2026-12-13T00:55:50Z
+custom:
+  Audience: Maintainers
+  Importance: Detailed

@@ -1,0 +1,7 @@
+kind: security
+body: Omit credential contents from Cargo file parse errors and AuthInfo debug output. Keep line numbers for malformed files and mask multi-byte tokens without panicking.
+time: 2026-12-12T03:37:00Z
+custom:
+  Audience: Mixed
+  Importance: Headline
+  PR: 498

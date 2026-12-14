@@ -1,0 +1,6 @@
+kind: fixed
+body: Make operator guides distinguish public owners metadata and skipped checks from proof, require an explicitly approved authority-gap policy, and use correlated durable status instead of incomplete event comparisons.
+time: 2026-12-12T19:17:43Z
+custom:
+  Audience: Operators
+  Importance: Detailed

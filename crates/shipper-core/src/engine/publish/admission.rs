@@ -1,11 +1,11 @@
 //! Read retained publication authority before any new execution effects.
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::receipt_history::PriorReceipt;
 use crate::cli_bridge::{RunLiveness, RunObservation};
 use crate::engine::{
     PublishAdmissionError, PublishCleanupIncompleteError, reject_exhausted_resume_retry_ceiling,
@@ -15,7 +15,8 @@ use crate::plan::PlannedWorkspace;
 use crate::state::upload_evidence::UploadWitness;
 use crate::state::{consistency, events, execution_state as state, run_observation};
 use crate::types::{
-    EventType, ExecutionState, PackageState, PublishEvent, ReconciliationReport, RuntimeOptions,
+    EventType, ExecutionState, PackageProgress, PackageState, PublishEvent, ReconciliationReport,
+    ReleasePlan, RuntimeOptions,
 };
 
 /// This is an early diagnostic only. Its result makes the state requirement
@@ -27,10 +28,58 @@ pub(in crate::engine) fn precheck(
     state_dir: &Path,
     require_existing: bool,
 ) -> Result<bool> {
+    crate::engine::require_supported_execution_encryption(opts.encryption.enabled)
+        .context(PublishAdmissionError)?;
     super::bootstrap::validate_resume_target(ws, opts)?;
     load_retained_state(ws, opts, state_dir, require_existing, None)
         .map(|state| state.is_some())
         .context(PublishAdmissionError)
+}
+
+struct Retained {
+    state: ExecutionState,
+    projection: Option<ReportSnapshot>,
+}
+
+struct ReportSnapshot {
+    path: PathBuf,
+    bytes: Option<Vec<u8>>,
+}
+
+impl ReportSnapshot {
+    fn read(path: PathBuf) -> Result<Self> {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("failed to read reconciliation evidence {}", path.display())
+                });
+            }
+        };
+        Ok(Self { path, bytes })
+    }
+}
+
+pub(in crate::engine) struct PriorEvidence {
+    receipt: PriorReceipt,
+    omitted: Vec<(String, PackageProgress)>,
+    projection: Option<ReportSnapshot>,
+}
+
+impl PriorEvidence {
+    /// Preparation can invoke an embedding caller's reporter. Check the
+    /// bytes it could have changed before replacing either artifact.
+    pub(super) fn prepare(self) -> Result<Vec<(String, PackageProgress)>> {
+        if let Some(report) = self.projection {
+            ensure!(
+                ReportSnapshot::read(report.path)?.bytes == report.bytes,
+                "the reconciliation report changed during preparation"
+            );
+        }
+        self.receipt.retain()?;
+        Ok(self.omitted)
+    }
 }
 
 /// Own the invocation key, then reread and admit current durable evidence.
@@ -41,7 +90,7 @@ pub(in crate::engine) fn reserve_and_admit(
     opts: &RuntimeOptions,
     state_dir: &Path,
     require_existing: bool,
-) -> Result<(LockReservation, Option<ExecutionState>)> {
+) -> Result<(LockReservation, Option<ExecutionState>, PriorEvidence)> {
     (|| -> Result<_> {
         let reservation = LockReservation::acquire(
             state_dir,
@@ -57,9 +106,53 @@ pub(in crate::engine) fn reserve_and_admit(
             require_existing,
             Some(reservation.prior_contents()),
         )?;
-        Ok((reservation, retained))
+        let (state, projection) = match retained {
+            Some(r) => (Some(r.state), r.projection),
+            None => (None, None),
+        };
+        let omitted = match &state {
+            Some(existing) => completed_omissions(&ws.plan, existing)?,
+            None => Vec::new(),
+        };
+        let receipt = PriorReceipt::inspect(state_dir, state.as_ref(), &ws.plan, opts)?;
+        Ok((
+            reservation,
+            state,
+            PriorEvidence {
+                receipt,
+                omitted,
+                projection,
+            },
+        ))
     })()
     .context(PublishAdmissionError)
+}
+
+// A plan override can acknowledge removed terminal versions with a resume
+// skip. Neither the writer nor status may overlook unfinished versions.
+fn completed_omissions(
+    plan: &ReleasePlan,
+    state: &ExecutionState,
+) -> Result<Vec<(String, PackageProgress)>> {
+    let planned = super::resume::selected_package_keys(plan, None, false)?;
+    let mut omitted = Vec::new();
+    for (key, progress) in &state.packages {
+        ensure!(
+            *key == crate::runtime::execution::pkg_key(&progress.name, &progress.version),
+            "{key}: retained package identity disagrees with its key"
+        );
+        if !planned.contains(key) {
+            ensure!(
+                matches!(
+                    progress.state,
+                    PackageState::Published | PackageState::Skipped { .. }
+                ),
+                "{key}: restore the original plan to resolve retained work before removing a package"
+            );
+            omitted.push((key.clone(), progress.clone()));
+        }
+    }
+    Ok(omitted)
 }
 
 fn load_retained_state(
@@ -68,56 +161,172 @@ fn load_retained_state(
     state_dir: &Path,
     require_existing: bool,
     prior: Option<&LockContents>,
-) -> Result<Option<ExecutionState>> {
+) -> Result<Option<Retained>> {
     let (existing, log) = load_cleanup_checked_evidence(state_dir)?;
     let Some(existing) = existing else {
-        if require_existing {
+        if require_existing && prior.is_some() {
+            // A projection observed at precheck has since disappeared.
             bail!(
                 "no existing state found in {}; retained state is required, so preserve and inspect the evidence before retrying",
                 state_dir.display()
             );
         }
         ensure_no_retained_execution(state_dir, &log)?;
+        if require_existing {
+            return Err(crate::engine::NoResumeEvidence(state_dir.to_owned()).into());
+        }
         return Ok(None);
     };
-    super::bootstrap::validate_existing_plan_id(&existing, ws, opts)?;
+    super::bootstrap::validate_retained_plan(&existing, ws, opts)?;
     let observation = match prior {
         Some(prior) => {
             // During precheck another publisher can still be between writes.
             // Judge its retained attempt only once we own the reservation.
-            ensure_upload_checkpoint_is_safe(ws, &existing, &log)?;
+            ensure_upload_checkpoint_is_safe(&ws.plan, &existing, &log)?;
+            consistency::verify_retained_attempt_counts(
+                &events::events_path(state_dir),
+                &existing,
+                &log,
+            )?;
             run_observation::observe_run_with_prior_lock(state_dir, prior)?
         }
         None => run_observation::observe_run(state_dir, Some(&ws.workspace_root))?,
     };
-    let reconciliation_path = state::reconciliation_path(state_dir);
-    let reconciliation = if reconciliation_path.exists() {
-        Some(
-            std::fs::read_to_string(&reconciliation_path)
-                .with_context(|| {
-                    format!(
-                        "failed to read reconciliation evidence {}",
-                        reconciliation_path.display()
-                    )
-                })
-                .and_then(|raw| {
-                    serde_json::from_str::<ReconciliationReport>(&raw).with_context(|| {
-                        format!(
-                            "failed to parse reconciliation evidence {}",
-                            reconciliation_path.display()
-                        )
-                    })
-                })?,
-        )
-    } else {
-        None
-    };
-    let derived_recoverable =
-        consistency::has_not_published_retryable_posture(&existing, reconciliation.as_ref());
-    let marker_present = matches!(&observation, RunObservation::Stopped { .. });
+    let snapshot = ReportSnapshot::read(state::reconciliation_path(state_dir))?;
+    let reconciliation = snapshot
+        .bytes
+        .as_deref()
+        .map(serde_json::from_slice::<ReconciliationReport>)
+        .transpose()
+        .with_context(|| {
+            format!(
+                "failed to parse reconciliation evidence {}",
+                snapshot.path.display()
+            )
+        })?;
     let events_path = events::events_path(state_dir);
+    let unresolved = consistency::retryable_absence_keys(&log);
+    let candidate =
+        consistency::has_not_published_retryable_posture(&existing, reconciliation.as_ref());
+    let superseded = candidate && consistency::has_superseding_retry(&log, &existing, &unresolved);
+    let changed = prior.is_some() && super::bootstrap::changes_projection_identity(ws, &existing);
+    // A changed projection and a newer attempt both depend on the
+    // identity and ordered outcomes of the previous reconciliation.
+    if superseded
+        || (changed
+            && (reconciliation.is_some()
+                || log
+                    .all_events()
+                    .iter()
+                    .any(|event| matches!(event.event_type, EventType::PublishReconciled { .. }))))
+    {
+        if let Some(report) = reconciliation.as_ref() {
+            super::bootstrap::validate_same_registry(&existing.registry, &report.registry, opts)?;
+            consistency::verify_reconciliation_record_identities(report)?;
+        }
+        if let Some(report) = reconciliation.as_ref()
+            && changed
+            && opts.force_resume
+            && existing.plan_id != ws.plan.plan_id
+        {
+            super::receipt_history::verify_previous_override(
+                state_dir,
+                &existing,
+                report,
+                opts,
+                &ws.plan.plan_id,
+                &log,
+            )?;
+        } else {
+            consistency::verify_unfinished_consistency(
+                &events_path,
+                &existing,
+                reconciliation.as_ref(),
+            )
+            .context("cannot verify retained reconciliation before continuing")?;
+        }
+    }
+    let controlled = verify_controlled_stop_if_required(
+        state_dir,
+        &existing,
+        &log,
+        reconciliation.as_ref(),
+        &observation,
+    )?;
+    // Finishing a suffix can strand an earlier retryable absence, even
+    // when another worker owns the primary error and there is no marker.
+    // Include every such key, including keys omitted by a forced plan.
+    if controlled || !unresolved.is_empty() {
+        let selected = super::resume::selected_package_keys(
+            &ws.plan,
+            opts.resume_from.as_deref(),
+            opts.parallel.enabled,
+        )?;
+        ensure!(
+            unresolved.iter().all(|key| selected.contains(*key))
+                && (!controlled
+                    || existing.packages.iter().all(|(key, progress)| {
+                        !matches!(progress.state, PackageState::Failed { .. })
+                            || selected.contains(key)
+                    })),
+            "the selected scope omits a controlled retry. Restore the original plan and remove --resume-from before resuming"
+        );
+    }
+    if controlled && let Err(budget) = reject_exhausted_resume_retry_ceiling(ws, opts, &existing) {
+        // This error can recommend resuming with a higher ceiling before
+        // reservation. Apply the same checks as read-only status first.
+        verify_resume_checkpoint(&ws.plan, &existing, &log)?;
+        return Err(budget);
+    }
+    Ok(Some(Retained {
+        state: existing,
+        projection: (changed || superseded).then_some(snapshot),
+    }))
+}
+
+fn verify_resume_checkpoint(
+    plan: &ReleasePlan,
+    state: &ExecutionState,
+    log: &events::EventLog,
+) -> Result<()> {
+    completed_omissions(plan, state)?;
+    ensure_upload_checkpoint_is_safe(plan, state, log)
+}
+
+/// Necessary retained-evidence checks for read-only resume advice. The caller
+/// must separately verify plan identity, complete ordered history, and liveness.
+/// This neither reserves ownership nor authorizes publication effects.
+pub(crate) fn verify_resume_advice_evidence(
+    plan: &ReleasePlan,
+    state_dir: &Path,
+    state: &ExecutionState,
+    log: &events::EventLog,
+    reconciliation: Option<&ReconciliationReport>,
+    observation: &RunObservation,
+) -> Result<()> {
+    verify_resume_checkpoint(plan, state, log)?;
+    verify_controlled_stop_if_required(state_dir, state, log, reconciliation, observation)?;
+    Ok(())
+}
+
+/// Keep the marker requirement shared by admission and read-only advice. A
+/// resolved historical ambiguity cannot excuse a newer incomplete retry.
+fn verify_controlled_stop_if_required(
+    state_dir: &Path,
+    state: &ExecutionState,
+    log: &events::EventLog,
+    reconciliation: Option<&ReconciliationReport>,
+    observation: &RunObservation,
+) -> Result<bool> {
+    let events_path = events::events_path(state_dir);
+    let unresolved = consistency::retryable_absence_keys(log);
+    let candidate = consistency::has_not_published_retryable_posture(state, reconciliation);
+    let derived_recoverable =
+        candidate && !consistency::has_superseding_retry(log, state, &unresolved);
+    let marker_present = matches!(observation, RunObservation::Stopped { .. });
     let event_candidate = consistency::has_current_not_published_retryable_failure(&events_path)?;
-    if derived_recoverable || marker_present || event_candidate {
+    let controlled = derived_recoverable || marker_present || event_candidate;
+    if controlled {
         match observation {
             RunObservation::Stopped {
                 liveness: None | Some(RunLiveness::NotLive),
@@ -140,34 +349,31 @@ fn load_retained_state(
         if state::receipt_path(state_dir).exists() {
             bail!("controlled-stop evidence unexpectedly includes a receipt");
         }
-        consistency::verify_controlled_stop_consistency(
-            &events_path,
-            &existing,
-            reconciliation.as_ref(),
-        )
-        .context("controlled-stop evidence does not authorize publication")?;
-        // Keep the existing cumulative, global ceiling and selected scheduler
-        // scope. Ambiguous, Permanent and Uploaded recovery keep their own paths.
-        reject_exhausted_resume_retry_ceiling(ws, opts, &existing)?;
+        consistency::verify_controlled_stop_consistency(&events_path, state, reconciliation)
+            .context("controlled-stop evidence does not authorize publication")?;
     }
-    Ok(Some(existing))
+    Ok(controlled)
 }
 
 /// A split write can leave a readable snapshot behind its latest Cargo
 /// evidence. Accept compatible snapshots and keep positive witnesses through
 /// later diagnostic and retry records, without reconstructing the projection.
 fn ensure_upload_checkpoint_is_safe(
-    ws: &PlannedWorkspace,
+    plan: &ReleasePlan,
     state: &ExecutionState,
     log: &events::EventLog,
 ) -> Result<()> {
-    let mut witnesses = BTreeMap::<&str, UploadWitness>::new();
-    for event in log.all_events() {
-        let witness = witnesses.entry(&event.package).or_default();
-        *witness = witness.observe(&event.event_type);
+    let witnesses = UploadWitness::by_package(log, state);
+    // A conflicting call can also belong to a retained terminal package
+    // no longer selected by the current plan.
+    for (key, witness) in &witnesses {
+        ensure!(
+            !matches!(witness, UploadWitness::ConflictingAttempt),
+            "{key}: retained events show an unresolved Cargo upload inconsistent with completion or acceptance"
+        );
     }
 
-    for package in &ws.plan.packages {
+    for package in &plan.packages {
         let key = crate::runtime::execution::pkg_key(&package.name, &package.version);
         let witness = witnesses.get(key.as_str()).copied().unwrap_or_default();
         ensure!(
@@ -184,8 +390,10 @@ fn ensure_upload_checkpoint_is_safe(
     Ok(())
 }
 
-fn ensure_no_retained_execution(state_dir: &Path, log: &events::EventLog) -> Result<()> {
-    let has_execution = log.all_events().iter().any(|event| {
+/// Isolate diagnostics even without a run boundary. In particular, a
+/// rehearsal can leave a process-cleanup hold as journal-only evidence.
+pub(in crate::engine) fn has_execution_evidence(log: &events::EventLog) -> bool {
+    log.all_events().iter().any(|event| {
         !matches!(
             event.event_type,
             EventType::PlanCreated { .. }
@@ -205,11 +413,14 @@ fn ensure_no_retained_execution(state_dir: &Path, log: &events::EventLog) -> Res
                 | EventType::RehearsalSmokeCheckSucceeded { .. }
                 | EventType::RehearsalSmokeCheckFailed { .. }
         )
-    });
+    })
+}
+
+fn ensure_no_retained_execution(state_dir: &Path, log: &events::EventLog) -> Result<()> {
     ensure!(
-        !has_execution
-            && !state::receipt_path(state_dir).exists()
-            && !state::reconciliation_path(state_dir).exists(),
+        !has_execution_evidence(log)
+            && !state::receipt_path(state_dir).try_exists()?
+            && !state::reconciliation_path(state_dir).try_exists()?,
         "publish state is missing while retained execution evidence exists in {}; preserve that evidence and restore the required state before retrying",
         state_dir.display()
     );
@@ -271,7 +482,23 @@ pub(in crate::engine) fn reserve_rehearsal(
             opts.force,
         )
         .context("failed to reserve rehearsal ownership")?;
-        validate_cleanup_safety(state_dir)?;
+        let (retained, log) = load_cleanup_checked_evidence(state_dir)?;
+        // A rehearsal would claim and then remove the predecessor's lock
+        // record and extend the authoritative journal. Preserve an open
+        // execution even when the local OS guard is available.
+        ensure!(
+            !run_observation::has_open_execution(&log),
+            "cannot rehearse over a stopped or unfinished publication; inspect the retained run or use a separate state directory"
+        );
+        if !run_observation::has_execution_history(&log) {
+            ensure!(
+                retained.is_none()
+                    && !has_execution_evidence(&log)
+                    && !state::reconciliation_path(state_dir).try_exists()?
+                    && !state::receipt_path(state_dir).try_exists()?,
+                "cannot rehearse over publication records without execution history; preserve the records and use a separate state directory"
+            );
+        }
         Ok(reservation)
     })()
     .context(PublishAdmissionError)

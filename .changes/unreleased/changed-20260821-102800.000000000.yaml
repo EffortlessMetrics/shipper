@@ -3,4 +3,5 @@ body: Reject resume before mutating retained evidence when its cumulative per-cr
 time: 2026-08-21T14:28:00Z
 custom:
   Audience: Operators
-  Importance: Important
+  Importance: Detailed
+  PR: 347

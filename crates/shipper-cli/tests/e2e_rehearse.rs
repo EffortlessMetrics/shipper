@@ -481,6 +481,67 @@ fn rehearsal_authority_alias_is_rejected_before_publish_network_or_state() {
     let _ = stop.send(());
 }
 
+#[cfg(unix)]
+#[test]
+#[serial]
+fn smoke_install_rejects_non_utf8_temp_root_before_claim_or_upload() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let td = tempdir().expect("tempdir");
+    create_three_crate_workspace(td.path());
+    let bin = td.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let fake_cargo = write_fake_cargo(&bin);
+    let cargo_log = td.path().join("cargo.log");
+    let state_dir = td.path().join("evidence");
+    let prior = shipper_core::lock::lock_path(&state_dir, Some(td.path()));
+    write_file(&prior, "uncertain predecessor");
+    let scratch = td.path().join(std::ffi::OsStr::from_bytes(b"smoke-\xff"));
+    fs::create_dir(&scratch).unwrap();
+    let (live_url, live_stop, live_requests) = spawn_counting_registry(200);
+    let (rehearsal_url, stop, requests) = spawn_counting_registry(200);
+    write_rehearsal_isolation_config(td.path(), &live_url, &rehearsal_url);
+
+    // Only the tested process gets the non-Unicode temporary directory.
+    let output = loopback_shipper_cmd()
+        .arg("--manifest-path")
+        .arg(td.path().join("Cargo.toml"))
+        .args([
+            "--registries",
+            "rehearsal",
+            "--rehearsal-registry",
+            "rehearsal",
+        ])
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .args(["--force", "--smoke-install", "crate-a", "rehearse"])
+        .env("TMPDIR", &scratch)
+        .env("SHIPPER_CARGO_BIN", &fake_cargo)
+        .env("SHIPPER_FAKE_CARGO_LOG", &cargo_log)
+        .output()
+        .expect("run rehearse");
+    let _ = stop.send(());
+    let _ = live_stop.send(());
+
+    assert!(
+        !output.status.success(),
+        "unexpected calls: {:?}",
+        fs::read_to_string(&cargo_log)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("smoke-install root must be valid UTF-8"),
+        "stderr: {stderr}"
+    );
+    assert!(!cargo_log.exists(), "publish and install must not run");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(live_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&prior).unwrap(), b"uncertain predecessor");
+    assert!(!state_dir.join("events.jsonl").exists());
+    assert!(!state_dir.join("rehearsal.json").exists());
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+}
+
 #[test]
 #[serial]
 fn rehearsal_authority_distinct_loopback_runs_selected_catalog_entry() {
@@ -531,6 +592,31 @@ fn rehearsal_authority_distinct_loopback_runs_selected_catalog_entry() {
     );
     assert!(state_dir.join("events.jsonl").exists());
     assert!(state_dir.join("rehearsal.json").exists());
+
+    let manifest = td.path().join("Cargo.toml");
+    loopback_shipper_cmd()
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .arg("--state-dir")
+        .arg(&state_dir)
+        .arg("inspect-events")
+        .env("SHIPPER_CARGO_BIN", &fake_cargo)
+        .assert()
+        .success();
+
+    // Publish must be able to replay the real rehearsal log before it
+    // admits a matching plan. All three versions are visible on loopback.
+    let mut publish = loopback_shipper_cmd();
+    common_args(&mut publish, &manifest, &live_url, &state_dir, &fake_cargo);
+    publish
+        .args(["--rehearsal-registry", "rehearsal", "publish"])
+        .env("SHIPPER_FAKE_CARGO_LOG", &cargo_log)
+        .assert()
+        .success();
+    assert!(state_dir.join("receipt.json").is_file());
+    assert_eq!(fs::read_to_string(&cargo_log).unwrap(), cargo_calls);
+    assert!(live_requests.load(Ordering::SeqCst) >= 3);
+    assert_eq!(rehearsal_requests.load(Ordering::SeqCst), 3);
     let _ = live_stop.send(());
     let _ = rehearsal_stop.send(());
 }

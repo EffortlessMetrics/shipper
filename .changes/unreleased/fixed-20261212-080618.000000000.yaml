@@ -1,0 +1,7 @@
+kind: fixed
+body: Keep controlled retries recoverable across scoped runs. Preserve previous receipts for audit, reject scopes that omit a controlled retry and require exclusive state ownership before a yank.
+time: 2026-12-12T08:06:18Z
+custom:
+  Audience: Mixed
+  Importance: Headline
+  PR: 507

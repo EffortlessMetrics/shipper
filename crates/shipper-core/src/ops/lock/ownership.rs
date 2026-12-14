@@ -64,6 +64,39 @@ struct OsGuard {
 }
 
 impl OsGuard {
+    fn acquire(path: &Path, metadata_path: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .with_context(|| format!("failed to open lock guard {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { file: Some(file) }),
+            Err(TryLockError::WouldBlock) => {
+                // Metadata enriches diagnostics only; failure to read it never
+                // changes the authoritative contention result.
+                if let Ok(info) = read_lock_info_from_path(metadata_path) {
+                    bail!(
+                        "lock already held: OS ownership is active at {}; retained metadata records pid {} on {} since {} (plan_id: {:?})",
+                        path.display(),
+                        info.pid,
+                        info.hostname,
+                        info.acquired_at,
+                        info.plan_id
+                    );
+                }
+                bail!(
+                    "lock already held: OS ownership is active at {}",
+                    path.display()
+                );
+            }
+            Err(TryLockError::Error(error)) => Err(error)
+                .with_context(|| format!("failed to acquire OS lock guard {}", path.display())),
+        }
+    }
+
     fn release(&mut self) -> std::io::Result<()> {
         let Some(file) = self.file.take() else {
             return Ok(());
@@ -83,16 +116,181 @@ impl Drop for OsGuard {
     }
 }
 
+/// The shared evidence files belong to the directory, independently of the
+/// workspace key used by advisory JSON. Keep the existing workspace guards as
+/// a compatibility bridge for old writers that have already used this directory.
+#[derive(Debug)]
+struct DirectoryGuards {
+    legacy: Vec<OsGuard>,
+    directory: OsGuard,
+    metadata_paths: Vec<PathBuf>,
+}
+
+impl DirectoryGuards {
+    fn acquire(state_dir: &Path, metadata_path: &Path) -> Result<Self> {
+        // Reuse the unkeyed persistent guard, including its exclusion of an old
+        // no-workspace owner. No path or workspace identity is persisted here.
+        let directory_metadata = lock_path(state_dir, None);
+        let directory_path = guard_path(&directory_metadata);
+        let directory = OsGuard::acquire(&directory_path, metadata_path)?;
+        let mut guards = Self {
+            legacy: Vec::new(),
+            directory,
+            metadata_paths: Vec::new(),
+        };
+        let keys = discover_lock_keys(state_dir, metadata_path)?;
+        for path in &keys {
+            if *path != directory_metadata {
+                guards
+                    .legacy
+                    .push(OsGuard::acquire(&guard_path(path), path)?);
+            }
+        }
+        guards.metadata_paths = discover_metadata_paths(&keys, metadata_path)?;
+        // An unaware older binary could create a new workspace key after this
+        // scan. Concurrent mixed-version writers are unsupported: upgrading a
+        // shared state directory requires all old writers to be quiescent.
+        Ok(guards)
+    }
+
+    fn release(&mut self) -> std::io::Result<()> {
+        let mut result = Ok(());
+        for guard in &mut self.legacy {
+            result = result.and(guard.release());
+        }
+        // Keep directory ownership until all compatibility handles are released.
+        result.and(self.directory.release())
+    }
+}
+
+impl Drop for DirectoryGuards {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
+/// Include keys even when an older writer never created a sidecar. Keep guard
+/// discovery independent of readable metadata: a canonical child directory
+/// must not hide an existing legacy guard with the same key.
+fn discover_lock_keys(state_dir: &Path, selected: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = vec![selected.to_path_buf(), lock_path(state_dir, None)];
+    let entries = match fs::read_dir(state_dir) {
+        Ok(entries) => Some(entries),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("failed to inspect lock evidence in {}", state_dir.display())
+            });
+        }
+    };
+    for entry in entries.into_iter().flatten() {
+        let entry = entry.with_context(|| {
+            format!("failed to inspect lock evidence in {}", state_dir.display())
+        })?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let name = name.strip_suffix(".guard").unwrap_or(name);
+        if name == super::LOCK_FILE
+            || name.strip_prefix("lock_").is_some_and(|key| {
+                key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            paths.push(state_dir.join(name));
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Multi-registry state can legitimately contain child directories named `lock`
+/// or `lock_<16 hex>`. They are not owner records, including directory aliases.
+/// The selected target is never filtered: an occupied target must still refuse.
+/// Inspection failures remain errors rather than being treated as missing data.
+fn discover_metadata_paths(keys: &[PathBuf], selected: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for path in keys {
+        if path != selected {
+            match fs::metadata(path) {
+                Ok(metadata) if metadata.is_dir() => continue,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("failed to inspect lock file {}", path.display())
+                    });
+                }
+            }
+        }
+        paths.push(path.clone());
+    }
+    Ok(paths)
+}
+
+#[derive(Debug)]
+struct RetainedMetadata {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+fn read_unique_predecessor(paths: &[PathBuf]) -> Result<Option<RetainedMetadata>> {
+    let mut retained = None;
+    for path in paths {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("failed to read lock file {}", path.display()));
+            }
+        };
+        ensure!(
+            retained.is_none(),
+            "multiple retained lock records in one state directory; preserve and inspect every record before retrying"
+        );
+        retained = Some(RetainedMetadata {
+            path: path.clone(),
+            bytes,
+        });
+    }
+    Ok(retained)
+}
+
+/// The read-only observer uses the same predecessor set as guarded admission.
+/// It cannot promote an old workspace's uncertain evidence to a missing lock.
+pub(super) fn read_directory_lock_contents(selected: &Path) -> Result<LockContents> {
+    let state_dir = selected
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let selected = state_dir.join(
+        selected
+            .file_name()
+            .context("lock metadata has no file name")?,
+    );
+    let keys = discover_lock_keys(state_dir, &selected)?;
+    let paths = discover_metadata_paths(&keys, &selected)?;
+    let Some(retained) = read_unique_predecessor(&paths)? else {
+        return Ok(LockContents::Missing);
+    };
+    let content = std::str::from_utf8(&retained.bytes)
+        .with_context(|| format!("failed to read lock file {}", retained.path.display()))?;
+    Ok(match serde_json::from_str(content) {
+        Ok(record) => LockContents::Present(record),
+        Err(_) => LockContents::Corrupt,
+    })
+}
+
 #[derive(Debug)]
 struct OwnedLock {
-    // The guard is uncloneable; only its serialized lifecycle may release it.
-    guard: OsGuard,
+    // The guards are uncloneable; only their serialized lifecycle may release them.
+    guards: DirectoryGuards,
     owner: String,
 }
 
-/// An exclusive OS lock plus compatible, advisory JSON metadata.
+/// Exclusive state-directory ownership plus compatible, advisory JSON metadata.
 ///
-/// The sidecar next to the JSON record is persistent and must not be unlinked.
+/// The directory and legacy workspace sidecars are persistent and must not be unlinked.
 /// Ownership lasts until release or drop, including while metadata is updated.
 /// A released handle cannot update or remove a later holder's record.
 #[derive(Debug)]
@@ -109,8 +307,9 @@ pub struct LockFile {
 #[derive(Debug)]
 pub(crate) struct LockReservation {
     path: PathBuf,
-    guard: OsGuard,
+    guards: DirectoryGuards,
     prior: LockContents,
+    predecessor: Option<RetainedMetadata>,
 }
 
 impl LockReservation {
@@ -128,52 +327,20 @@ impl LockReservation {
         workspace_root: Option<&Path>,
         recovery: Option<(Duration, bool)>,
     ) -> Result<Self> {
+        let state_dir = if state_dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            state_dir
+        };
         fs::create_dir_all(state_dir)
             .with_context(|| format!("failed to create state dir {}", state_dir.display()))?;
         let path = lock_path(state_dir, workspace_root);
-        let guard_path = guard_path(&path);
-        let guard = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&guard_path)
-            .with_context(|| format!("failed to open lock guard {}", guard_path.display()))?;
-        match guard.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                // Metadata enriches diagnostics only; failure to read it never
-                // changes the authoritative contention result.
-                if let Ok(info) = read_lock_info_from_path(&path) {
-                    bail!(
-                        "lock already held by pid {} on {} since {} (plan_id: {:?}); OS ownership is active",
-                        info.pid,
-                        info.hostname,
-                        info.acquired_at,
-                        info.plan_id
-                    );
-                }
-                bail!(
-                    "lock already held: OS ownership is active at {}",
-                    guard_path.display()
-                );
-            }
-            Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| {
-                    format!("failed to acquire OS lock guard {}", guard_path.display())
-                });
-            }
-        }
-        let guard = OsGuard { file: Some(guard) };
+        let guards = DirectoryGuards::acquire(state_dir, &path)?;
 
-        let stored = match fs::read(&path) {
-            Ok(bytes) => Some(parse_stored_record(&bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("failed to read lock file {}", path.display()));
-            }
-        };
+        let predecessor = read_unique_predecessor(&guards.metadata_paths)?;
+        let stored = predecessor
+            .as_ref()
+            .map(|record| parse_stored_record(&record.bytes));
         let prior = match stored {
             None => LockContents::Missing,
             Some(Ok(stored)) => {
@@ -186,13 +353,22 @@ impl LockReservation {
                 if !matches!(recovery, Some((_, true))) {
                     bail!(
                         "failed to parse lock JSON from {}; retained metadata is preserved (explicit --force requires a quiescent legacy/foreign publisher)",
-                        path.display()
+                        predecessor
+                            .as_ref()
+                            .expect("retained bytes were parsed")
+                            .path
+                            .display()
                     );
                 }
                 LockContents::Corrupt
             }
         };
-        let reservation = Self { path, guard, prior };
+        let reservation = Self {
+            path,
+            guards,
+            prior,
+            predecessor,
+        };
         if recovery.is_none()
             && let LockContents::Present(record) = reservation.prior_contents()
         {
@@ -206,6 +382,15 @@ impl LockReservation {
     }
 
     pub(crate) fn claim(self, plan_id: Option<&str>) -> Result<LockFile> {
+        if let Some(prior) = &self.predecessor {
+            ensure!(
+                fs::read(&prior.path).with_context(|| format!(
+                    "failed to reread predecessor {}",
+                    prior.path.display()
+                ))? == prior.bytes,
+                "retained lock metadata changed before claim; preserve the evidence and retry admission"
+            );
+        }
         let owner = format!("{:032x}", rand::random::<u128>());
         let pid = std::process::id();
         let stored = StoredRecord {
@@ -224,13 +409,73 @@ impl LockReservation {
             })),
         };
         write_record(&self.path, &stored, &owner)?;
+        if let Some(prior) = &self.predecessor
+            && prior.path != self.path
+        {
+            // Transfer only after the caller's retained-state admission. Writing
+            // the successor first means a failure cannot erase the predecessor.
+            // Both records remain on cleanup failure, causing a conservative
+            // refusal on a later observation or acquisition.
+            fs::remove_file(&prior.path).with_context(|| format!(
+                "failed to retire predecessor lock metadata {}; successor {} is retained; inspect both before retrying",
+                prior.path.display(), self.path.display()
+            ))?;
+        }
         Ok(LockFile {
             path: self.path,
             owned: Mutex::new(Some(OwnedLock {
-                guard: self.guard,
+                guards: self.guards,
                 owner,
             })),
         })
+    }
+}
+
+/// CLI clean holds every directory without claiming publisher metadata.
+/// Dropping a reservation on a later refusal preserves all predecessors.
+#[doc(hidden)]
+pub struct CleanupReservation(LockReservation);
+
+impl CleanupReservation {
+    /// Reserve this directory for cleanup without replacing predecessor metadata.
+    ///
+    /// Keep all selected reservations until cleanup finishes. Dropping one
+    /// before [`Self::finish`] leaves any retained owner record in place.
+    /// Set `force` only after checking that older and foreign writers are idle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if ownership cannot be established. Even with `force`,
+    /// a held guard, a positively live legacy owner or conflicting records
+    /// prevent cleanup.
+    pub fn acquire(state_dir: &Path, workspace_root: &Path, force: bool) -> Result<Self> {
+        LockReservation::reserve(
+            state_dir,
+            Some(workspace_root),
+            force.then_some((Duration::ZERO, true)),
+        )
+        .map(Self)
+    }
+
+    /// Report the predecessor discovered under the directory guard, even
+    /// when it was written from a different workspace.
+    pub fn has_predecessor(&self) -> bool {
+        self.0.predecessor.is_some()
+    }
+
+    /// Only a successful forced cleanup can retire the predecessor that was
+    /// validated under this reservation. Keep holding the guard afterwards.
+    pub fn finish(&mut self) -> Result<()> {
+        if let Some(record) = self.0.predecessor.as_ref() {
+            ensure!(
+                fs::read(&record.path)? == record.bytes,
+                "retained lock changed during cleanup; preserving its replacement"
+            );
+            fs::remove_file(&record.path)
+                .context("failed to remove retained lock after cleanup")?;
+            self.0.predecessor = None;
+        }
+        Ok(())
     }
 }
 
@@ -295,7 +540,7 @@ impl LockFile {
         // Even on metadata I/O failure, mark this handle released and explicitly
         // unlock it before close. The mutex still excludes this handle's callers.
         let unlock = owned
-            .guard
+            .guards
             .release()
             .context("failed to release OS lock ownership");
         drop(owned);

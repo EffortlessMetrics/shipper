@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "durable_status_admission.rs"]
+mod durable_status_admission;
+
 struct ScopeFixture {
     workspace: tempfile::TempDir,
     state_dir: std::path::PathBuf,
@@ -96,6 +100,27 @@ impl ScopeFixture {
             "no Cargo publication is authorized by these registry-only fixtures"
         );
     }
+    // Each case must retain its own matching receipt, journal and history.
+    // Restoring just the journal strands the receipt of a later invocation.
+    fn with_prefix(
+        parallel: bool,
+        prior_event: Option<shipper_core::types::EventType>,
+    ) -> Result<Self> {
+        use shipper_core::types::Receipt;
+        let registry = spawn_bounded_registry(vec![200], 1);
+        let fixture = ScopeFixture::new(&registry.base_url, true)?;
+        let initial = fixture
+            .command(parallel, true)
+            .args(["--resume-from", "beta", "publish"])
+            .output()?;
+        ensure!(initial.status.code() == Some(2));
+        registry.finish(Duration::from_secs(2))?;
+        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
+        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
+        fixture.seed_prefix_event(&original_events, &original_receipt, prior_event)?;
+        Ok(fixture)
+    }
+
     fn seed_prefix_event(
         &self,
         original_events: &str,
@@ -548,20 +573,9 @@ fn resume_scope_parallel_includes_the_targets_whole_dependency_level() -> Result
 #[test]
 #[serial_test::serial]
 fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() -> Result<()> {
-    use shipper_core::types::{ErrorClass, EventType, Receipt, ReconciliationOutcome};
+    use shipper_core::types::{ErrorClass, EventType, ReconciliationOutcome};
 
     for parallel in [false, true] {
-        let registry = spawn_bounded_registry(vec![200], 1);
-        let fixture = ScopeFixture::new(&registry.base_url, true)?;
-        let initial = fixture
-            .command(parallel, true)
-            .args(["--resume-from", "beta", "publish"])
-            .output()?;
-        ensure!(initial.status.code() == Some(2));
-        registry.finish(Duration::from_secs(2))?;
-        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
-        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
-
         for (prior_event, state_name, action) in [
             (None, "pending", "resume"),
             (
@@ -597,7 +611,7 @@ fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() 
                 "reconcile",
             ),
         ] {
-            fixture.seed_prefix_event(&original_events, &original_receipt, prior_event)?;
+            let fixture = ScopeFixture::with_prefix(parallel, prior_event)?;
             let output = fixture
                 .command(parallel, true)
                 .args(["--resume-from", "beta", "publish"])
@@ -657,9 +671,16 @@ fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() 
             let status = fixture.status()?;
             ensure!(status["outcome"]["execution_result"] == "partial_failure");
             ensure!(
-                status["outcome"]["safe_to_resume"]["value"] == (action == "resume"),
+                status["outcome"]["safe_to_resume"]["value"]
+                    == (action == "resume" || state_name == "uploaded"),
                 "{status}"
             );
+            if state_name == "uploaded" {
+                ensure!(
+                    status["outcome"]["next_action"]["kind"] == "resume",
+                    "{status}"
+                );
+            }
             fixture.assert_no_publish();
         }
     }
@@ -669,19 +690,9 @@ fn resume_scope_keeps_failed_uploaded_unknown_and_missing_prefix_dispositions() 
 #[test]
 #[serial_test::serial]
 fn resume_scope_omitted_prefix_messages_are_not_printed() -> Result<()> {
-    use shipper_core::types::{ErrorClass, EventType, Receipt, ReconciliationOutcome};
+    use shipper_core::types::{ErrorClass, EventType, ReconciliationOutcome};
     const SECRET: &str = "OMITTED_PREFIX_SECRET_415_MUST_STAY_PRIVATE";
     for parallel in [false, true] {
-        let registry = spawn_bounded_registry(vec![200], 1);
-        let fixture = ScopeFixture::new(&registry.base_url, true)?;
-        let initial = fixture
-            .command(parallel, true)
-            .args(["--resume-from", "beta", "publish"])
-            .output()?;
-        ensure!(initial.status.code() == Some(2));
-        registry.finish(Duration::from_secs(2))?;
-        let original_events = fs::read_to_string(fixture.state_dir.join("events.jsonl"))?;
-        let original_receipt: Receipt = serde_json::from_value(fixture.read("receipt.json")?)?;
         for (prior_event, expected_state) in [
             (
                 EventType::PackageFailed {
@@ -701,7 +712,7 @@ fn resume_scope_omitted_prefix_messages_are_not_printed() -> Result<()> {
                 "ambiguous",
             ),
         ] {
-            fixture.seed_prefix_event(&original_events, &original_receipt, Some(prior_event))?;
+            let fixture = ScopeFixture::with_prefix(parallel, Some(prior_event))?;
             ensure!(
                 fs::read_to_string(fixture.state_dir.join("state.json"))?.contains(SECRET),
                 "the fixture must retain the sensitive payload"
@@ -719,6 +730,85 @@ fn resume_scope_omitted_prefix_messages_are_not_printed() -> Result<()> {
                 "omitted prefix output must not print raw stored messages"
             );
             fixture.assert_no_publish();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
+fn durable_status_recognizes_recovery_after_an_unknown_upload() -> Result<()> {
+    for (parallel, probe, expected, exit, result, action) in [
+        (false, 200, "published", 0, "success", "none_complete"),
+        (true, 404, "not_published", 2, "partial_failure", "resume"),
+    ] {
+        // Initial absence, then an ambiguous upload whose outcome is unknown
+        // until resume. The original attempt exhausts the one-attempt budget.
+        let registry = spawn_bounded_registry(vec![404, 503, probe], 3);
+        let fixture = ScopeFixture::new(&registry.base_url, false)?;
+        let command = || {
+            let mut cmd = fixture.command(parallel, true);
+            cmd.args(["--package", "alpha", "--max-attempts", "1"])
+                .env("SHIPPER_FAKE_PUBLISH_STDERR", "ambiguous transport close");
+            cmd
+        };
+        let status = || -> Result<serde_json::Value> {
+            let output = command().args(["status", "--durable"]).output()?;
+            ensure!(output.status.success(), "{output:?}");
+            Ok(serde_json::from_slice(&output.stdout)?)
+        };
+        let first = command().arg("publish").output()?;
+        ensure!(first.status.code() == Some(1), "{first:?}");
+        let unknown = status()?;
+        ensure!(unknown["outcome"]["status"] == "ambiguous", "{unknown}");
+        ensure!(unknown["outcome"]["next_action"]["kind"] == "reconcile");
+        ensure!(unknown["outcome"]["safe_to_resume"]["value"] == false);
+
+        let resumed = command().arg("resume").output()?;
+        ensure!(resumed.status.code() == Some(exit), "{resumed:?}");
+        registry.finish(Duration::from_secs(2))?;
+        ensure!(read_publish_log(&fixture.cargo_log).len() == 1);
+        ensure!(fixture.read("receipt.json")?["execution_result"] == result);
+        let history = fixture.read("reconciliation.json")?;
+        let records = history["records"]
+            .as_array()
+            .context("reconciliation records")?;
+        ensure!(records.len() == 2);
+        ensure!(records.iter().all(|r| r["package"] == "alpha@0.1.0"));
+        ensure!(records[0]["outcome"]["outcome"] == "still_unknown");
+        ensure!(records[1]["outcome"]["outcome"] == expected);
+
+        let resolved = status()?;
+        ensure!(resolved["schema_version"] == "shipper.status.durable.v1");
+        ensure!(resolved["outcome"]["publication_performed"] == false);
+        ensure!(resolved["outcome"]["status"] == "terminal", "{resolved}");
+        ensure!(resolved["outcome"]["execution_result"] == result);
+        ensure!(resolved["outcome"]["next_action"]["kind"] == action);
+        ensure!(resolved["outcome"]["safe_to_resume"]["value"] == (action == "resume"));
+        ensure!(fixture.read("reconciliation.json")? == history);
+
+        // A conclusive tail cannot excuse lost or inconsistent history.
+        let mut truncated = history.clone();
+        truncated["records"]
+            .as_array_mut()
+            .context("records")?
+            .remove(0);
+        let mut mismatched = history.clone();
+        mismatched["records"][1]["version"] = serde_json::json!("0.2.0");
+        let mut contradictory = history;
+        contradictory["records"][1]["operator_action"] =
+            serde_json::json!("operator_action_required");
+        for corrupt in [truncated, mismatched, contradictory] {
+            fs::write(
+                fixture.state_dir.join("reconciliation.json"),
+                serde_json::to_vec(&corrupt)?,
+            )?;
+            let drift = status()?;
+            ensure!(
+                drift["outcome"]["status"] == "evidence_disagreement",
+                "{drift}"
+            );
+            ensure!(drift["outcome"]["next_action"]["kind"] == "stop_and_investigate");
         }
     }
     Ok(())
@@ -782,5 +872,138 @@ fn resume_scope_durable_oracle_rejects_deleted_receipts_missing_state_and_false_
         ensure!(status["outcome"]["safe_to_resume"]["value"] == false);
     }
     fixture.assert_no_publish();
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
+fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
+    for parallel in [false, true] {
+        // beta is visible. alpha's ambiguous exit is confirmed absent. On
+        // the subsequent complete resume alpha has become visible too.
+        // Two assessments check each version and crate. The last probe
+        // receives an explicit registry error before continuation.
+        let registry = spawn_bounded_registry(
+            vec![
+                200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 200,
+            ],
+            13,
+        );
+        let fixture = ScopeFixture::new(&registry.base_url, true)?;
+        let command = |ceiling: &str| {
+            let mut cmd = fixture.command(parallel, true);
+            cmd.args(["--max-attempts", ceiling, "--base-delay", "0ms"])
+                .env("SHIPPER_FAKE_PUBLISH_EXIT", "1")
+                .env("SHIPPER_FAKE_PUBLISH_STDERR", "ambiguous transport close");
+            cmd
+        };
+        let partial = command("1")
+            .args(["--resume-from", "beta", "publish"])
+            .output()?;
+        ensure!(partial.status.code() == Some(2), "{partial:?}");
+        let prior = fs::read(fixture.state_dir.join("receipt.json"))?;
+
+        let stop = command("1").arg("resume").output()?;
+        ensure!(stop.status.code() == Some(1), "{stop:?}");
+        let events = fs::read(fixture.state_dir.join("events.jsonl"))?;
+        ensure!(String::from_utf8_lossy(&events).contains("execution_stopped"));
+        ensure!(
+            !fixture.state_dir.join("receipt.json").exists(),
+            "stopped invocation {stop:?}"
+        );
+        let archived = fs::read_dir(&fixture.state_dir)?
+            .collect::<std::io::Result<Vec<_>>>()?
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("receipt.prior.")
+            })
+            .context("retained partial receipt")?
+            .path();
+        ensure!(fs::read(&archived)? == prior);
+        let stopped = fixture.status()?;
+        ensure!(
+            stopped["outcome"]["safe_to_resume"]["value"] == true,
+            "{stopped}"
+        );
+        ensure!(stopped["outcome"]["next_action"]["kind"] == "resume");
+
+        let refused = command("2")
+            .args(["--resume-from", "beta", "resume"])
+            .output()?;
+        ensure!(refused.status.code() == Some(1), "{refused:?}");
+        ensure!(String::from_utf8_lossy(&refused.stderr).contains("remove --resume-from"));
+        ensure!(fs::read(fixture.state_dir.join("events.jsonl"))? == events);
+        ensure!(
+            !fixture.state_dir.join("receipt.json").exists(),
+            "refused {refused:?}"
+        );
+
+        let state = fs::read(fixture.state_dir.join("state.json"))?;
+        let reconciliation = fs::read(fixture.state_dir.join("reconciliation.json"))?;
+        let ledger = fs::read(&fixture.cargo_log)?;
+        let unchanged = || -> Result<()> {
+            ensure!(fs::read(fixture.state_dir.join("events.jsonl"))? == events);
+            ensure!(fs::read(fixture.state_dir.join("state.json"))? == state);
+            ensure!(fs::read(fixture.state_dir.join("reconciliation.json"))? == reconciliation);
+            ensure!(!fixture.state_dir.join("receipt.json").exists());
+            ensure!(fs::read(&archived)? == prior && fs::read(&fixture.cargo_log)? == ledger);
+            Ok(())
+        };
+        for isolated in [false, true] {
+            let mut audit = command("2");
+            audit.arg("preflight");
+            if isolated {
+                audit.arg("--preflight-only");
+            }
+            let result = audit.output()?;
+            ensure!(result.status.success(), "{result:?}");
+            unchanged()?;
+        }
+        let local = || {
+            let mut cmd = loopback_shipper_cmd();
+            cmd.current_dir(fixture.workspace.path())
+                .timeout(Duration::from_secs(20))
+                .arg("--api-base")
+                .arg(&fixture.api_base)
+                .arg("--state-dir")
+                .arg(&fixture.state_dir);
+            cmd
+        };
+        ensure!(!local().arg("preflight").output()?.status.success());
+        unchanged()?;
+        let missing = local()
+            .env("CARGO_HOME", fixture.workspace.path().join("empty-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN")
+            .args(["--allow-dirty", "--strict-ownership", "preflight"])
+            .output()?;
+        ensure!(!missing.status.success());
+        ensure!(String::from_utf8_lossy(&missing.stderr).contains("no token found"));
+        unchanged()?;
+        let failed = command("2").arg("preflight").output()?;
+        ensure!(!failed.status.success(), "{failed:?}");
+        unchanged()?;
+        let sidecars =
+            shipper_core::state::events::preflight_only_events_paths(&fixture.state_dir)?;
+        ensure!(sidecars.len() == 5, "{sidecars:?}");
+        ensure!(fixture.status()?["outcome"]["safe_to_resume"]["value"] == true);
+        ensure!(fixture.status()?["outcome"]["next_action"]["kind"] == "resume");
+
+        let complete = command("2").arg("resume").output()?;
+        ensure!(complete.status.success(), "{complete:?}");
+        registry.finish(Duration::from_secs(2))?;
+        ensure!(fixture.read("receipt.json")?["execution_result"] == "success");
+        ensure!(fs::read(fixture.state_dir.join("events.jsonl"))?.starts_with(&events));
+        ensure!(
+            fixture.read("state.json")?["attempt_history"]
+                == serde_json::from_slice::<serde_json::Value>(&state)?["attempt_history"]
+        );
+        ensure!(fixture.status()?["outcome"]["next_action"]["kind"] == "none_complete");
+        ensure!(fs::read(archived)? == prior);
+        ensure!(read_publish_log(&fixture.cargo_log).len() == 1);
+    }
     Ok(())
 }

@@ -1,0 +1,6 @@
+kind: fixed
+body: Reject empty, duplicate or unknown catalog targets and conflicting list selectors before execution. Keep the configured sparse index when repeating the same registry API, including the default crates.io index.
+time: 2026-12-12T18:15:24Z
+custom:
+  Audience: Operators
+  Importance: Headline

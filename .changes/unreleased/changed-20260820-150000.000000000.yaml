@@ -1,6 +1,7 @@
 kind: changed
-body: Add a mutually exclusive `status --durable` mode that reports fail-closed human and `shipper.status.durable.v1` guidance from authoritative local run evidence without querying a registry or publishing.
+body: Add `status --durable` to assess local evidence without probing publication status. Human and `shipper.status.durable.v1` output fail closed on uncertainty. Cargo metadata can still contact registries.
 time: 2026-08-20T15:00:00Z
 custom:
   Audience: Operators
   Importance: Detailed
+  PR: 331

@@ -1,0 +1,6 @@
+kind: fixed
+body: Check fresh registry and dry-run evidence against the approved checkpoint before each release resume and verify those assessments during finalization.
+time: 2026-12-14T22:20:00Z
+custom:
+  Audience: Operators
+  Importance: Headline

@@ -365,7 +365,7 @@ mod strict_ownership_fails_without_token {
 
     // Scenario: Strict ownership check fails without token
     //   Given no registry token is configured
-    //   And the registry returns "not found" for all crates
+    //   And the registry must not be contacted
     //   When I run "shipper preflight" with "--strict-ownership"
     //   Then the exit code is non-zero
     //   And the error message mentions token or ownership
@@ -380,6 +380,7 @@ mod strict_ownership_fails_without_token {
         loopback_shipper_cmd()
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
+            .args(["--api-base", "http://127.0.0.1:9"])
             .arg("--allow-dirty")
             .arg("--strict-ownership")
             .arg("preflight")

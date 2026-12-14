@@ -3,4 +3,5 @@ body: Reject rehearsal registries whose configured name or API/index authority o
 time: 2026-08-21T21:05:21Z
 custom:
   Audience: Operators
-  Importance: Critical
+  Importance: Headline
+  PR: 353

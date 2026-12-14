@@ -1,5 +1,6 @@
 """Verify packaged Shipper executables and their retained native smoke receipts.
 
+Source mode binds the checkout before any release validator or worker runs.
 Smoke mode runs only the archive's extracted executable on its matching host.
 Aggregate mode consumes those native receipts; it does not emulate other hosts.
 No network, registry operation, credentials, or signing is involved.
@@ -37,6 +38,28 @@ SMOKE_REGISTRY = {"name": "crates-io", "api_base": "https://crates.io"}
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def decode(data):
+    """Read release evidence without duplicate keys or nonstandard JSON constants."""
+    def unique(pairs):
+        values = dict(pairs)
+        require(len(values) == len(pairs), "duplicate JSON fields")
+        return values
+
+    def reject_constant(value):
+        raise ValueError(f"invalid JSON constant {value}")
+
+    return json.loads(data, object_pairs_hook=unique, parse_constant=reject_constant)
+
+
+def is_integer(value, expected):
+    # Python compares False and 0.0 equal to 0. The evidence requires an integer.
+    return type(value) is int and value == expected
+
+
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def digest(data):
@@ -233,11 +256,11 @@ def offline_plan(executable, scratch):
     output = command([str(executable), "--config", str(config), "--manifest-path", str(manifest),
                       "--registry", "crates-io", "--api-base", "https://crates.io", "plan", "--format", "json"],
                      "archive-extracted offline plan", cwd=workspace, env=env)
-    report = json.loads(output)
+    report = decode(output)
     require(isinstance(report, dict) and report.get("schema_version") == "shipper.plan.v1", "offline plan has an invalid schema")
     require(isinstance(report.get("outcome"), dict) and report["outcome"].get("status") == "planned"
             and report["outcome"].get("publication_performed") is False, "offline plan did not report a nonpublishing plan")
-    require(report.get("publishable_count") == 1 and report.get("skipped_count") == 0,
+    require(is_integer(report.get("publishable_count"), 1) and is_integer(report.get("skipped_count"), 0),
             "offline plan did not select the one expected package")
     packages = report.get("packages")
     require(isinstance(packages, list) and len(packages) == 1 and isinstance(packages[0], dict),
@@ -247,7 +270,7 @@ def offline_plan(executable, scratch):
     registry = report.get("registry")
     require(isinstance(registry, dict) and {key: registry.get(key) for key in SMOKE_REGISTRY} == SMOKE_REGISTRY,
             "offline plan registry metadata mismatch")
-    require(re.fullmatch(r"[0-9a-f]{64}", str(report.get("plan_id"))) is not None, "offline plan ID is missing or invalid")
+    require(is_sha256(report.get("plan_id")), "offline plan ID is missing or invalid")
     require(Path(report.get("workspace_root", "")).resolve() == workspace.resolve(), "offline plan used the wrong workspace")
     require(Path(packages[0].get("manifest_path", "")).resolve() == manifest.resolve(), "offline plan used the wrong manifest")
     return {"result": "success", "exit_code": 0, "cargo_offline": True, "schema_version": "shipper.plan.v1",
@@ -317,7 +340,7 @@ def aggregate(artifacts, sha, tree, version, output):
         receipt_path = archive.with_name(archive.name + ".smoke.json")
         require(archive.is_file(), f"missing archive for target {target}")
         require(receipt_path.is_file(), f"missing native executable smoke receipt for target {target}")
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt = decode(receipt_path.read_text(encoding="utf-8"))
         require(isinstance(receipt, dict), f"invalid smoke receipt for target {target}")
         expected = {
             "schema_version": SCHEMA, "result": "success", "target": target,
@@ -332,23 +355,24 @@ def aggregate(artifacts, sha, tree, version, output):
         require(receipt.get("host") == {"system": TARGETS[target][1], "machine": TARGETS[target][2]},
                 f"{target}: native host evidence mismatch")
         verify_toolchain(receipt.get("toolchain"), target)
-        checks = receipt.get("checks", {})
-        require(isinstance(checks, dict)
-                and checks.get("version") == {"result": "success", "exit_code": 0, "stdout": f"shipper {version}"},
-                f"{target}: version proof missing, skipped, or wrong")
-        help_check = checks.get("help", {})
-        require(isinstance(help_check, dict) and help_check.get("result") == "success" and help_check.get("exit_code") == 0
-                and re.fullmatch(r"[0-9a-f]{64}", str(help_check.get("stdout_sha256"))) is not None,
-                f"{target}: help proof missing, skipped, or invalid")
-        plan_check = checks.get("plan", {})
-        require(isinstance(plan_check, dict), f"{target}: offline plan proof missing or invalid")
-        for field, value in {"result": "success", "exit_code": 0, "cargo_offline": True,
-                             "schema_version": "shipper.plan.v1", "publication_performed": False,
+        checks = receipt.get("checks")
+        require(isinstance(checks, dict), f"{target}: missing native checks")
+        for name in ("version", "help", "plan"):
+            check = checks.get(name)
+            require(isinstance(check, dict) and check.get("result") == "success"
+                    and is_integer(check.get("exit_code"), 0),
+                    f"{target}: {name} proof missing, skipped, or failed")
+        require(checks["version"] == {"result": "success", "exit_code": 0, "stdout": f"shipper {version}"},
+                f"{target}: version proof invalid")
+        require(is_sha256(checks["help"].get("stdout_sha256")), f"{target}: help proof missing or invalid")
+        plan_check = checks["plan"]
+        require(plan_check.get("cargo_offline") is True and plan_check.get("publication_performed") is False,
+                f"{target}: offline plan proof must confirm offline execution without publication")
+        for field, value in {"schema_version": "shipper.plan.v1",
                              "package": SMOKE_PACKAGE, "registry": SMOKE_REGISTRY}.items():
             require(plan_check.get(field) == value, f"{target}: offline plan {field} mismatch or missing proof")
         for field in ("plan_id", "stdout_sha256"):
-            require(re.fullmatch(r"[0-9a-f]{64}", str(plan_check.get(field))) is not None,
-                    f"{target}: offline plan {field} missing or invalid")
+            require(is_sha256(plan_check.get(field)), f"{target}: offline plan {field} missing or invalid")
         accepted.append({"target": target, "archive_sha256": expected["archive_sha256"], "smoke_receipt": str(receipt_path)})
     summary = {"schema_version": "shipper.release_binary_smoke_set.v1", "result": "success",
                "source_sha": sha, "source_tree": tree, "approved_version": version, "targets": accepted}
@@ -358,15 +382,21 @@ def aggregate(artifacts, sha, tree, version, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["smoke", "aggregate"])
+    parser.add_argument("mode", choices=["source", "smoke", "aggregate"])
     parser.add_argument("--approved-sha", required=True)
     parser.add_argument("--approved-tree", required=True)
-    parser.add_argument("--approved-version", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--approved-version")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--target", choices=TARGETS)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
+    if args.mode == "source":
+        lock = source_identity(args.approved_sha, args.approved_tree)
+        print(f"PASS: verified tracked checkout and Cargo.lock SHA-256 {lock}")
+        return
+    if args.approved_version is None or args.output is None:
+        parser.error("smoke and aggregate require --approved-version and --output")
     common = (args.approved_sha, args.approved_tree, args.approved_version, args.output)
     if args.mode == "smoke":
         require(args.archive is not None and args.target is not None, "smoke requires --archive and --target")

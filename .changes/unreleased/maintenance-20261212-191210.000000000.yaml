@@ -1,0 +1,6 @@
+kind: maintenance
+body: Refresh Rust dependencies and remove unused direct dependencies. Preserve the encrypted state format and webhook signatures across the RustCrypto upgrade.
+time: 2026-12-12T19:12:10Z
+custom:
+  Audience: Maintainers
+  Importance: Maintenance

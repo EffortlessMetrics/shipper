@@ -1,0 +1,6 @@
+kind: maintenance
+body: Report every declared Cargo dependency and feature mapping, distinguish lockfile changes and reject same-name substitutes for required workspace dependencies.
+time: 2026-12-12T14:19:43.5300421-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance
