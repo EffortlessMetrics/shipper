@@ -2334,12 +2334,12 @@ pub fn run() -> Result<std::process::ExitCode> {
         let notice = "Workspace correlation unavailable. Inspecting retained evidence only.";
         match &cli.cmd {
             Some(Commands::InspectEvents { follow }) => {
-                eprintln!("{notice}");
+                let _ = writeln!(std::io::stderr().lock(), "{notice}");
                 run_inspect_events(state_dir, &cli.format, *follow, true)?;
                 return Ok(std::process::ExitCode::SUCCESS);
             }
             Some(Commands::InspectReceipt) => {
-                eprintln!("{notice}");
+                let _ = writeln!(std::io::stderr().lock(), "{notice}");
                 run_inspect_receipt(state_dir, &cli.format)?;
                 return Ok(std::process::ExitCode::SUCCESS);
             }
@@ -2360,7 +2360,7 @@ pub fn run() -> Result<std::process::ExitCode> {
     }
 
     if cli.cmd.is_none() {
-        print_first_run_guidance();
+        let _ = print_first_run_guidance();
         // Exit 2 keeps the clap usage-error convention: no work was done.
         return Ok(std::process::ExitCode::from(2));
     }
@@ -3793,29 +3793,25 @@ fn parse_retry_strategy(s: &str) -> Result<shipper_core::retry::RetryStrategyTyp
     }
 }
 
-/// Print the zero-argument first-run screen.
-///
-/// A bare `shipper` used to emit only clap's "requires a subcommand"
-/// usage error, which tells a first-time operator nothing about where to
-/// start. Print the happy path instead — the four commands, in the order
-/// they are meant to be run — and keep clap's exit code.
-fn print_first_run_guidance() {
-    eprintln!(
-        "shipper {} — resumable, evidence-backed publishing for Rust workspaces",
-        env!("CARGO_PKG_VERSION")
+/// Keep the standalone assessment separate from an approved live upload.
+/// The caller retains the usage exit code even if this stream is closed.
+fn print_first_run_guidance() -> std::io::Result<()> {
+    const GUIDANCE: &str = concat!(
+        "shipper ",
+        env!("CARGO_PKG_VERSION"),
+        " — resumable, evidence-backed publishing for Rust workspaces\n\n",
+        "Start in a clean workspace\n\n",
+        "  shipper doctor                      Check tools and registry setup\n",
+        "  shipper plan                        Review packages and publish order\n",
+        "  shipper preflight --preflight-only  Run a separate assessment\n\n",
+        "Read the verdict. Stop on FAILED or NOT PROVEN, even with exit 0.\n",
+        "Rehearse before publishing. Uploads can be permanent.\n\n",
+        "Run shipper publish only after review and approval.\n",
+        "If it stops, inspect retained evidence and follow its typed next action.\n\n",
+        "Usage: shipper [OPTIONS] <COMMAND>\n\n",
+        "Run `shipper --help` for every command, or `shipper <command> --help` for one.\n",
     );
-    eprintln!();
-    eprintln!("Start here, in this order:");
-    eprintln!("  shipper doctor      check auth, git, tooling, and registry reachability");
-    eprintln!("  shipper plan        preview the deterministic publish order");
-    eprintln!("  shipper preflight   prove the release can finish before anything uploads");
-    eprintln!(
-        "  shipper publish     execute the plan — after a stop, inspect retained evidence and follow its typed next action"
-    );
-    eprintln!();
-    eprintln!("Usage: shipper [OPTIONS] <COMMAND>");
-    eprintln!();
-    eprintln!("Run `shipper --help` for every command, or `shipper <command> --help` for one.");
+    std::io::stderr().lock().write_all(GUIDANCE.as_bytes())
 }
 
 fn print_version(verbose: bool) {
@@ -5882,7 +5878,11 @@ fn run_inspect_events(state_dir: &Path, format: &str, follow: bool, retained: bo
         // sentence a consumer would try to parse. The notice still reaches a
         // human, on stderr.
         if format == "json" {
-            eprintln!("No event logs found under {}", state_dir.display());
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "No event logs found under {}",
+                state_dir.display()
+            );
         } else {
             writeln!(out, "No event logs found under {}", state_dir.display())
                 .context("failed to write event output")?;

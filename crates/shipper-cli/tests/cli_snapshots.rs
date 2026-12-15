@@ -368,8 +368,11 @@ fn no_subcommand_guides_to_first_commands_and_exits_two() {
     for expected in [
         "shipper doctor",
         "shipper plan",
-        "shipper preflight",
+        "shipper preflight --preflight-only",
+        "FAILED or NOT PROVEN",
+        "even with exit 0",
         "shipper publish",
+        "only after review and approval",
         "inspect retained evidence and follow its typed next action",
         "Usage: shipper [OPTIONS] <COMMAND>",
     ] {

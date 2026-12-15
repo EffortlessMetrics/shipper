@@ -1510,6 +1510,60 @@ fn config_validate_invalid_toml_snapshot() {
     assert_snapshot!("config_validate_invalid_toml", normalized);
 }
 
+fn disconnected_diagnostics(cwd: &Path, args: &[&str]) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    std::process::Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+        .args(args)
+        .current_dir(cwd)
+        .env("CARGO_NET_OFFLINE", "true")
+        .stderr(writer)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn closed_stderr_preserves_first_run_usage() {
+    let td = tempdir().unwrap();
+    let output = disconnected_diagnostics(td.path(), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_dir(td.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn closed_stderr_keeps_inspection_results_on_stdout() {
+    let td = tempdir().unwrap();
+    let archive = td.path().join("archive");
+    fs::create_dir(&archive).unwrap();
+    let args = [
+        "inspect-receipt",
+        "--format",
+        "json",
+        "--state-dir",
+        archive.to_str().unwrap(),
+    ];
+    let missing = disconnected_diagnostics(td.path(), &args);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+
+    let receipt = archive.join("receipt.json");
+    write_remediation_receipt(&receipt);
+    let original = fs::read(&receipt).unwrap();
+    let report = disconnected_diagnostics(td.path(), &args);
+    assert_eq!(report.status.code(), Some(0));
+    let expected: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(actual["plan_id"], expected["plan_id"]);
+    assert_eq!(actual["packages"], expected["packages"]);
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+
+    create_workspace(td.path());
+    let empty = disconnected_diagnostics(td.path(), &["inspect-events", "--format", "json"]);
+    assert_eq!(empty.status.code(), Some(0));
+    assert!(empty.stdout.is_empty());
+}
+
 /// Config validate on a nonexistent file fails with an error.
 #[test]
 fn config_validate_nonexistent_fails() {

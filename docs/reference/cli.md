@@ -589,6 +589,11 @@ workspace publishing and recovery.
 | `shipper status --durable` | Valid local evidence posture, including fail-closed classified outcomes | `0` |
 | `shipper status --durable` | Cannot load run evidence, such as an invalid events file | `1` |
 
+With no command, `shipper` writes a short getting-started guide to stderr
+and exits 2. A disconnected diagnostic stream preserves that status.
+It also leaves `inspect-events` and `inspect-receipt` free to return
+their reports on stdout. Check the exit code for incomplete output.
+
 Non-watch `status` is a read-only registry observation. Its additive
 `shipper.status.v1.outcome` reports `all_published`, `partially_published`,
 `not_published`, or `no_publishable_packages`, states that no publication was
