@@ -1,9 +1,48 @@
 use std::path::Path;
 
-use shipper_types::PublishPolicy;
+use shipper_types::{PublishPolicy, webhook::WebhookType};
 use tempfile::tempdir;
 
 use shipper_config::ShipperConfig;
+
+#[test]
+fn init_preserves_defaults_and_supports_opt_in_settings() {
+    let template = ShipperConfig::default_toml_template();
+    let default: ShipperConfig = toml::from_str(&template).expect("generated defaults");
+    assert_eq!(
+        toml::to_string(&default).unwrap(),
+        toml::to_string(&ShipperConfig::default()).unwrap()
+    );
+
+    // Uncomment the optional tables as a user would. Leave guidance (##) alone.
+    let example = template
+        .lines()
+        .skip_while(|line| *line != "# [registry]")
+        .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut example: toml::Table = toml::from_str(&example).expect("optional TOML");
+    assert_eq!(example["registry"]["name"].as_str(), Some("crates-io"));
+    assert_eq!(example["rehearsal"]["enabled"].as_bool(), Some(false));
+    example["rehearsal"]["enabled"] = true.into();
+    // Parsing alone misses silently ignored webhook settings.
+    let settings = example["webhook"].as_table_mut().unwrap();
+    assert_eq!(settings.len(), 3);
+    assert_eq!(settings["url"].as_str(), Some(""));
+    assert_eq!(settings["webhook_type"].as_str(), Some("Generic"));
+    assert_eq!(settings["timeout_secs"].as_integer(), Some(30));
+    settings["url"] = "https://hooks.example.test/publish".into();
+    settings["webhook_type"] = "Slack".into();
+    settings["timeout_secs"] = 7.into();
+    let config: ShipperConfig = example.try_into().expect("decode edited settings");
+    config.validate().expect("valid optional settings");
+    assert!(config.registries.find_by_name("staging").is_some());
+    let runtime = config.build_runtime_options(Default::default());
+    assert_eq!(runtime.rehearsal_registry.as_deref(), Some("staging"));
+    assert_eq!(runtime.webhook.url, "https://hooks.example.test/publish");
+    assert_eq!(runtime.webhook.webhook_type, WebhookType::Slack);
+    assert_eq!(runtime.webhook.timeout_secs, 7);
+}
 
 #[test]
 fn default_toml_template_is_loadable_via_file_api() {

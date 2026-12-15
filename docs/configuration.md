@@ -1,14 +1,21 @@
 # Configuration File
 
-Shipper supports project-specific configuration via a `.shipper.toml` file in your workspace root. This allows you to define publishing policies, readiness settings, and other options without passing CLI flags every time.
+Use `.shipper.toml` to share release settings across a Cargo workspace.
+Start with the defaults and override only the settings you need.
 
 ## Schema Versioning
 
-Configuration files include a `schema_version` field to ensure compatibility with future versions of Shipper. The current version is `shipper.config.v1`.
+Put top-level keys **before the first TOML table**. For example, placing
+`state_dir` after `[retry]` would make it a retry setting that Shipper ignores.
 
 ```toml
 schema_version = "shipper.config.v1"
+state_dir = ".shipper"
 ```
+
+Both keys are optional. The file loader requires `shipper.config.v1` when a
+version is present. Relative evidence paths resolve from the workspace root.
+Ignore the evidence directory in Git and preserve it across recovery attempts.
 
 ## Creating a Configuration File
 
@@ -32,27 +39,28 @@ release locks; it does not permit configuration overwrite.
 
 ## Validating a Configuration File
 
-Check if your configuration file is valid:
-
 ```bash
 shipper config validate
+shipper config validate --path my-config.toml
 ```
 
-Or validate a specific file:
-
-```bash
-shipper config validate -p my-config.toml
-```
+Both `config init` and `config validate` use the current directory by default.
+Neither needs a Cargo workspace. Use `--quiet` to suppress success messages
+while retaining failures on stderr. Validation checks TOML, the schema version
+and supported value constraints. Some unrecognized keys are ignored. A valid
+file alone cannot establish registry access, credentials or release readiness.
 
 ## Using a Configuration File
 
-Shipper automatically looks for `.shipper.toml` in your workspace root. Place it alongside your `Cargo.toml` file.
-
-You can also specify a custom configuration file using the `--config` flag:
+Workspace commands discover `.shipper.toml` next to the workspace's root
+`Cargo.toml`. Use `--config` to select another file. Check the target registry
+and package order without uploading anything.
 
 ```bash
-shipper publish --config my-config.toml
+shipper plan --config my-config.toml --format json
 ```
+
+Use `--path` for `config validate` and `--config` for workspace commands.
 
 The effective registry is resolved before Shipper selects publishable packages
 or computes the plan ID. Values in `[registry]` apply unless the corresponding
@@ -92,24 +100,26 @@ subdirectory.
 mode = "safe"
 ```
 
-- **safe** (default) honors configured verification and readiness. It checks
-  ownership unless skipped. Strict ownership must be enabled separately.
-- **balanced** keeps configured verification and readiness but skips ownership
-  checks.
-- **fast** skips preflight dry runs, ownership checks and readiness polling.
-  Reserve it for disposable test registries.
+| Policy | Preflight dry run | Owners query | Readiness polling |
+|---|---|---|---|
+| `safe` (default) | As configured | When applicable, unless skipped | As configured |
+| `balanced` | As configured | Off | As configured |
+| `fast` | Off | Off | Off |
+
+Strict ownership is a separate setting under [Flags](#flags). Reserve
+`fast` for disposable test registries.
 
 ### Verify Mode
 
 ```toml
 [verify]
-# Verify mode: workspace (default, safest), package (per-crate), or none (no verify)
 mode = "workspace"
 ```
 
-- **workspace** (default): Run workspace dry-run to verify all packages. Safest option.
-- **package**: Run verify per-crate during publish. Slower but more thorough.
-- **none**: Skip verification. Not recommended.
+Preflight can run one workspace dry run (`workspace`, the default), check
+each selected crate separately (`package`), or skip dry runs (`none`).
+A skipped check leaves readiness unproven. See [preflight](preflight.md)
+for the verdict and the effects of `--no-verify`.
 
 ### Readiness
 
@@ -117,7 +127,7 @@ mode = "workspace"
 [readiness]
 # Enable readiness checks (wait for registry visibility after publish)
 enabled = true
-# Method for checking version visibility: api (fast), index (slower, more accurate), both (slowest, most reliable)
+# Check the registry API, sparse index or both.
 method = "api"
 # Initial delay before first poll
 initial_delay = "1s"
@@ -204,30 +214,34 @@ network-filesystem exclusion.
 
 ### Retry
 
+**Set `policy = "custom"` to apply individual settings from the file.**
+The other policies use preset values even when the file specifies a
+different attempt limit, strategy, delay or jitter. Explicit CLI values
+take precedence over both presets and custom values.
+
+| Policy | Strategy | Total attempts | Base delay | Max delay | Jitter |
+|---|---|---:|---:|---:|---:|
+| `default` | exponential | 6 | 2s | 2m | 0.5 |
+| `aggressive` | exponential | 10 | 500ms | 30s | 0.3 |
+| `conservative` | linear | 3 | 5s | 60s | 0.1 |
+
+This example limits each crate to four attempts **including the first**,
+counted across publish and resume. It caps exponential backoff at 30 seconds.
+
 ```toml
 [retry]
-# Retry policy preset: default, aggressive, conservative, or custom
-policy = "default"
-# Retry strategy: immediate, exponential (default), linear, constant
+policy = "custom"
 strategy = "exponential"
-# Cumulative max attempts per crate across publish and resume
-max_attempts = 6
-# Base backoff delay
+max_attempts = 4
 base_delay = "2s"
-# Max backoff delay
-max_delay = "2m"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+max_delay = "30s"
 jitter = 0.5
 ```
 
-Controls retry behavior for failed publish operations.
-
-- **policy**: Retry policy preset (default: `default`). Options: `default`, `aggressive`, `conservative`, `custom`
-- **strategy**: Retry strategy (default: `exponential`). Options: `immediate`, `exponential`, `linear`, `constant`
-- **max_attempts**: Maximum number of retry attempts per package (default: `6`)
-- **base_delay**: Starting delay for exponential backoff (default: `2s`)
-- **max_delay**: Maximum delay between retries (default: `2m`)
-- **jitter**: Jitter factor for randomized delays (default: `0.5`)
+Supported strategies are `immediate`, `exponential`, `linear` and `constant`.
+The total attempt limit and base delay must be positive. The maximum delay
+must be at least the base delay. Set jitter in the range 0.0 through 1.0.
+A remaining attempt never authorizes a blind retry after an ambiguous upload.
 
 `retry.per_error` class policies are unsupported. Earlier versions accepted
 them without changing execution; remove every `retryable`, `ambiguous`, or
@@ -245,17 +259,21 @@ the unchanged retry safety rules.
 
 ```toml
 [flags]
-# Allow publishing from a dirty git working tree (not recommended)
 allow_dirty = false
-# Skip owners/permissions preflight (not recommended)
 skip_ownership_check = false
-# Require a token during strict preflight and before publish execution
 strict_ownership = false
 ```
 
-- **allow_dirty**: Allow publishing even with uncommitted changes. Not recommended for production.
-- **skip_ownership_check**: Skip checking if you have permission to publish to the registry. Not recommended for production.
-- **strict_ownership**: Require a registry token during preflight and before publish execution. Preflight also fails when ownership verification fails; publish checks every selected registry before creating execution state but does not repeat preflight's registry ownership query. Recommended for production.
+- `allow_dirty` permits a working tree with uncommitted changes.
+- `skip_ownership_check` skips the owners query. It does not cancel the
+  strict token requirement under `safe`.
+- Under `safe`, `strict_ownership` requires a token at preflight and before
+  publish execution. Preflight fails on an owners query error. Publish
+  checks tokens for the selected registries without repeating the query.
+  The `balanced` and `fast` policies disable strict ownership.
+
+A successful owners query proves only that Shipper could read the owners list.
+Verify authority to publish each package separately.
 
 ### Parallel
 
@@ -302,7 +320,8 @@ index_base = "https://index.crates.io"
 # registry through the explicit [rehearsal] posture below.
 ```
 
-Optional custom registry configuration. If not specified, defaults to crates.io.
+The default registry is crates.io. Use [Cargo credentials](preflight.md#2-token-detection--authentication)
+for the selected registry. The CLI does not read a token from `.shipper.toml`.
 Registry API and index URLs must use HTTPS. URLs with userinfo, queries, or
 fragments are rejected. Literal private-network destinations require the
 explicit `allow_private = true` opt-in; metadata and link-local destinations
@@ -321,120 +340,97 @@ authorization. DNS-resolved IPv4/IPv6 destinations are classified as well as
 their textual hostnames. A private registry remains supported, but only when
 its operator explicitly opts into the private-network policy.
 
-## CLI Override
+### Rehearsal
 
-CLI flags always take precedence over configuration file values. For example:
+Configure the live target and an isolated alternate registry separately.
+The catalog entry must also match Cargo's registry configuration. Never use
+a live registry as a rehearsal destination.
 
 ```toml
-# .shipper.toml
-[policy]
-mode = "safe"
+[registry]
+name = "crates-io"
+api_base = "https://crates.io"
+
+[[registries.registries]]
+name = "staging"
+api_base = "https://staging.example.org"
+index_base = "https://staging.example.org/index"
+
+[rehearsal]
+enabled = true
+registry = "staging"
 ```
 
-```bash
-shipper publish --policy fast
+With these settings, publish normally requires a passing rehearsal receipt
+for the same plan ID and rehearsal registry. Run the
+[rehearsal procedure](how-to/rehearse-against-an-alt-registry.md) separately.
+It performs real uploads to the alternate registry. The example hosts are
+placeholders. Setting `allow_loopback = true` alone only allows a named local
+test endpoint.
+
+### Webhook
+
+```toml
+[webhook]
+url = ""
+webhook_type = "Generic"
+timeout_secs = 10
 ```
 
-The `--policy fast` flag will override the config file and use `fast` mode.
+An empty URL keeps notifications off. **A nonblank URL enables delivery**,
+even if an older template led you to add `enabled = false`. Remove the URL
+or leave it empty to disable notifications, and check for a `--webhook-url`
+override. Replace the old `timeout = "30s"` spelling with `timeout_secs = 30`.
+The timeout is an integer in seconds, defaulting to 30. Payload types are
+case-sensitive and support `Generic`, `Slack` and `Discord`.
+
+A nonblank `secret` signs the payload. Keep signing secrets and private
+webhook URLs out of source control and logs. Treat notifications as best
+effort. Use retained evidence to determine publication status.
+
+### Encryption and storage
+
+For supported inspection of retained encrypted state and receipts, see
+[the 0.5 migration guide](release/0.5.0-migration.md). Enabling encryption
+blocks commands that would write execution evidence. Keep the original
+evidence and follow your protection requirements. The CLI uses local files.
+The library's storage settings do not move a CLI run to cloud storage.
+
+## CLI Override
+
+An explicit option such as `--state-dir` overrides its file value. Positive
+flags such as `--allow-dirty` enable a setting if either the file or CLI enables
+it. Omitting the flag leaves the file value in effect. Policy can still skip
+a check as shown in the [policy table](#policy).
 
 ## Example Configuration
 
-```toml
-# Shipper configuration file
-# This file should be placed in your workspace root as .shipper.toml
+This workspace uses the safe defaults, checks visibility through both
+sources, and captures the last 80 lines of each Cargo output stream.
 
-# Schema version
+```toml
 schema_version = "shipper.config.v1"
 
-[policy]
-# Choose safe, balanced or fast. Configure strict ownership separately.
-mode = "safe"
-
-[verify]
-# Verify mode: workspace (default, safest), package (per-crate), or none (no verify)
-mode = "workspace"
-
 [readiness]
-# Enable readiness checks (wait for registry visibility after publish)
-enabled = true
-# Method for checking version visibility: api (fast), index (slower, more accurate), both (slowest, most reliable)
-method = "api"
-# Initial delay before first poll
-initial_delay = "1s"
-# Maximum delay between polls
-max_delay = "60s"
-# Maximum total time to wait for visibility
-max_total_wait = "5m"
-# Base poll interval
-poll_interval = "2s"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
-jitter_factor = 0.5
+method = "both"
 
 [output]
-# Number of output lines to capture for evidence
-lines = 50
-
-[lock]
-# Minimum age for confirmed abandoned legacy lock recovery
-timeout = "1h"
-
-[retry]
-# Retry policy preset: default, aggressive, conservative, or custom
-policy = "default"
-# Retry strategy: immediate, exponential (default), linear, constant
-strategy = "exponential"
-# Cumulative max attempts per crate across publish and resume
-max_attempts = 6
-# Base backoff delay
-base_delay = "2s"
-# Max backoff delay
-max_delay = "2m"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
-jitter = 0.5
-
-[flags]
-# Allow publishing from a dirty git working tree (not recommended)
-allow_dirty = false
-# Skip owners/permissions preflight (not recommended)
-skip_ownership_check = false
-# Require a token during strict preflight and before publish execution
-strict_ownership = false
-
-[parallel]
-# Enable parallel publishing (default: false for sequential)
-enabled = false
-# Maximum number of concurrent publish operations (default: 4)
-max_concurrent = 4
-# Timeout per package publish operation (default: 30 minutes)
-per_package_timeout = "30m"
-
-# Optional: Custom registry configuration
-# [registry]
-# name = "crates-io"
-# api_base = "https://crates.io"
-# index_base = "https://index.crates.io"
+lines = 80
 ```
 
 ## Migration from CLI Flags
 
-If you're currently using CLI flags, here's how to migrate to a configuration file:
+To move `--max-attempts 3` into the file while keeping the default timing,
+use the following settings. See [Retry](#retry) to customize the timing.
 
-```bash
-# Before (CLI only)
-shipper publish --policy fast --max-attempts 3 --no-readiness
-
-# After (with config file)
-# .shipper.toml:
-# [policy]
-# mode = "fast"
-# [retry]
-# max_attempts = 3
-# [readiness]
-# enabled = false
-
-shipper publish
+```toml
+[retry]
+policy = "custom"
+max_attempts = 3
 ```
 
 ## Backward Compatibility
 
-Configuration file support is fully backward compatible. If no `.shipper.toml` file exists, Shipper works exactly as before using CLI flags and defaults.
+Without a configuration file, Shipper uses CLI values and built-in defaults.
+Before upgrading an existing file, review the [migration guide](release/0.5.0-migration.md)
+and run `shipper config validate` from the workspace root.

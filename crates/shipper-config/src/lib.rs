@@ -27,9 +27,10 @@
 //! | `[parallel]`    | [`ParallelConfig`]     | Concurrent publishing                 |
 //! | `[registry]`    | [`RegistryConfig`]     | Custom registry                       |
 //! | `[registries]`  | [`MultiRegistryConfig`]| Multi-registry publishing             |
+//! | `[rehearsal]`   | [`RehearsalConfig`]    | Alternate registry and receipt gate   |
 //! | `[webhook]`     | [`WebhookConfig`]      | Publish notifications                 |
-//! | `[encryption]`  | [`EncryptionConfigInner`] | State file encryption              |
-//! | `[storage]`     | [`StorageConfigInner`] | Cloud storage backend                 |
+//! | `[encryption]`  | [`EncryptionConfigInner`] | Reading retained encrypted evidence |
+//! | `[storage]`     | [`StorageConfigInner`] | Storage settings for library callers  |
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -264,11 +265,11 @@ pub struct FlagsConfig {
     #[serde(default)]
     pub allow_dirty: bool,
 
-    /// Skip owners/permissions preflight
+    /// Skip the preflight owners query.
     #[serde(default)]
     pub skip_ownership_check: bool,
 
-    /// Fail preflight if ownership checks fail
+    /// Under safe policy, require a token and fail on owners query errors.
     #[serde(default)]
     pub strict_ownership: bool,
 }
@@ -343,23 +344,16 @@ pub struct ShipperConfig {
     #[serde(default)]
     pub storage: StorageConfigInner,
 
-    /// Rehearsal registry configuration — opt-in phase-2 proof before live
-    /// dispatch. See [issue #97](https://github.com/EffortlessMetrics/shipper/issues/97).
-    ///
-    /// This field parses the `[rehearsal]` TOML section. It is wired through
-    /// to CLI overrides but not yet consumed by the engine — follow-on PRs
-    /// under #97 add the phase-2 execution and the gate that refuses live
-    /// dispatch unless rehearsal succeeded for the same plan_id.
+    /// Optional alternate registry and pre-publish rehearsal gate.
     #[serde(default)]
     pub rehearsal: RehearsalConfig,
 }
 
 /// Rehearsal registry configuration.
 ///
-/// When enabled, Shipper will (in a future PR under [#97](https://github.com/EffortlessMetrics/shipper/issues/97))
-/// run phase-2 proof before live dispatch: publish packaged artifacts to
-/// the named alternate registry, run install/smoke checks, and only then
-/// allow the live `cargo publish` to crates.io (or the target registry).
+/// With a rehearsal registry selected, live publish normally requires a passing
+/// receipt for the same plan and rehearsal registry. Run `shipper rehearse`
+/// separately to upload to that isolated registry and produce the receipt.
 ///
 /// # Example `.shipper.toml`
 ///
@@ -371,8 +365,7 @@ pub struct ShipperConfig {
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RehearsalConfig {
-    /// If `true`, rehearsal runs before live dispatch. Default `false`
-    /// (opt-in until the phase-2 execution PR lands).
+    /// Use the configured registry for the rehearsal gate. Default `false`.
     #[serde(default)]
     pub enabled: bool,
 
@@ -401,11 +394,8 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub index_base: Option<String>,
 
-    /// Registry token (can also be set via environment variable)
-    /// Supported formats:
-    /// - "env:VAR_NAME" - read token from environment variable
-    /// - "file:/path/to/token" - read token from file
-    /// - Raw token string (not recommended for production)
+    /// Retained for configuration compatibility. The CLI looks up Cargo
+    /// credentials separately. Keep tokens out of the workspace file.
     #[serde(default)]
     pub token: Option<String>,
 
@@ -841,17 +831,18 @@ impl ShipperConfig {
     /// Generate a default configuration file content as TOML string
     pub fn default_toml_template() -> String {
         r#"# Shipper configuration file
-# This file should be placed in your workspace root as .shipper.toml
-
-# Schema version for the configuration file
+# Save as .shipper.toml in the workspace root. Check edits with shipper config validate.
 schema_version = "shipper.config.v1"
+# Set state_dir here, before the first table. Relative paths use the workspace root.
+# state_dir = ".shipper"
 
 [policy]
-# Publishing policy: safe (verify+strict), balanced (verify when needed), or fast (no verify)
+# The safe policy honors the checks below. Set strict ownership separately in [flags].
+# The balanced policy skips the owners query. The fast policy also skips dry runs and readiness.
 mode = "safe"
 
 [verify]
-# Verify mode: workspace (default, safest), package (per-crate), or none (no verify)
+# Use "workspace" for one preflight dry run, "package" for one per crate or "none" to skip.
 mode = "workspace"
 
 [readiness]
@@ -879,13 +870,10 @@ lines = 50
 timeout = "1h"
 
 [retry]
-# Retry policy: default (balanced), aggressive, conservative, or custom
-# - default: exponential backoff with 6 attempts, 2s base, 2m max
-# - aggressive: exponential backoff with 10 attempts, 500ms base, 30s max
-# - conservative: linear backoff with 3 attempts, 5s base, 60s max
-# - custom: uses explicit strategy settings below
+# Choose a preset (default, aggressive, conservative) or "custom".
+# Set policy = "custom" before editing the five settings below. Presets override them.
 policy = "default"
-# Cumulative max attempts per crate across publish and resume (used when policy is custom)
+# Total attempts per crate across publish and resume, including the first attempt.
 max_attempts = 6
 # Base backoff delay
 base_delay = "2s"
@@ -901,9 +889,9 @@ jitter = 0.5
 [flags]
 # Allow publishing from a dirty git working tree (not recommended)
 allow_dirty = false
-# Skip owners/permissions preflight (not recommended)
+# Skip the owners query. A successful query cannot prove permission to publish.
 skip_ownership_check = false
-# Fail preflight if ownership checks fail (recommended)
+# With safe policy, require a token and fail preflight on owners query errors.
 strict_ownership = false
 
 [parallel]
@@ -911,31 +899,34 @@ strict_ownership = false
 enabled = false
 # Maximum number of concurrent publish operations (default: 4)
 max_concurrent = 4
-# Timeout per package publish operation (default: 30 minutes)
+# Cargo publish timeout per package in sequential and parallel mode.
 per_package_timeout = "30m"
 
-# Optional: Custom registry configuration
+## Optional live registry. Use Cargo credentials and keep tokens out of this file.
 # [registry]
 # name = "crates-io"
 # api_base = "https://crates.io"
 # index_base = "https://index.crates.io"
 # allow_private = false  # opt in only for an explicitly trusted private registry
 
-# Optional: explicit local rehearsal/test posture
-# [rehearsal]
-# registry = "local"
-# allow_loopback = true
+## Optional rehearsal. Uncomment the live [registry] above and both tables below.
+## Use an isolated registry also configured in Cargo. Replace the example URLs.
+## Set enabled = true to require a passing receipt. Run shipper rehearse separately.
+# [[registries.registries]]
+# name = "staging"
+# api_base = "https://staging.example.org"
+# index_base = "https://staging.example.org/index"
 
-# Optional: Webhook notifications for publish events
-# [webhook]
-# Enable webhook notifications (default: false - disabled)
+# [rehearsal]
 # enabled = false
-# URL to send POST requests to
-# url = "https://your-webhook-endpoint.com/webhook"
-# Optional secret for signing webhook payloads
-# secret = "your-webhook-secret"
-# Request timeout (default: 30s)
-# timeout = "30s"
+# registry = "staging"
+
+## Optional notifications. A nonblank URL enables delivery. Leave it empty to disable.
+## Use Generic, Slack or Discord. Keep private URLs and signing secrets out of Git.
+# [webhook]
+# url = ""
+# webhook_type = "Generic"
+# timeout_secs = 30
 "#
         .to_string()
     }
