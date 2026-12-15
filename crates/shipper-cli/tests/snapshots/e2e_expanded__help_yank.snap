@@ -7,7 +7,7 @@ and downloaded copies remain usable. There is no confirmation prompt.
 
 Check Cargo's registry mapping in this workspace. Select the matching
 `--registry` by name. An API URL cannot redirect Cargo. Plan execution
-visits every entry in order. Package selection cannot limit it.
+visits every entry in order. Package filters are refused.
 
 Inspect the registry, versions and reasons and obtain approval before
 running either form. Execution supports text only. If it stops, check
@@ -42,7 +42,7 @@ Options:
           Non-sensitive incident reference. Recorded in the event log and any requested receipt annotation. Required without `--plan`
 
       --mark-compromised
-          Also mark the crate's existing receipt entry as compromised. Ignored in `--plan` mode (plan execution already carries per-entry reasons from the planning step)
+          Also mark the crate's existing receipt entry as compromised. Only available for a single yank. Conflicts with `--plan`
 
       --registry <REGISTRY>
           Cargo registry name (default: crates-io)

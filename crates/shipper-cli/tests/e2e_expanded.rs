@@ -528,7 +528,10 @@ fn write_remediation_dry_run_artifact(
     state_dir: &Path,
     receipt_path: &Path,
 ) -> PathBuf {
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipt_path).unwrap()).unwrap();
     let output = loopback_shipper_cmd()
+        .args(["--registry", receipt["registry"]["name"].as_str().unwrap()])
         .timeout(std::time::Duration::from_secs(15))
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))

@@ -11,7 +11,7 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
         let cargo_log = workspace.path().join("publish.log");
         let registry = spawn_bounded_registry(vec![404], 2);
         let api_base = registry.base_url.clone();
-        let command = |ceiling: &str| {
+        let local_command = |ceiling: &str| {
             let mut command = loopback_shipper_cmd();
             command
                 .current_dir(workspace.path())
@@ -20,8 +20,6 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
                 .arg(workspace.path().join("Cargo.toml"))
                 .arg("--state-dir")
                 .arg(&state_dir)
-                .arg("--api-base")
-                .arg(&api_base)
                 .args([
                     "--allow-dirty",
                     "--skip-ownership-check",
@@ -52,6 +50,11 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
             if parallel {
                 command.arg("--parallel");
             }
+            command
+        };
+        let command = |ceiling: &str| {
+            let mut command = local_command(ceiling);
+            command.arg("--api-base").arg(&api_base);
             command
         };
         let initial = command("1").arg("publish").output()?;
@@ -123,13 +126,17 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
         ensure!(snapshot()? == coherent && read_publish_log(&cargo_log).len() == 1);
 
         // A later busy child must not turn an uncertain stop into resume advice.
-        check_refused_clean(&state_dir, || command("1"))?;
+        check_refused_clean(&state_dir, || command("1"), || local_command("1"))?;
         ensure!(snapshot()? == coherent && read_publish_log(&cargo_log).len() == 1);
     }
     Ok(())
 }
 
-fn check_refused_clean(state_dir: &Path, command: impl Fn() -> Command) -> Result<()> {
+fn check_refused_clean(
+    state_dir: &Path,
+    command: impl Fn() -> Command,
+    local_command: impl Fn() -> Command,
+) -> Result<()> {
     let output = command().arg("plan").output()?;
     ensure!(output.status.success());
     let plan: serde_json::Value = serde_json::from_slice(&output.stdout)?;
@@ -155,7 +162,7 @@ fn check_refused_clean(state_dir: &Path, command: impl Fn() -> Command) -> Resul
         fs::write(&path, predecessor)?;
         let before = status()?;
         ensure!(before["outcome"]["next_action"]["kind"] == "inspect_events");
-        let refused = command().args(["--force", "clean"]).output()?;
+        let refused = local_command().args(["--force", "clean"]).output()?;
         ensure!(refused.status.code() == Some(1));
         ensure!(String::from_utf8_lossy(&refused.stderr).contains("OS ownership is active"));
         let preserved =

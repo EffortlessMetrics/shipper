@@ -168,6 +168,8 @@ pub fn build_dry_run_plan(
                 step.version.clone(),
                 "--reason".to_string(),
                 "<operator-reason>".to_string(),
+                "--registry".to_string(),
+                receipt.registry.name.clone(),
             ],
         })
         .collect();
@@ -265,19 +267,16 @@ pub fn render_text(plan: &RemediationPlan, artifact_path: &Path) -> String {
     let mut out = String::new();
     out.push_str("Remediation dry-run plan\n");
     out.push_str(&format!("artifact: {}\n", artifact_path.display()));
+    out.push_str(&format!("registry: {}\n", plan.registry));
     out.push_str(&format!(
         "target: {}@{}\n",
         plan.target.crate_name, plan.target.version
     ));
     out.push_str(&format!("reason: {}\n", plan.target.reason));
     out.push_str("\nYank order:\n");
+    out.push_str("Review only. Use the approved artifact with shipper remediate --execute-plan.\n");
     for (idx, step) in plan.yank_order.iter().enumerate() {
-        out.push_str(&format!(
-            "  {}. shipper yank --crate {} --version {} --reason <recorded>\n",
-            idx + 1,
-            step.name,
-            step.version
-        ));
+        out.push_str(&format!("  {}. {}@{}\n", idx + 1, step.name, step.version));
     }
     out.push_str("\nFix-forward suggestions:\n");
     for (idx, step) in plan.fix_forward_suggestions.iter().enumerate() {
@@ -381,6 +380,16 @@ mod tests {
         assert_eq!(fix_names, vec!["core-lib", "mid-lib", "top-app"]);
         assert_eq!(plan.command_sequence.len(), 3);
         assert_eq!(plan.command_sequence[0].argv[0], "shipper");
+        assert!(plan.command_sequence.iter().all(|command| {
+            command
+                .argv
+                .ends_with(&["--registry".to_string(), plan.registry.clone()])
+        }));
+        let text = render_text(&plan, Path::new("remediation-plan.json"));
+        assert!(text.contains("Review only"));
+        assert!(text.contains("registry: crates-io"));
+        assert!(text.contains("1. top-app@0.4.0"));
+        assert!(!text.contains("shipper yank --crate"));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+kind: fixed
+body: Refuse filters that cannot narrow cleanup or containment. Build incident plans from the matching release checkout and registry, verify receipt versions and any recorded commit, and show affected versions in review order. Remove package and API overrides from affected scripts and select the intended state directory before cleanup.
+time: 2026-12-15T20:25:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

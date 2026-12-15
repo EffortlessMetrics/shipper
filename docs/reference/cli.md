@@ -68,11 +68,38 @@ a mismatch stops before Cargo mutation calls or evidence writes.
 
 Every containment call passes `cargo yank --registry <name>` explicitly,
 including `crates-io`, so Cargo's configured default cannot change the target.
-Check Cargo's mapping for that name. `--api-base` does not redirect Cargo.
-Use the complete release checkout, matching registry and no package filters
-for graph planning. Verify every affected dependent against release records.
-Yank and remediation execution visit all recorded steps until a failure.
-Package selection cannot narrow a reviewed plan or the scope of `clean`.
+Check Cargo's registry mapping for that name. A URL cannot redirect Cargo.
+Each reviewed plan runs its recorded steps in order until the first failure.
+Use `--mark-compromised` only for a direct yank. It conflicts with `--plan`.
+
+**Upgrading scripts.** Remove `--package`, `--api-base`, `--registries` and
+`--all-registries` from `yank`, `plan-yank`, `fix-forward`, `remediate` and
+`clean` invocations. Each now returns usage error 2 before discovery for
+these combinations. A filter could previously hide dependents during
+planning or leave every action in scope. `clean` also refuses `--registry`.
+Choose an inactive `--state-dir` explicitly and archive the directory first.
+A relative path resolves from the workspace root. Cleanup visits the selected
+directory and all its immediate subdirectories.
+
+**Graph inputs.** `plan-yank --starting-crate` and `remediate --dry-run`
+require the receipt's registry and the original workspace. If the receipt
+identifies a Git commit, Shipper must observe it in the selected checkout.
+The graph includes the receipt packages and their workspace dependencies,
+including intermediate packages absent from a partial receipt. A missing,
+duplicate or changed receipt package prevents generation. A prior review
+file can still exist after a refusal. Check the exit status before using it.
+
+The receipt does not store dependency edges. Compare the checkout, local
+changes, normal and build path dependencies and affected versions with the
+original release. Without recorded Git identity the command cannot check
+the release commit. Even a matching commit cannot prove a clean tree or
+cover dependencies outside the workspace graph.
+
+**Receipt-only operations.** With no starting crate, `plan-yank` reads
+receipt order. `fix-forward` uses the same order. A supplied `--registry`
+must match the receipt. Neither these operations, cleanup, direct yanks nor
+execution of a reviewed plan require an unrelated member to be publishable.
+They still need Cargo to locate the workspace and resolve configuration.
 
 Cargo executes in the selected workspace root. Default and relative
 `--state-dir` paths resolve from that root, including when `--manifest-path`

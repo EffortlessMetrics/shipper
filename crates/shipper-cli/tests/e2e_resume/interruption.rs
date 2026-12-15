@@ -176,8 +176,6 @@ fn command_with_budget(
             "--allow-loopback",
             "--allow-dirty",
             "--no-verify",
-            "--api-base",
-            registry,
             "--verify-timeout",
             "0ms",
             "--verify-poll",
@@ -203,6 +201,9 @@ fn command_with_budget(
         .env("CARGO_REGISTRY_TOKEN", "signal-fixture-token")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if action != "clean" {
+        command.args(["--api-base", registry]);
+    }
     if parallel {
         command.args(["--max-concurrent", "2"]);
     }
@@ -497,7 +498,10 @@ fn termination_with_descendants_preserves_truthful_cleanup_precedence() {
             for action in ["publish", "resume", "clean"] {
                 let refused = run_bounded(command(td.path(), &registry.address, action, false));
                 assert!(!refused.status.success(), "{action}: {refused:?}");
-                assert!(String::from_utf8_lossy(&refused.stderr).contains("cleanup"));
+                assert!(
+                    String::from_utf8_lossy(&refused.stderr).contains("cleanup"),
+                    "{action}: {refused:?}"
+                );
                 assert_eq!(fs::read(state_dir.join("state.json")).unwrap(), state_bytes);
                 assert_eq!(
                     fs::read(state_dir.join("events.jsonl")).unwrap(),

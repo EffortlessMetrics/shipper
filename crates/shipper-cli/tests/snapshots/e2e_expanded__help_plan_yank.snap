@@ -8,7 +8,8 @@ review. Never execute it as a shell script. Use JSON to save a plan for
 `yank --plan`.
 
 Graph mode needs the complete release checkout and matching `--registry`.
-Avoid package filters. Check every expected dependent against release records.
+Package filters are refused. Check every expected dependent against release
+records.
 Confirm each version still needs containment. A marker can record an earlier
 yank. Reasons appear in the plan and event log. Use a non-sensitive reference.
 Execution changes the registry immediately without a confirmation prompt.

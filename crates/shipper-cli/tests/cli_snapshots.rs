@@ -499,7 +499,7 @@ fn help_keeps_planning_and_remote_changes_distinct() {
                 "--dry-run",
                 "--execute-plan",
                 "no confirmation prompt",
-                "Package selection cannot limit execution",
+                "Package filters are refused",
                 "Redacted in the artifact and events",
                 "--dry-run --registry",
             ][..],

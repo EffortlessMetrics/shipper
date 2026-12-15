@@ -1,13 +1,68 @@
 //! Resolve the existing plan and path owners into one containment context.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, anyhow, bail};
-use shipper_core::plan::PlannedWorkspace;
+use anyhow::{Context, Result, anyhow, bail};
 use shipper_core::runtime::execution::resolve_state_dir;
 use shipper_core::state::events::{EventLog, events_path};
 use shipper_core::state::execution_state::{load_receipt, receipt_path, write_receipt};
-use shipper_core::types::{EventType, PublishEvent, RuntimeOptions};
+use shipper_core::types::{EventType, PublishEvent, Receipt, ReleaseSpec, RuntimeOptions};
+
+/// Include all receipt rows and their workspace dependencies. This preserves
+/// paths through a non-receipted intermediary without asking unrelated members
+/// to pass the publish checks of a different release.
+pub(super) fn receipt_graph(
+    workspace_root: &Path,
+    spec: &ReleaseSpec,
+    receipt: &Receipt,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    if let Some(expected) = receipt
+        .git_context
+        .as_ref()
+        .and_then(|git| git.commit.as_deref())
+    {
+        let actual =
+            shipper_core::git::collect_git_context_at(workspace_root).and_then(|git| git.commit);
+        if actual.as_deref() != Some(expected) {
+            bail!(
+                "cannot verify the recorded release commit in this workspace. \
+                Use the matching Git checkout and compare dependencies with the original release"
+            );
+        }
+    }
+    let mut names = BTreeSet::new();
+    for package in &receipt.packages {
+        if !names.insert(package.name.clone()) {
+            bail!(
+                "duplicate package in the selected receipt. Verify the original release evidence"
+            );
+        }
+    }
+    let spec = ReleaseSpec {
+        selected_packages: Some(names.into_iter().collect()),
+        ..spec.clone()
+    };
+    const MISMATCH: &str = "cannot match all receipt versions to the workspace graph. \
+        Use the complete release checkout and the matching --registry. \
+        Check the original receipt and package publish settings";
+    let planned = shipper_core::plan::build_plan(&spec).context(MISMATCH)?;
+    let available = planned
+        .plan
+        .packages
+        .iter()
+        .map(|package| (&package.name, &package.version))
+        .collect::<BTreeSet<_>>();
+    if planned.workspace_root != workspace_root
+        || receipt
+            .packages
+            .iter()
+            .any(|package| !available.contains(&(&package.name, &package.version)))
+    {
+        bail!(MISMATCH);
+    }
+    Ok(planned.plan.dependencies)
+}
 
 pub(super) struct ContainmentContext<'a> {
     pub workspace_root: &'a Path,
@@ -16,20 +71,23 @@ pub(super) struct ContainmentContext<'a> {
 }
 
 impl<'a> ContainmentContext<'a> {
-    pub fn resolve(planned: &'a PlannedWorkspace, opts: &RuntimeOptions) -> Result<Self> {
+    pub fn resolve(
+        workspace_root: &'a Path,
+        registry_name: &'a str,
+        opts: &RuntimeOptions,
+    ) -> Result<Self> {
         // The CLI rejects multi-registry selectors before planning. Keep this
         // boundary explicit too: containment never chooses the first target.
         if !opts.registries.is_empty() {
             bail!("containment supports one registry; select it with --registry");
         }
-        let registry_name = planned.plan.registry.name.as_str();
         if registry_name.trim().is_empty() {
             bail!("containment requires a non-empty configured registry name");
         }
         Ok(Self {
-            workspace_root: &planned.workspace_root,
+            workspace_root,
             registry_name,
-            state_dir: resolve_state_dir(&planned.workspace_root, &opts.state_dir),
+            state_dir: resolve_state_dir(workspace_root, &opts.state_dir),
         })
     }
 

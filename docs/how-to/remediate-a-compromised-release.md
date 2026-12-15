@@ -29,8 +29,9 @@ This guide uses Shipper's current proof-backed remediation boundary:
   `--registry` for planning and execution. Substitute its name for `crates-io`
   throughout this example. An API URL does not redirect Cargo.
 - The crate name and version where the compromise starts. Use the complete
-  workspace without package filters. A filtered graph can miss dependents.
-  Execution visits every recorded step until completion or the first failure.
+  workspace. Check out the release commit recorded in the receipt when
+  available. Remove any package filters from scripts. Planning and execution
+  reject them. Execution visits every recorded step until the first failure.
 - An incident reason from a CVE, audit report, security ticket, or operator
   note.
 - Registry credentials only if you choose to execute yanks. The dry-run plan
@@ -49,7 +50,8 @@ shipper remediate --dry-run --registry crates-io \
   --reason "CVE-2026-0001"
 ```
 
-This writes:
+Check for a successful exit before reviewing the artifact. A failed attempt
+can leave a previous file untouched. The default path is
 
 ```text
 .shipper/remediation-plan.json
@@ -78,11 +80,18 @@ Inspect `.shipper/remediation-plan.json` before execution. At minimum, confirm:
   and remediation events.
 - `source_receipt` points at the compromised release receipt.
 - `target.crate` and `target.version` match the bad crate version.
-- `affected_packages` covers the expected downstream crates.
+- `affected_packages` covers the expected downstream crates. Compare the
+  original dependencies against the current checkout, including uncommitted
+  changes. Shipper follows normal and build path dependencies in the workspace.
+  A receipt alone cannot reconstruct a historical graph or identify external
+  consumers. If the receipt lacks a commit, verify the revision separately.
 - `yank_order` is dependents-first.
 - `fix_forward_suggestions` is publish-directional.
 - `risk_notes` match the current support boundary.
-- `command_sequence` contains only yanks you intend to run.
+- `command_sequence` describes only the intended yanks and registry. Newly
+  generated entries include the registry name and a reason placeholder.
+  Use the approved artifact for execution. Never run these examples in a
+  shell to reproduce the plan.
 
 Keep the plan with the incident record. It is the evidence object that explains
 which containment action was reviewed.
@@ -213,8 +222,8 @@ published versions. This example starts with a broken `top-app` release.
 shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build
 ```
 
-Read the numbered text as a checklist. It contains placeholders and can
-include arbitrary reason text. Never pass it to a shell. For a reviewable
+Read the numbered versions as a checklist. They can include arbitrary
+reason text. Never pass it to a shell. For a reviewable
 file, save JSON to a new path and check that the command succeeded.
 
 ```bash

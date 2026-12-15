@@ -3,7 +3,8 @@ source: crates/shipper-cli/tests/cli_snapshots.rs
 expression: normalize_help_output(&stdout)
 ---
 Delete retained run evidence from the state directory and every immediate
-subdirectory, regardless of registry or package. Archive the files first.
+subdirectory. Archive the files first. Package and registry filters are
+refused. Select the intended directory with `--state-dir`.
 For a stopped publish, preserve the evidence and check
 `shipper status --durable` before acting.
 

@@ -270,12 +270,7 @@ pub fn render_text(plan: &YankPlan) -> String {
             .as_deref()
             .map(|r| format!("  # {r}"))
             .unwrap_or_default();
-        out.push_str(&format!(
-            "{:>3}. shipper yank --crate {} --version {} --reason <REASON>{reason}\n",
-            i + 1,
-            e.name,
-            e.version
-        ));
+        out.push_str(&format!("{:>3}. {}@{}{reason}\n", i + 1, e.name, e.version));
     }
     out
 }
@@ -435,14 +430,16 @@ mod tests {
         ]);
         let out = render_text(&build_plan(&r, PlanYankFilter::AllPublished));
         // dependents (b) before dependencies (a), 1-indexed
-        let b_pos = out.find("shipper yank --crate b").unwrap();
-        let a_pos = out.find("shipper yank --crate a").unwrap();
+        let b_pos = out.find("1. b@0.1.0").unwrap();
+        let a_pos = out.find("2. a@0.1.0").unwrap();
         assert!(
             b_pos < a_pos,
             "b must come before a in reverse topo:\n{out}"
         );
         assert!(out.starts_with("# yank plan"));
         assert!(out.contains("Review only"));
+        assert!(out.contains("registry=crates-io"));
+        assert!(!out.contains("shipper yank --crate"));
         assert!(!out.contains("â"));
     }
 

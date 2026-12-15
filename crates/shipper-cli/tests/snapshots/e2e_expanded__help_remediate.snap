@@ -11,7 +11,7 @@ dependent against the incident record. The reason is redacted in the plan.
 
 `--execute-plan` runs the recorded yanks only, with no confirmation prompt.
 Verify Cargo's registry mapping. Use the same workspace, state directory,
-plan path and single `--registry`. Package selection cannot limit execution.
+plan path and single `--registry`. Package filters are refused.
 Execution is text only. A stopped attempt can already have changed the
 registry. Reconcile the journal and remote state before acting again.
 Neither mode edits manifests or publishes a successor.
