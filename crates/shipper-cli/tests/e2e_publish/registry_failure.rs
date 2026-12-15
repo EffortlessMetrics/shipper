@@ -78,8 +78,9 @@ fn visibility_error_retains_cargo_failure(parallel: bool) -> Result<()> {
         .arg(directory.path().join("Cargo.toml"))
         .arg("--api-base")
         .arg(&registry.base_url)
-        .arg("--state-dir")
-        .arg(&state_dir)
+        // The recovery hint must identify the selected workspace even when
+        // the state argument itself is checkout-relative.
+        .args(["--state-dir", "visibility-error-state"])
         .args([
             "--allow-dirty",
             "--skip-ownership-check",
@@ -115,6 +116,13 @@ fn visibility_error_retains_cargo_failure(parallel: bool) -> Result<()> {
         "{stderr}"
     );
     ensure!(!stderr.contains("authorizes a controlled resume"));
+    ensure!(
+        stderr.contains("shipper status --durable")
+            && stderr.contains(&state_dir.display().to_string())
+            && !stderr.contains("shipper clean")
+            && !stderr.contains("--force"),
+        "a failed registry check must point to the retained evidence: {stderr}"
+    );
     ensure!(
         requests.0 > 0 && requests.1 > 0,
         "before/after Cargo requests: {requests:?}"

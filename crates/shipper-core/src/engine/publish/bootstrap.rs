@@ -132,7 +132,7 @@ pub(in crate::engine) fn validate_retained_plan(
     let mismatched = existing.plan_id != ws.plan.plan_id;
     if mismatched && !opts.force_resume {
         bail!(
-            "existing state plan_id {} does not match current plan_id {}; delete state or use --force-resume",
+            "existing state plan_id {} does not match current plan_id {}; preserve the evidence and restore the original checkout, configuration and package selection. --force-resume risks duplicate uploads",
             existing.plan_id,
             ws.plan.plan_id
         );

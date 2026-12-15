@@ -645,20 +645,22 @@ matching workspace before choosing a recovery command.
 
 ### Event log (`.shipper/events.jsonl`)
 
-Append-only, one JSON object per line:
+Selected entries from an append-only log, one JSON object per line.
 
 ```json
-{"timestamp":"2025-06-01T12:00:00Z","event_type":{"type":"execution_started"},"package":""}
+{"timestamp":"2025-06-01T12:00:00Z","event_type":{"type":"execution_started"},"package":"all"}
 {"timestamp":"2025-06-01T12:01:00Z","event_type":{"type":"package_started","name":"my-core","version":"0.3.0"},"package":"my-core@0.3.0"}
-{"timestamp":"2025-06-01T12:01:05Z","event_type":{"type":"package_attempted","attempt":1,"command":"cargo publish -p my-core"},"package":"my-core@0.3.0"}
+{"timestamp":"2025-06-01T12:01:05Z","event_type":{"type":"package_attempted","attempt":1,"command":"cargo publish -p my-core","max_attempts":3},"package":"my-core@0.3.0"}
+{"timestamp":"2025-06-01T12:01:18Z","event_type":{"type":"package_uploaded"},"package":"my-core@0.1.0"}
 {"timestamp":"2025-06-01T12:01:20Z","event_type":{"type":"package_published","duration_ms":15000},"package":"my-core@0.3.0"}
 ```
 
 ### Receipt (`.shipper/receipt.json`)
 
-Written only after the run finalizes. Contains per-package evidence (every attempt's
-command, exit code, stdout/stderr tail, and timing) plus git context and
-environment fingerprint. See [the types in `crates/shipper-types`](../crates/shipper-types/src/lib.rs)
+A finalized receipt summarizes package outcomes, attempt counts, available
+evidence, Git context and the environment fingerprint. After a resume, a
+package can have a prior upload attempt and only a visibility check in the
+new receipt. Use the journal to trace the original attempt. See [the types in `crates/shipper-types`](../crates/shipper-types/src/lib.rs)
 for the full schema.
 
 ### Inspection commands
@@ -679,12 +681,39 @@ local evidence. A malformed lock record can leave liveness `unknown`. If
 Shipper cannot load the run evidence, it exits with code `1` before it can
 render a durable result.
 
-### Cleaning up
+### Recovering from a plan mismatch or registry outage
+
+Keep the entire state directory. Use the same manifest, config, registry,
+package selection and state directory for every check. In a multi-registry
+run, inspect each target separately with its matching configuration,
+singular `--registry` and target-specific `--state-dir`. Durable status
+rejects `--registries` and `--all-registries`.
+
+- **Plan mismatch.** Verify the original commit, restore the checkout and
+  inputs, then compare `shipper plan` with the saved `plan_id`. A matching
+  ID alone cannot prove source identity. Overriding it with
+  `--force-resume` risks duplicate uploads.
+- **Registry unavailable after upload.** A `package_uploaded` event records
+  Cargo's success. A subsequent visibility check can still fail. Use
+  `shipper status --durable` to inspect the local evidence. Restore registry
+  access and use `shipper status` to check the exact versions. If the run
+  is safe to resume, keep the original readiness settings so Shipper can
+  verify an accepted upload without submitting it again.
+
+### Cleaning up after recovery
+
+Only clean evidence after the run is settled and you have archived any
+records you need. Both commands delete the event journal, preflight logs
+and resumable state in the selected directory and its immediate registry
+directories. Guard files and sparse-index data remain.
 
 ```bash
-shipper clean                 # remove all state files
-shipper clean --keep-receipt  # keep receipt.json for auditing
+shipper clean                 # also remove receipt.json and reconciliation.json
+shipper clean --keep-receipt  # retain both of those files
 ```
+
+A kept receipt cannot replace the journal for recovery. Cleanup cannot
+override a held ownership guard or a recorded incomplete process cleanup.
 
 ---
 

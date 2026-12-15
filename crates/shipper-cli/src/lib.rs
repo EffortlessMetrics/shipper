@@ -1732,7 +1732,6 @@ const INTERRUPTED_RECOVERY: &str = "Preserve and inspect retained evidence. If r
 fn mark_publish_engine_error(
     error: anyhow::Error,
     format: &str,
-    configured_state_dir: &Path,
     evidence_state_dir: &Path,
 ) -> anyhow::Error {
     // A cleanup hold can be wrapped in the admission marker. Its more precise
@@ -1810,7 +1809,7 @@ fn mark_publish_engine_error(
         }
         let classification = classify_publish_early_error(&error);
         return mark_publish_early_error(
-            error.context(publish_failure_hint(configured_state_dir)),
+            error.context(publish_failure_hint(evidence_state_dir)),
             format,
             classification,
         );
@@ -1872,7 +1871,6 @@ fn mark_publish_engine_error(
 fn mark_resume_engine_error(
     error: anyhow::Error,
     format: &str,
-    configured_state_dir: &Path,
     evidence_state_dir: &Path,
     multi_target: Option<&str>,
 ) -> anyhow::Error {
@@ -1925,7 +1923,7 @@ fn mark_resume_engine_error(
         if let Some(hint) = inconclusive_precheck_hint(&error) {
             return error.context(hint);
         }
-        return error.context(resume_failure_hint(configured_state_dir));
+        return error.context(resume_failure_hint(evidence_state_dir));
     };
     let evidence = still_unknown_evidence(evidence_state_dir, true);
     let (safe_to_resume, next_action, next_action_reason) = match budget.minimum_max_attempts {
@@ -2638,7 +2636,6 @@ pub fn run() -> Result<std::process::ExitCode> {
                             return Err(mark_publish_engine_error(
                                 error,
                                 &cli.format,
-                                &current_opts.state_dir,
                                 &evidence_state_dir,
                             ));
                         }
@@ -2714,7 +2711,6 @@ pub fn run() -> Result<std::process::ExitCode> {
                         mark_resume_engine_error(
                             error,
                             &cli.format,
-                            &current_opts.state_dir,
                             &evidence_state_dir,
                             (opts.registries.len() > 1).then_some(reg.name.as_str()),
                         )
@@ -3395,56 +3391,42 @@ fn preflight_failure_hint(state_dir: &Path) -> String {
     )
 }
 
-/// Operator-facing hint attached to a failed `publish` run.
-///
-/// Publish can fail mid-plan (network, ambiguous response, auth, version
-/// collision). In every case the authoritative record is
-/// `events.jsonl`; resuming (once the root cause is fixed) is how you
-/// continue without re-uploading successfully-published crates.
-fn publish_failure_hint(state_dir: &Path) -> String {
+/// Share the evidence location and read-only first steps across generic
+/// failures. A failed visibility check can follow an accepted upload.
+fn execution_failure_hint(command: &str, state_dir: &Path, blockers: &[&str]) -> String {
     let hint = format!(
-        "publish failed — next steps:\n  \
-         * inspect {dir}/events.jsonl (authoritative) and {dir}/state.json (projection)\n  \
-         * run `shipper status` to compare local versions to the registry\n  \
-         * after fixing the root cause, use `shipper resume` with the same registry, state directory and readiness settings\n  \
-         * run `shipper doctor` if auth / network is suspect",
+        "{command} failed — preserve the run evidence in {dir}\n  \
+         * inspect events.jsonl and state.json for accepted uploads and pending work\n  \
+         * run `shipper status --durable` for one registry at a time. Match the original checkout, manifest, package selection, config, `--registry` and `--state-dir`\n  \
+         * use `shipper status` with the same selection to check registry visibility. An unavailable registry cannot rule out an upload",
         dir = state_dir.display()
     );
-    with_common_blockers(
-        hint,
+    with_common_blockers(hint, blockers)
+}
+
+fn publish_failure_hint(state_dir: &Path) -> String {
+    execution_failure_hint(
+        "publish",
+        state_dir,
         &[
-            "ambiguous publish: inspect reconciliation evidence; do not blind-retry outside Shipper",
-            "rate limit or Retry-After: wait for Shipper's scheduled retry instead of restarting",
-            "version already exists: run `shipper status` before deciding to bump or resume",
-            "stale lock: verify no release is active before using `--force` or `shipper clean`",
-            "auth/network failure: run `shipper doctor` before resuming",
+            "ambiguous publish — inspect reconciliation evidence before considering resume",
+            "rate limit or Retry-After — wait for the scheduled retry instead of restarting",
+            "version already exists — check the exact version against the saved plan",
+            "stale lock — confirm the original publisher has stopped. Age alone cannot establish that",
+            "auth/network failure — run `shipper doctor` for the same registry",
         ],
     )
 }
 
-/// Operator-facing hint attached to a failed `resume` run.
-///
-/// The most common resume failure is a plan-ID mismatch: the workspace
-/// changed since the interrupted run, so the computed plan no longer
-/// matches the one recorded in `state.json`. Point operators at the
-/// two real paths out — delete state, or `--force-resume`.
 fn resume_failure_hint(state_dir: &Path) -> String {
-    let hint = format!(
-        "resume failed — next steps:\n  \
-         * if plan-ID mismatch: either `shipper clean` and start a fresh plan, \
-         or pass `--force-resume` if you understand the divergence\n  \
-         * inspect {dir}/events.jsonl for the authoritative event log\n  \
-         * inspect {dir}/state.json to see what was already published\n  \
-         * run `shipper status` to compare local versions to the registry",
-        dir = state_dir.display()
-    );
-    with_common_blockers(
-        hint,
+    execution_failure_hint(
+        "resume",
+        state_dir,
         &[
-            "state mismatch: compare the current plan with the saved `plan_id` before forcing",
-            "corrupt state: preserve `events.jsonl`, then rebuild or clean state intentionally",
-            "stale lock: verify no other release process owns the lock before forcing",
-            "ambiguous state: inspect `reconciliation.json` and let resume reconcile registry truth",
+            "state mismatch — restore the original checkout and package selection, then compare the plan IDs",
+            "corrupt state — retain the complete directory and check the event history before repair",
+            "stale lock — confirm the original publisher has stopped. Age alone cannot establish that",
+            "ambiguous state — inspect reconciliation.json and restore registry access before continuing",
         ],
     )
 }
@@ -7209,7 +7191,6 @@ mod tests {
         let marked = mark_publish_engine_error(
             anyhow::anyhow!("unrelated engine failure"),
             "json",
-            Path::new("configured-state"),
             td.path(),
         );
         let publish_error = marked
@@ -8055,6 +8036,16 @@ mod tests {
     #[test]
     fn publish_failure_hint_names_ambiguity_rate_limit_and_lock_blockers() {
         let hint = publish_failure_hint(Path::new(".shipper"));
+        assert!(
+            hint.contains("shipper status --durable")
+                && hint.contains("one registry at a time")
+                && hint.contains("--state-dir"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("shipper clean") && !hint.contains("--force"),
+            "{hint}"
+        );
 
         for expected in [
             "ambiguous publish",
@@ -8070,6 +8061,16 @@ mod tests {
     #[test]
     fn resume_failure_hint_names_state_and_reconciliation_blockers() {
         let hint = resume_failure_hint(Path::new(".shipper"));
+        assert!(
+            hint.contains("shipper status --durable")
+                && hint.contains("one registry at a time")
+                && hint.contains("--state-dir"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("shipper clean") && !hint.contains("--force"),
+            "{hint}"
+        );
 
         for expected in [
             "state mismatch",

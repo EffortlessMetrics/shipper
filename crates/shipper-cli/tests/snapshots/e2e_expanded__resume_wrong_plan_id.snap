@@ -6,4 +6,4 @@ Error: resume was refused before changing retained evidence or dispatching a pub
 
 Caused by:
     0: publish admission was refused
-    1: existing state plan_id bogus-plan-id-12345 does not match current plan_id <PLAN_ID>; delete state or use --force-resume
+    1: existing state plan_id bogus-plan-id-12345 does not match current plan_id <PLAN_ID>; preserve the evidence and restore the original checkout, configuration and package selection. --force-resume risks duplicate uploads

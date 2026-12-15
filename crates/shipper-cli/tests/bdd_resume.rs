@@ -810,10 +810,15 @@ mod resume_plan_id_mismatch {
             "{surface} mismatch diagnostic"
         );
         ensure!(
-            stderr.contains("--force-resume"),
-            "{surface} force escape diagnostic"
+            stderr.contains("preserve the evidence")
+                && stderr.contains("restore the original")
+                && stderr.contains("--force-resume risks duplicate uploads"),
+            "{surface} must explain how to recover and why an override is risky: {stderr}"
         );
         for forbidden in [
+            "delete state",
+            "shipper clean",
+            "use --force-resume",
             "shipper.resume.v1",
             "Result:",
             "Safe to resume:",
