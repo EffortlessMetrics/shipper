@@ -71,6 +71,16 @@ The sibling crates own the implementation seams:
 Most library consumers should use `shipper-core` or the curated `shipper`
 re-exports. Direct `shipper-cli` use is for specialized command embedding.
 
+For a library-only dependency, set `default-features = false` on `shipper`.
+To verify this setting in a source checkout, fetch dependencies for the
+[standalone example](https://github.com/EffortlessMetrics/shipper-swarm/tree/main/fixtures/embedding)
+once, then run its offline check.
+
+```sh
+cargo fetch --locked --manifest-path fixtures/embedding/Cargo.toml
+sh fixtures/embedding/check.sh
+```
+
 ## Evidence contract
 
 ```text

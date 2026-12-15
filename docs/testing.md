@@ -29,6 +29,22 @@ such as `shipper-core` are compiled, but their own test targets are not selected
 Use `--workspace` to include the engine, support crates, and xtask. The `fuzz/`
 package is excluded from the product workspace and has its own commands below.
 
+### Standalone Rust consumer
+
+When changing the facade, engine features, planning, preflight or event
+types, run the [embedding example](../fixtures/embedding/README.md).
+It has its own lockfile and workspace, so root workspace tests do not
+compile it. The check uses a POSIX shell, `jq`, and a loopback registry.
+
+```sh
+cargo fetch --locked --manifest-path fixtures/embedding/Cargo.toml
+sh fixtures/embedding/check.sh
+```
+
+The offline check builds the facade with its default CLI feature disabled,
+checks the normal dependency graph and compares a typed preflight result
+with the saved event. See the example for the expected `NotProven` verdict.
+
 ### Workspace tests
 
 ```bash

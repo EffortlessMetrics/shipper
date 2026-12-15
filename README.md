@@ -140,7 +140,9 @@ adapter, and reusable engine separate:
 | [`shipper-core`](crates/shipper-core/README.md) | Reusable publishing engine without CLI dependencies. |
 
 Direct `shipper-cli` embedding is specialized. Engine consumers should normally
-use `shipper-core` or the curated `shipper` re-exports.
+use `shipper-core` or the curated `shipper` re-exports. The
+[standalone Rust example](fixtures/embedding/README.md) shows how to plan
+a workspace and read preflight evidence with the CLI feature disabled.
 
 ## Documentation
 

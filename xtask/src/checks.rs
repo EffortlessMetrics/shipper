@@ -181,7 +181,7 @@ enum UniverseSource {
     ExecutableTrackedFiles,
     /// Universe = tracked dependency-manifest/lockfile candidates
     /// (Cargo.toml, Cargo.lock, deny.toml, crates/*/Cargo.toml, fuzz/Cargo.toml,
-    /// fuzz/Cargo.lock, xtask/Cargo.toml).
+    /// fuzz/Cargo.lock, xtask/Cargo.toml and standalone consumer fixtures).
     DependencySurfaceFiles,
 }
 
@@ -537,8 +537,7 @@ fn executable_tracked_files(workspace_root: &Path) -> Result<Vec<String>> {
 }
 
 /// Dependency-surface universe: top-level Cargo.toml, Cargo.lock, deny.toml,
-/// every per-crate Cargo.toml, the fuzz crate's manifests, and the xtask
-/// manifest.
+/// the workspace and fuzz manifests, and standalone consumer manifests and locks.
 fn dependency_surface_files(workspace_root: &Path) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
@@ -557,6 +556,7 @@ fn dependency_surface_files(workspace_root: &Path) -> Result<Vec<String>> {
     }
     let crates_glob = Glob::new("crates/*/Cargo.toml")?.compile_matcher();
     let fuzz_glob = Glob::new("fuzz/Cargo.*")?.compile_matcher();
+    let fixture_glob = Glob::new("fixtures/*/Cargo.{toml,lock}")?.compile_matcher();
 
     let mut paths: Vec<String> = output
         .stdout
@@ -569,6 +569,7 @@ fn dependency_surface_files(workspace_root: &Path) -> Result<Vec<String>> {
                 "Cargo.toml" | "Cargo.lock" | "deny.toml" | "xtask/Cargo.toml"
             ) || crates_glob.is_match(p)
                 || fuzz_glob.is_match(p)
+                || fixture_glob.is_match(p)
         })
         .collect();
     paths.sort();
@@ -745,14 +746,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dependency_surface_files_include_xtask_manifest() -> Result<()> {
+    fn dependency_surface_files_include_xtask_and_standalone_consumer() -> Result<()> {
         let root = workspace_root()?;
         let files = dependency_surface_files(&root)?;
 
-        assert!(
-            files.iter().any(|path| path == "xtask/Cargo.toml"),
-            "dependency-surface coverage should include the xtask manifest"
-        );
+        for required in [
+            "xtask/Cargo.toml",
+            "fixtures/embedding/Cargo.toml",
+            "fixtures/embedding/Cargo.lock",
+        ] {
+            assert!(
+                files.iter().any(|path| path == required),
+                "missing {required}"
+            );
+        }
 
         Ok(())
     }

@@ -21,3 +21,14 @@ reason = "Executable runner-policy guard invoked by runner-routing-guard.yml."
 covered_by = [".github/workflows/runner-routing-guard.yml"]
 created = "2026-07-12"
 review_after = "2026-10-12"
+
+[[file]]
+path = "fixtures/embedding/check.sh"
+kind = "fixture_check"
+surface = "fixtures"
+classification = "executable"
+owner = "engine/embedding"
+reason = "Run the offline consumer and reject CLI packages in its normal dependency graph."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"

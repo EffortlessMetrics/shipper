@@ -68,3 +68,25 @@ reason = "Internal xtask crate manifest. publish = false; not on crates.io."
 covered_by = ["cargo check -p xtask --locked"]
 created = "2026-05-11"
 review_after = "2026-11-12"
+
+[[file]]
+path = "fixtures/embedding/Cargo.toml"
+kind = "rust_crate_manifest"
+surface = "fixtures"
+classification = "config"
+owner = "engine/embedding"
+reason = "Standalone, non-publishable facade consumer with default features disabled."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"
+
+[[file]]
+path = "fixtures/embedding/Cargo.lock"
+kind = "rust_lockfile"
+surface = "fixtures"
+classification = "config"
+owner = "engine/embedding"
+reason = "Independent resolution for the embedding example, separate from the release train."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"

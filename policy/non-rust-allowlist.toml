@@ -758,3 +758,25 @@ reason = "Bind fresh recovery evidence to a specific prior checkpoint, current r
 covered_by = ["cargo test -p xtask --test release_identity_workflow", "cargo test -p xtask --test release_finalization"]
 created = "2026-12-14"
 review_after = "2027-03-14"
+
+[[file]]
+path = "fixtures/embedding/README.md"
+kind = "documentation"
+surface = "fixtures"
+classification = "documentation"
+owner = "engine/embedding"
+reason = "Usage, evidence limits and public API boundaries of the embedding example."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"
+
+[[file]]
+path = "fixtures/embedding/.gitignore"
+kind = "git_config"
+surface = "fixtures"
+classification = "config"
+owner = "engine/embedding"
+reason = "Ignore only the standalone consumer build directory."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"

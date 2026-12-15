@@ -1,0 +1,6 @@
+kind: added
+body: Run a standalone Rust example that plans a workspace, reports local preflight results and reads typed events through Shipper with the default CLI feature disabled.
+time: 2026-12-15T15:11:00.192141265-05:00
+custom:
+    Audience: Embedders
+    Importance: Detailed
