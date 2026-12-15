@@ -1,0 +1,6 @@
+kind: fixed
+body: Report failed event and receipt output without panicking. Redirected receipt text omits status colors, and terminals respect NO_COLOR.
+time: 2026-12-15T16:10:05.726728952-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

@@ -150,11 +150,19 @@ jq '.attempt_history[] | "\(.package)@\(.version)#\(.attempt)/\(.max_attempts): 
 shipper inspect-receipt
 ```
 
-Or JSON for CI consumption:
+For JSON in a Bash pipeline, enable `pipefail` so a successful formatter
+cannot hide an inspection error.
 
 ```bash
+set -o pipefail
 shipper inspect-receipt --format json | jq '.'
 ```
+
+Check the pipeline status before trusting the output. A closed reader or
+full destination can leave a partial copy. Fix the destination and repeat
+the inspection using the original files. Choose a new output path outside
+the archive. Redirecting to an input file can truncate it before Shipper
+starts.
 
 The receipt is the audit artifact. Keep it. It includes `plan_id`, per-package outcomes, captured evidence (stdout/stderr tails + exit codes), git context, and an environment fingerprint.
 

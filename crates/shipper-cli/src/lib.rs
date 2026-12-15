@@ -5785,6 +5785,7 @@ fn run_inspect_events(state_dir: &Path, format: &str, follow: bool, retained: bo
     }
 
     let event_logs = discover_event_logs(state_dir, retained)?;
+    let mut out = std::io::stdout().lock();
     if event_logs.is_empty() {
         if retained {
             bail!("No event logs found under {}", state_dir.display());
@@ -5796,9 +5797,10 @@ fn run_inspect_events(state_dir: &Path, format: &str, follow: bool, retained: bo
         if format == "json" {
             eprintln!("No event logs found under {}", state_dir.display());
         } else {
-            println!("No event logs found under {}", state_dir.display());
+            writeln!(out, "No event logs found under {}", state_dir.display())
+                .context("failed to write event output")?;
         }
-        return Ok(());
+        return out.flush().context("failed to flush event output");
     }
 
     for (idx, events_path) in event_logs.iter().enumerate() {
@@ -5806,35 +5808,38 @@ fn run_inspect_events(state_dir: &Path, format: &str, follow: bool, retained: bo
 
         if format != "json" {
             if idx > 0 {
-                println!();
+                writeln!(out).context("failed to write event output")?;
             }
-            println!("Event log: {}", events_path.display());
-            println!();
+            writeln!(out, "Event log: {}\n", events_path.display())
+                .context("failed to write event output")?;
         }
 
         for event in event_log.all_events() {
-            let json = serde_json::to_string(event).expect("serialize event");
-            println!("{}", json);
+            write_event_json_line(&mut out, event)?;
         }
     }
 
-    Ok(())
+    out.flush().context("failed to flush event output")
+}
+
+fn write_event_json_line(out: &mut impl Write, event: &PublishEvent) -> Result<()> {
+    serde_json::to_writer(&mut *out, event).context("failed to write event output")?;
+    out.write_all(b"\n").context("failed to write event output")
 }
 
 fn follow_authoritative_event_log(state_dir: &Path, format: &str) -> Result<()> {
     let events_path = shipper_core::state::events::events_path(state_dir);
+    let mut out = std::io::stdout().lock();
     if format != "json" {
-        println!("Event log: {}", events_path.display());
+        writeln!(out, "Event log: {}", events_path.display())
+            .context("failed to write event output")?;
         if !events_path.exists() {
-            println!("Waiting for events...");
+            writeln!(out, "Waiting for events...").context("failed to write event output")?;
         }
-        println!("Press Ctrl+C to stop.");
-        println!();
+        writeln!(out, "Press Ctrl+C to stop.\n").context("failed to write event output")?;
     }
 
     let mut offset = 0;
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
     loop {
         offset = write_event_lines_since(&events_path, offset, format, &mut out)?;
         out.flush().context("failed to flush event output")?;
@@ -5897,10 +5902,7 @@ fn write_follow_event_line<W: Write>(
     out: &mut W,
 ) -> Result<()> {
     if format == "json" {
-        serde_json::to_writer(&mut *out, event).context("failed to serialize event")?;
-        out.write_all(b"\n")
-            .context("failed to write event output")?;
-        return Ok(());
+        return write_event_json_line(out, event);
     }
 
     let report = status_watch_event_report(event);
@@ -6001,98 +6003,119 @@ fn run_inspect_receipt(state_dir: &Path, format: &str) -> Result<()> {
         bail!("invalid receipt version in {}", receipt_path.display());
     }
 
+    let mut out = std::io::stdout().lock();
     if format == "json" {
-        let json = serde_json::to_string_pretty(&receipt).expect("serialize receipt");
-        println!("{}", json);
-        return Ok(());
+        serde_json::to_writer_pretty(&mut out, &receipt)
+            .context("failed to write receipt output")?;
+        writeln!(out).context("failed to write receipt output")?;
+    } else {
+        let color = output::progress::is_tty()
+            && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        write_inspected_receipt(&mut out, &receipt, color)
+            .context("failed to write receipt output")?;
     }
+    out.flush().context("failed to flush receipt output")
+}
 
-    // Display receipt in human-readable format
-    println!("Receipt");
-    println!("=======");
-    println!();
-    println!("Plan ID: {}", receipt.plan_id);
-    println!(
+fn write_inspected_receipt(
+    out: &mut impl Write,
+    receipt: &shipper_core::types::Receipt,
+    color: bool,
+) -> std::io::Result<()> {
+    writeln!(out, "Receipt")?;
+    writeln!(out, "=======")?;
+    writeln!(out)?;
+    writeln!(out, "Plan ID: {}", receipt.plan_id)?;
+    writeln!(
+        out,
         "Execution result: {}",
         execution_result_name(&receipt.execution_result)
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Registry: {} ({})",
         receipt.registry.name, receipt.registry.api_base
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Started: {}",
         receipt.started_at.format("%Y-%m-%dT%H:%M:%SZ")
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Finished: {}",
         receipt.finished_at.format("%Y-%m-%dT%H:%M:%SZ")
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Duration: {}ms",
         (receipt.finished_at - receipt.started_at).num_milliseconds()
-    );
-    println!();
+    )?;
+    writeln!(out)?;
 
     // Display Git context if available
     if let Some(git) = &receipt.git_context {
-        println!("Git Context:");
-        println!("------------");
+        writeln!(out, "Git Context:")?;
+        writeln!(out, "------------")?;
         if let Some(commit) = &git.commit {
-            println!("  Commit: {}", commit);
+            writeln!(out, "  Commit: {}", commit)?;
         }
         if let Some(branch) = &git.branch {
-            println!("  Branch: {}", branch);
+            writeln!(out, "  Branch: {}", branch)?;
         }
         if let Some(tag) = &git.tag {
-            println!("  Tag: {}", tag);
+            writeln!(out, "  Tag: {}", tag)?;
         }
         if let Some(dirty) = git.dirty {
-            println!("  Dirty: {}", if dirty { "Yes" } else { "No" });
+            writeln!(out, "  Dirty: {}", if dirty { "Yes" } else { "No" })?;
         }
-        println!();
+        writeln!(out)?;
     }
 
     // Display environment fingerprint
-    println!("Environment:");
-    println!("------------");
-    println!("  Shipper: {}", receipt.environment.shipper_version);
+    writeln!(out, "Environment:")?;
+    writeln!(out, "------------")?;
+    writeln!(out, "  Shipper: {}", receipt.environment.shipper_version)?;
     if let Some(cargo) = &receipt.environment.cargo_version {
-        println!("  Cargo: {}", cargo);
+        writeln!(out, "  Cargo: {}", cargo)?;
     }
     if let Some(rust) = &receipt.environment.rust_version {
-        println!("  Rust: {}", rust);
+        writeln!(out, "  Rust: {}", rust)?;
     }
-    println!("  OS: {}", receipt.environment.os);
-    println!("  Arch: {}", receipt.environment.arch);
-    println!();
+    writeln!(out, "  OS: {}", receipt.environment.os)?;
+    writeln!(out, "  Arch: {}", receipt.environment.arch)?;
+    writeln!(out)?;
 
     // Display packages
-    println!("Packages:");
-    println!("---------");
+    writeln!(out, "Packages:")?;
+    writeln!(out, "---------")?;
+    let (green, yellow, red, reset) = if color {
+        ("\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
     for p in &receipt.packages {
-        let state_str = match &p.state {
-            shipper_core::types::PackageState::Published => "\x1b[32mPublished\x1b[0m",
-            shipper_core::types::PackageState::Pending => "Pending",
-            shipper_core::types::PackageState::Uploaded => "\x1b[33mUploaded\x1b[0m",
-            shipper_core::types::PackageState::Skipped { reason } => {
-                &format!("Skipped: {}", reason)
+        let state = match &p.state {
+            PackageState::Published => format!("{green}Published{reset}"),
+            PackageState::Pending => "Pending".to_owned(),
+            PackageState::Uploaded => format!("{yellow}Uploaded{reset}"),
+            PackageState::Skipped { reason } => format!("Skipped: {reason}"),
+            PackageState::Failed { class, message } => {
+                format!("{red}Failed ({class:?}): {message}{reset}")
             }
-            shipper_core::types::PackageState::Failed { class, message } => {
-                &format!("\x1b[31mFailed ({:?}): {}\x1b[0m", class, message)
+            PackageState::Ambiguous { message } => {
+                format!("{yellow}Ambiguous: {message}{reset}")
             }
-            shipper_core::types::PackageState::Ambiguous { message } => {
-                &format!("\x1b[33mAmbiguous: {}\x1b[0m", message)
-            }
-            shipper_core::types::PackageState::CleanupIncomplete { message } => &format!(
-                "\x1b[31mCleanup incomplete: {}\x1b[0m",
+            PackageState::CleanupIncomplete { message } => format!(
+                "{red}Cleanup incomplete: {}{reset}",
                 shipper_output_sanitizer::redact_sensitive(message)
             ),
         };
-        println!(
+        writeln!(
+            out,
             "  {}@{}: {} (attempts={}, {}ms)",
-            p.name, p.version, state_str, p.attempts, p.duration_ms
-        );
+            p.name, p.version, state, p.attempts, p.duration_ms
+        )?;
     }
 
     Ok(())
