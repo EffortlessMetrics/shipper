@@ -36,6 +36,48 @@ fn private_fixture() -> Fixture {
 
 #[test]
 #[serial_test::serial]
+fn remediation_save_failure_never_reports_a_previous_plan_as_new() {
+    let fixture = Fixture::new(Mode::Single, "crates-io", "relative");
+    let before = fixture.evidence();
+    let artifact = fixture.state.join("remediation-plan.json");
+    // Leave a valid plan on disk for a different target in the same receipt.
+    receipt_planning_command(&fixture, "remediate")
+        .args([
+            "--dry-run",
+            "--crate",
+            "top-app",
+            "--target-version",
+            "0.4.0",
+            "--reason",
+            "prior",
+        ])
+        .assert()
+        .success();
+    let previous = fs::read(&artifact).unwrap();
+    let plan: serde_json::Value = serde_json::from_slice(&previous).unwrap();
+    assert_eq!(plan["target"]["crate"], "top-app");
+    fs::create_dir(artifact.with_extension("tmp")).expect("block the atomic write");
+
+    let output = graph_command(&fixture, "remediate")
+        .arg("--quiet")
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(output.stdout.is_empty());
+    assert!(error.contains("remediation-plan.tmp"), "{error}");
+    assert!(
+        !error.to_ascii_lowercase().contains("plan saved"),
+        "{error}"
+    );
+    assert!(!error.contains("incident-only-sentinel"));
+    assert_eq!(fs::read(artifact).unwrap(), previous);
+    assert_eq!(fixture.evidence(), before);
+    assert!(!fixture.args_log.exists());
+}
+
+#[test]
+#[serial_test::serial]
 fn graph_requires_matching_registry_and_preserves_prior_artifact() {
     let fixture = private_fixture();
     let artifact = fixture.state.join("remediation-plan.json");

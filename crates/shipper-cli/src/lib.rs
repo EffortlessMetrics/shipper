@@ -1077,6 +1077,9 @@ By default, include every published version. The numbered text is for human
 review. Never execute it as a shell script. Use JSON to save a plan for
 `yank --plan`.
 
+Choose a new path. Shell redirection can overwrite a reviewed plan.
+Check the exit status and stop on failure, even if a file exists.
+
 Graph mode needs the complete release checkout and matching `--registry`.
 Package filters are refused. Check every expected dependent against release
 records.
@@ -1152,6 +1155,10 @@ Prepare or execute containment for a compromised version.
 suggested successors. It makes no registry changes. Use the complete release
 checkout and the receipt's `--registry`. Check the version and every affected
 dependent against the incident record. The reason is redacted in the plan.
+
+Copy any plan you need before another dry run. Shipper saves the new file
+before printing it. If the command fails, stop and check which receipt,
+crate and version the file describes.
 
 `--execute-plan` runs the recorded yanks only, with no confirmation prompt.
 Verify Cargo's registry mapping. Use the same workspace, state directory,

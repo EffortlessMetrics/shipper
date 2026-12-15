@@ -9,6 +9,10 @@ suggested successors. It makes no registry changes. Use the complete release
 checkout and the receipt's `--registry`. Check the version and every affected
 dependent against the incident record. The reason is redacted in the plan.
 
+Copy any plan you need before another dry run. Shipper saves the new file
+before printing it. If the command fails, stop and check which receipt,
+crate and version the file describes.
+
 `--execute-plan` runs the recorded yanks only, with no confirmation prompt.
 Verify Cargo's registry mapping. Use the same workspace, state directory,
 plan path and single `--registry`. Package filters are refused.

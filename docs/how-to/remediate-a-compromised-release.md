@@ -39,8 +39,9 @@ This guide uses Shipper's current proof-backed remediation boundary:
 
 ## Step 1 - Generate a Remediation Plan
 
-Start with a dry run. This is the safest default because it creates the
-evidence artifact before any irreversible registry action:
+Start with a dry run. It saves the plan before printing it and makes no
+registry changes. If you need the previous plan, copy it first. A successful
+save replaces the file at the default path, `.shipper/remediation-plan.json`.
 
 ```bash
 shipper remediate --dry-run --registry crates-io \
@@ -50,12 +51,11 @@ shipper remediate --dry-run --registry crates-io \
   --reason "CVE-2026-0001"
 ```
 
-Check for a successful exit before reviewing the artifact. A failed attempt
-can leave a previous file untouched. The default path is
-
-```text
-.shipper/remediation-plan.json
-```
+**Check the exit status before using the plan.** If the dry run fails,
+stop and keep the receipt and the file on disk. A planning or save error
+can leave the previous plan in place. A later stdout error can leave a new
+plan on disk and only part of it in the terminal. Check the source receipt,
+registry, target crate and version before treating any file as current.
 
 The plan records:
 
@@ -223,13 +223,25 @@ shipper plan-yank --registry crates-io --starting-crate top-app --reason affecte
 ```
 
 Read the numbered versions as a checklist. They can include arbitrary
-reason text. Never pass it to a shell. For a reviewable
-file, save JSON to a new path and check that the command succeeded.
+reason text. Never pass it to a shell. Save the JSON plan under a new
+name for review. This Bash example uses `noclobber` to protect an existing
+regular file and runs `jq` only if Shipper succeeds.
 
 ```bash
-shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build --format json > yank-plan.json
-jq '{registry,plan_id,entries}' yank-plan.json
+(
+  set -o noclobber
+  shipper plan-yank --registry crates-io --starting-crate top-app \
+    --reason affected-build --format json > yank-plan.json
+) && jq -e '
+  select(.schema_version == "shipper.plan_yank.v1")
+  | {registry, plan_id, entries}
+' yank-plan.json
 ```
+
+Stop if either command fails. Redirection can leave an empty or partial
+file. If the path already exists, use a fresh name here and in the later
+`yank --plan` command. Review the complete saved file. The summary from
+`jq` omits fields and cannot establish that a plan is safe to execute.
 
 Check the original plan, registry, every expected dependent, versions, reasons
 and order against release records. Use non-sensitive reasons. These appear in
