@@ -8,10 +8,81 @@ Three files in `.shipper/` carry execution data. They have a strict ordering of 
 Append-only. Every state transition emits exactly one event with timestamp, package context, and event-type-specific payload. Never replayed-and-rewritten. Never compacted (events are bounded by package count × attempt count, both small).
 
 ### `state.json` — projection
-A serialized view of the current `ExecutionState`, rewritten after every package state change. Equivalent to a fold over `events.jsonl` followed by snapshotting. Used by `shipper resume` for fast recovery without replaying the full event log.
+A serialized view of the current `ExecutionState`, rewritten after every package state change. Before resuming, Shipper checks retained evidence against the journal under the publication lock.
 
 ### `receipt.json` — summary
 Written once at end-of-run. Summarizes packages, plan, registry, environment, and event log location. Intended for CI artifacts and audit consumers.
+
+A scoped invocation cannot omit an unresolved retry following confirmed
+absence. Admission and finalization use the same sequential suffix or parallel
+dependency levels. A new package start alone cannot supersede the absence.
+A later ordinary retryable failure must have a newer numbered attempt in the
+journal and a consistent projection and reconciliation report.
+
+Before starting unfinished work or changing the plan, the owner preserves
+the prior receipt bytes at `receipt.prior.<sha256>.json`. The history path
+must be new. The owner verifies both names before removing the active one.
+Only the active receipt participates in current status. This transition
+requires local hard links. Directory sync remains best effort.
+
+A forced plan change still requires the same registry. After recording the
+admitted plan and before starting workers, both engine entry points align
+the snapshot and any verified reconciliation projection with the current
+plan ID and equivalent index spelling. Attempts remain cumulative. A
+retained package outside the new plan must already be complete. Its
+resume skip records the omission without adding a receipt entry.
+
+### Which attempt count to compare
+
+For each `name@version`, read `package_attempted` in append order across all
+executions. The first recorded number may exceed one if older history is
+unavailable. Zero, repeated or decreasing numbers block further work, even
+when the largest number matches `attempts` in state and the active receipt.
+For ordinary Cargo attempts, compare the last number with both counts.
+A precheck that finds a version already visible can skip it at zero attempts.
+A retry that succeeds on attempt two has a cumulative count of two even if
+the current receipt's `evidence.attempts` lists just one call. Readiness and
+reconciliation poll counts measure registry observations separately.
+A Pending package with no matching journal row has zero attempts. A positive
+count in that position blocks admission even with a higher retry limit.
+Without a numbered attempt, only a conclusive `NotPublished` reconciliation
+can explain a positive historical count on a Pending package. A visibility
+check alone cannot justify another upload.
+Retryable and permanent failures with a positive count require a numbered
+attempt. A package start alone cannot justify another registry check or
+Cargo invocation for such a failure.
+
+Shipper 0.4.0 also counted another pass through its visibility loop after
+a successful upload. Replay recognizes the old Cargo output and readiness
+events followed by a timeout or the parallel runner's `readiness check failed`
+error, a matching retry schedule, wait, backoff and new readiness check.
+The old count survives without creating extra Cargo
+history. Shipper 0.4.0 omitted the receipt result, so Shipper reconstructs
+partial failure from its nonterminal receipt rows and checks that result
+against the journal. It preserves the original receipt bytes.
+
+A historical upload can predate the journal. A trusted terminal resume skip
+or recovery that only checks visibility cannot reconstruct that earlier
+count. After a timeout or an interruption, an already accepted upload can
+check visibility again without spending another attempt. This exception
+preserves its historical count and cannot prove that Cargo accepted an upload.
+A resume skip must say exactly `resume: state already published` or
+`resume: state already skipped` for the corresponding terminal state.
+The state and current receipt must agree. A later skip never resets a
+recorded attempt number.
+
+Before moving a prior receipt into history, Shipper checks its counts
+against the whole journal through the corresponding completion. A later
+execution start cannot excuse drift. If several executions share the same
+plan, start time and result, their histories must agree on the counts.
+When an old count predates the available journal, the retained state can
+confirm it only if no later numbered attempt could have changed it.
+Preserve the original files before offline recovery. Rebuilding from a
+journal that starts after an upload cannot restore that earlier count.
+
+If `shipper status --durable` reports
+`evidence_disagreement`, preserve the files and inspect the journal before
+retrying. Do not edit the counters or raise the retry limit to hide drift.
 
 ## Event order and wall-clock time
 
@@ -58,7 +129,7 @@ recognize that the old writer sampled Cargo's completion before appending
 derives its completion from later outcome events. A differing end is
 compatible only for the same package, version, attempt number and start time,
 with a unique attempt that omits the ceiling and a single Cargo output
-preceding its outcome in the pre-0.5 journal prefix. Output without a fresh
+in the pre-0.5 journal prefix preceding its outcome. Output without a fresh
 attempt invalidates that exception even across executions. A standalone
 `still_unknown` reconciliation can close replay, but it cannot replace the
 `package_failed` event that v0.4.0 wrote before reconciling a Cargo failure.
@@ -67,7 +138,17 @@ output no later than the replayed end. A missing old retry ceiling
 can use the replay fallback only if the journal did not record a retry
 schedule. Outcome, class, redacted message, and retry time still have to
 agree. Appending a 0.5 attempt does not revoke the earlier evidence or
-rewrite its timestamps; 0.5 attempts still require exact agreement.
+rewrite its timestamps. Version 0.5 attempts still require exact agreement.
+
+The sequential 0.4.0 writer could schedule a transient retry without a
+separate failure event. Replay uses the schedule time for that attempt.
+The original Cargo end remains valid only with matching retry, wait and
+backoff records and the next numbered attempt for the same version.
+After confirmed absence at exhaustion, the old writer could repeat its
+ambiguous failure before a later invocation retried. The two failure
+messages, intervening reconciliation and next legacy invocation must
+agree. An unresolved upload cannot borrow a later attempt's outcome or
+proof that Cargo did not launch.
 
 A checkpointed attempt keeps the history slot of its first durable detail.
 Later reconciliation and retry events refine the same slot in live state and
@@ -77,7 +158,9 @@ end of replay. The history array need not be globally chronological.
 
 ## The invariant
 
-> The set of `package_published` events in `events.jsonl` MUST equal the set of packages with `state.state == "published"` in `state.json`.
+> Published package identities in `state.json` must match the union of
+> `package_published` events and trusted `package_skipped` events with the
+> exact reason `resume: state already published`. Other skips do not count.
 
 Drift between events and state is a bug. Per [#93](https://github.com/EffortlessMetrics/shipper/issues/93), an end-of-run consistency check enforces this and emits `state_event_drift_detected` on mismatch.
 
@@ -85,7 +168,7 @@ Drift between events and state is a bug. Per [#93](https://github.com/Effortless
 
 `shipper resume` reads `state.json` to decide which packages to skip. If state.json drifts from events, resume could either re-publish duplicates (state under-reports success) or refuse to continue valid work (state over-reports success).
 
-The contract guarantees: even if `state.json` is corrupted or deleted, the run can be reconstructed from `events.jsonl` alone (per [#101](https://github.com/EffortlessMetrics/shipper/issues/101)'s state-rebuild capability).
+The [state rebuild API](https://github.com/EffortlessMetrics/shipper/issues/101) replays recorded transitions with the supplied registry identity. Fields missing from a historical journal can remain unknown. Preserve the original evidence before attempting recovery.
 
 ## Field-name caveat
 
@@ -113,6 +196,14 @@ only when the package's current `PackageAttempted` has no recorded attempt
 ceiling, a `PackageOutput` follows it, and the active attempt in replay still
 matches. A modern diagnostic registry visibility probe alone cannot establish
 Cargo acceptance.
+
+If the 0.4.0 writer saved `Uploaded` and stopped just before readiness,
+the first modern invocation can verify that saved upload. Its new
+execution header, package start and readiness probe for the same version
+allow receipt verification to retain the original completion time.
+An unrelated package or a bare publication marker cannot substitute for
+that probe. Until the journal and state agree, durable status can still
+report an evidence disagreement.
 
 ## Persistence boundary and failure model
 
@@ -239,8 +330,12 @@ configured budget. An inconclusive final probe can therefore produce
 A positive API or valid sparse-index observation establishes publication.
 With readiness enabled, negative reconciliation evidence requires a successful
 final observation from every configured authority: API `404`, sparse-index `404`, or a fully readable
-index containing valid Cargo semantic versions but not the requested version. In
-`Both` mode both probes must establish absence in the same final poll;
+index containing valid Cargo semantic versions for the requested crate but
+lacking the requested version. A sparse-index record must have the exact
+crate `name` and `vers` to prove presence. Missing and mismatched names
+cannot prove absence. These rules apply to HTTP responses, cache entries
+and the local `index_path` file, including workspace peers sharing a version.
+In `Both` mode both probes must establish absence in the same final poll;
 `prefer_index` changes query order only. Either probe may still establish
 presence while the other is unavailable. Disabled readiness retains its legacy
 single API observation, irrespective of the configured polling method.
@@ -255,6 +350,19 @@ can confirm presence. A `304` with no valid positive record triggers one
 unconditional refresh before absence can be claimed: cached bytes and ETags
 are stored separately and a partial cache write must not authorize a retry.
 
+Before starting pending or retryable work with index checks enabled,
+the executor keeps the API safeguard and checks the selected index.
+It requires the same two-source absence rule after backoff, on explicit
+recovery from permanent failure, and when index-only reconciliation
+returns an ambiguous upload to pending work. An inconclusive precheck
+preserves the retained failure in the event projection. A `PackageStarted`
+record alone spends no attempt and cannot erase a permanent failure.
+
+An API-only precheck that gets no HTTP response stops pending work before
+its first available attempt. Unexpected HTTP statuses and retained retryable
+work keep the warning policy. A zero attempt limit still permits a partial
+receipt. Ambiguous and uploaded packages use their own reconciliation.
+
 The polling loop may recover from transient errors. If its final poll is
 unknown, an earlier negative poll cannot authorize `NotPublished`: the engine
 records `StillUnknown`, retains ambiguous state, and stops before another
@@ -267,8 +375,9 @@ the additive `shipper_registry::ReadinessObservationError` retains the total
 poll count and earlier conclusive evidence for consumers that downcast it.
 `check_index_visibility` now returns errors for unknown observations rather
 than collapsing them to `false`. No event or artifact schema changes are
-required. The permissive `shipper_sparse_index::contains_version` search helper
-retains its existing contract; registry observations use `observe_version`.
+required. The `shipper_sparse_index::contains_version` and `observe_version`
+helpers retain their version-only contracts. Registry readiness and
+reconciliation use `observe_crate_version` with named JSON object fields.
 
 Attempt details are appended to `state.json` through the same event-first
 transition boundary as the matching terminal, reconciliation, or retry event.
@@ -333,14 +442,18 @@ The compatibility promise is asymmetric:
 - **0.5 artifacts:** new events contain enough information to rebuild every
   field the project claims is reconstructible. State and receipt fields are
   projections/summaries, not a second source of truth.
-- **0.4 artifacts:** old event, state, and receipt files remain readable and
-  safely resumable. A field absent from the old vocabulary is `unknown`; it
-  must not be fabricated as zero or inferred without evidence.
+- **0.4 artifacts:** plaintext terminal replay and interrupted continuation
+  are separate proofs. A mixed journal preserves historical Cargo completion
+  timestamps only when supported by the original attempt evidence. A field
+  absent from the old vocabulary is `unknown`; it must not be fabricated as
+  zero or inferred without evidence.
 
-Encrypted payloads use a versioned KDF header for new writes. KDF v1
-unversioned payloads remain readable at their legacy PBKDF2 cost, while KDF v2
-is the new stronger default. Unsupported or unreasonable parameters are
-rejected rather than accepted as an implicit fallback.
+Explicit encrypted SDK writes use the versioned KDF v2 header. Unversioned
+KDF v1 state/receipts remain readable at their legacy PBKDF2 cost, including
+through durable status. Unsupported or unreasonable parameters are rejected
+rather than accepted as an implicit fallback. Durable inspection is not
+encrypted execution. An execution command must refuse requested encryption
+before mutating evidence rather than persisting plaintext under that request.
 
 Security evidence follows the same non-disclosure rule as execution evidence:
 complete authorization header values and bounded `Token=`/`ApiKey=` values are

@@ -1,0 +1,7 @@
+kind: fixed
+body: Pin Cargo to the selected registry for publishes, dry runs and rehearsal installs. Refuse blank names, crates-io rehearsals, registry changes on retry and rehearsal receipts from a different registry.
+time: 2026-12-12T02:52:41Z
+custom:
+  Audience: Mixed
+  Importance: Headline
+  PR: 497

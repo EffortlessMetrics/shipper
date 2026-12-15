@@ -25,7 +25,8 @@ pub const CARGO_HOME_ENV: &str = "CARGO_HOME";
 ///
 /// Returned by [`resolve_token`]. When `detected` is `true`, a valid
 /// token was found; its origin is recorded in [`source`](AuthInfo::source).
-#[derive(Debug, Clone)]
+/// Debug formatting omits the token value.
+#[derive(Clone)]
 pub struct AuthInfo {
     /// The resolved token (if found).
     pub token: Option<String>,
@@ -33,6 +34,16 @@ pub struct AuthInfo {
     pub source: TokenSource,
     /// Whether authentication was detected.
     pub detected: bool,
+}
+
+impl std::fmt::Debug for AuthInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthInfo")
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("source", &self.source)
+            .field("detected", &self.detected)
+            .finish()
+    }
 }
 
 impl Default for AuthInfo {
@@ -164,16 +175,44 @@ pub fn cargo_home_path(cargo_home: Option<&Path>) -> PathBuf {
 /// Shows the first 4 and last 4 characters, replacing the middle with
 /// `****`. Tokens of 8 characters or fewer are fully masked.
 pub fn mask_token(token: &str) -> String {
-    if token.len() <= 8 {
-        return "*".repeat(token.len());
+    let length = token.chars().count();
+    if length <= 8 {
+        return "*".repeat(length);
     }
-    format!("{}****{}", &token[..4], &token[token.len() - 4..])
+    token
+        .chars()
+        .take(4)
+        .chain("****".chars())
+        .chain(token.chars().skip(length - 4))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn auth_info_debug_hides_the_entire_token() {
+        let info = AuthInfo {
+            token: Some("hidden-token-fixture".into()),
+            source: TokenSource::EnvDefault,
+            detected: true,
+        };
+        for rendered in [format!("{info:?}"), format!("{info:#?}")] {
+            assert!(!rendered.contains("hidden"));
+            assert!(!rendered.contains("fixture"));
+            assert!(rendered.contains("EnvDefault"));
+            assert!(rendered.contains("true"));
+        }
+        assert_eq!(info.token.as_deref(), Some("hidden-token-fixture"));
+    }
+
+    #[test]
+    fn mask_token_respects_unicode_character_boundaries() {
+        assert_eq!(mask_token("口令测试🎯"), "*****");
+        assert_eq!(mask_token("口令测试abcd🎯é工桔"), "口令测试****🎯é工桔");
+    }
 
     #[test]
     fn mask_token_short() {
@@ -1037,7 +1076,7 @@ mod tests {
             }
 
             #[test]
-            fn mask_token_never_panics(token in "[[:ascii:]]{1,500}") {
+            fn mask_token_never_panics(token in ".{1,500}") {
                 let _ = mask_token(&token);
             }
 

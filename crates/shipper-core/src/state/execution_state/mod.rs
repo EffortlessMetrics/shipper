@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::runtime::environment::collect_environment_fingerprint;
-use shipper_types::{ExecutionState, Receipt, ReconciliationReport};
+use shipper_types::{ExecutionResult, ExecutionState, PackageState, Receipt, ReconciliationReport};
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +45,28 @@ pub const STATE_FILE: &str = "state.json";
 pub const RECEIPT_FILE: &str = "receipt.json";
 pub const RECONCILIATION_FILE: &str = "reconciliation.json";
 pub const REMEDIATION_PLAN_FILE: &str = "remediation-plan.json";
+
+/// The v0.4.0 writer recorded its execution result only in the journal.
+/// Mirror its rule for nonterminal receipt rows in memory. An explicit
+/// result always wins and the original receipt bytes remain untouched.
+pub(crate) fn decode_receipt(bytes: &[u8]) -> serde_json::Result<Receipt> {
+    let mut receipt = serde_json::from_slice::<Receipt>(bytes)?;
+    if receipt.receipt_version == CURRENT_RECEIPT_VERSION
+        && receipt.environment.shipper_version == "0.4.0"
+        && receipt.packages.iter().any(|p| {
+            !matches!(
+                p.state,
+                PackageState::Published | PackageState::Skipped { .. }
+            )
+        })
+        && serde_json::from_slice::<serde_json::Value>(bytes)?
+            .get("execution_result")
+            .is_none()
+    {
+        receipt.execution_result = ExecutionResult::PartialFailure;
+    }
+    Ok(receipt)
+}
 
 pub fn state_path(state_dir: &Path) -> PathBuf {
     state_dir.join(STATE_FILE)
@@ -177,7 +199,7 @@ pub fn load_receipt_encrypted(
     let content = encryption.read_file(&path)?;
 
     // Try to parse as Receipt directly
-    if let Ok(receipt) = serde_json::from_str::<Receipt>(&content) {
+    if let Ok(receipt) = decode_receipt(content.as_bytes()) {
         // Validate the version
         if let Err(_e) = validate_receipt_version(&receipt.receipt_version) {
             // If version is too old, attempt migration
@@ -212,7 +234,7 @@ fn migrate_receipt_encrypted(
 
     let receipt = match receipt_version.as_str() {
         "shipper.receipt.v1" => migrate_v1_to_v2(value)?,
-        "shipper.receipt.v2" => serde_json::from_value(value)
+        "shipper.receipt.v2" => decode_receipt(content.as_bytes())
             .with_context(|| format!("failed to deserialize receipt v2 from {}", path.display()))?,
         _ => serde_json::from_value(value).with_context(|| {
             format!(
@@ -253,7 +275,7 @@ pub fn migrate_receipt(path: &Path) -> Result<Receipt> {
     // Apply migrations based on version
     let receipt = match receipt_version.as_str() {
         "shipper.receipt.v1" => migrate_v1_to_v2(value)?,
-        "shipper.receipt.v2" => serde_json::from_value(value)
+        "shipper.receipt.v2" => decode_receipt(content.as_bytes())
             .with_context(|| format!("failed to deserialize receipt v2 from {}", path.display()))?,
         _ => {
             // Unknown version - try to deserialize anyway (may fail on unknown fields)
@@ -313,7 +335,7 @@ pub fn load_receipt(state_dir: &Path) -> Result<Option<Receipt>> {
         .with_context(|| format!("failed to read receipt file {}", path.display()))?;
 
     // Try to parse as Receipt directly
-    if let Ok(receipt) = serde_json::from_str::<Receipt>(&content) {
+    if let Ok(receipt) = decode_receipt(content.as_bytes()) {
         // Validate the version
         if let Err(_e) = validate_receipt_version(&receipt.receipt_version) {
             // If version is too old, attempt migration

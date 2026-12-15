@@ -42,12 +42,24 @@ fn finish_publish_errors(mut errors: Vec<anyhow::Error>) -> Result<()> {
             "parallel publish stopped after incomplete process cleanup: {summary}"
         )));
     }
-    if let Some(index) = errors.iter().position(|error| {
-        error
-            .downcast_ref::<crate::ops::process::interruption::Interrupted>()
-            .is_some()
-    }) {
-        return Err(errors.swap_remove(index).context(format!(
+    use crate::ops::process::interruption::Interrupted;
+    if let Some(index) = errors.iter().position(|error| error.is::<Interrupted>()) {
+        // The scheduler may add a plain interruption while a joined worker
+        // has the typed refusal. Retain the method in either worker order.
+        let failure = if let Some(probe) = errors
+            .iter()
+            .position(|error| crate::engine::inconclusive_precheck_method(error).is_some())
+        {
+            let refusal = errors.swap_remove(probe);
+            if refusal.is::<Interrupted>() {
+                refusal
+            } else {
+                refusal.context(Interrupted)
+            }
+        } else {
+            errors.swap_remove(index)
+        };
+        return Err(failure.context(format!(
             "parallel publication interrupted after joining active workers: {summary}"
         )));
     }
@@ -62,11 +74,20 @@ fn finish_publish_errors(mut errors: Vec<anyhow::Error>) -> Result<()> {
             errors.len() + 1
         )));
     }
-    if let Some(index) = errors.iter().position(|error| {
-        error
-            .downcast_ref::<crate::engine::PublishRecoverableStopError>()
-            .is_none()
-    }) {
+    // Preserve the operator's readiness method regardless of worker order.
+    // Other ordinary failures stay in the summary. Cleanup, interruption and
+    // unresolved upload outcomes above still own recovery when present.
+    let blocker = errors
+        .iter()
+        .position(|error| crate::engine::inconclusive_precheck_method(error).is_some())
+        .or_else(|| {
+            errors.iter().position(|error| {
+                error
+                    .downcast_ref::<crate::engine::PublishRecoverableStopError>()
+                    .is_none()
+            })
+        });
+    if let Some(index) = blocker {
         let blocker = errors.swap_remove(index);
         return Err(blocker.context(format!(
             "parallel publish failed for {} package(s): {summary}",
@@ -320,6 +341,75 @@ mod tests {
             "typed recoverable stop identity was lost: {error:#}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn precheck_guidance_survives_mixed_workers_without_overriding_stop_classes() {
+        use crate::engine::{classify_publish_stop, inconclusive_precheck_method};
+        use crate::types::ReadinessMethod;
+
+        let precheck = || {
+            anyhow!("index unavailable").context(
+                crate::engine::execute_package::InconclusivePrecheck {
+                    package: "demo@1.0.0".into(),
+                    method: ReadinessMethod::Both,
+                },
+            )
+        };
+        for reverse in [false, true] {
+            let mut errors = vec![anyhow!("ordinary failure"), precheck()];
+            if reverse {
+                errors.reverse();
+            }
+            let failure = finish_publish_errors(errors).unwrap_err();
+            assert_eq!(
+                inconclusive_precheck_method(&failure),
+                Some(ReadinessMethod::Both)
+            );
+            assert!(classify_publish_stop(&failure).is_none());
+            assert!(format!("{failure:#}").contains("ordinary failure"));
+            assert!(format!("{failure:#}").contains("index unavailable"));
+        }
+
+        for reverse in [false, true] {
+            use crate::ops::process::interruption::Interrupted;
+            let mut errors = vec![Interrupted.into(), precheck().context(Interrupted)];
+            if reverse {
+                errors.reverse();
+            }
+            let failure = finish_publish_errors(errors).unwrap_err();
+            assert_eq!(
+                classify_publish_stop(&failure),
+                Some(crate::engine::PublishStopClassification::Interrupted)
+            );
+            assert_eq!(
+                inconclusive_precheck_method(&failure),
+                Some(ReadinessMethod::Both)
+            );
+        }
+
+        for higher in [
+            anyhow::Error::new(crate::engine::PublishCleanupIncompleteError {
+                message: "incomplete cleanup".into(),
+            }),
+            crate::ops::process::interruption::Interrupted.into(),
+            crate::engine::PublishStillUnknownError {
+                message: "unknown".into(),
+                reconciliation_written: true,
+            }
+            .into(),
+        ] {
+            let expected = classify_publish_stop(&higher);
+            assert!(expected.is_some());
+            let failure = finish_publish_errors(vec![precheck(), higher]).unwrap_err();
+            assert_eq!(classify_publish_stop(&failure), expected);
+            let interrupted =
+                expected == Some(crate::engine::PublishStopClassification::Interrupted);
+            assert_eq!(
+                inconclusive_precheck_method(&failure),
+                interrupted.then_some(ReadinessMethod::Both)
+            );
+        }
     }
 
     #[test]

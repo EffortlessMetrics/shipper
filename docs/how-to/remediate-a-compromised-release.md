@@ -143,9 +143,14 @@ repeating the yank to retry a local annotation.
 
 ## Step 4 - Plan the Fix-Forward
 
-Containment prevents new resolves from choosing bad versions. It does not give
-existing users a clean upgrade path. Use `fix-forward` to plan the successor
-release:
+After `remediate --execute-plan`, review `fix_forward_suggestions` in
+the approved `.shipper/remediation-plan.json`. The command records yank
+events and leaves the receipt unchanged. Do not repeat a yank to add a
+receipt annotation.
+
+If the receipt already has entries marked compromised, for example from
+a direct `yank --mark-compromised`, you can also use the receipt-based
+`fix-forward` command.
 
 ```bash
 shipper fix-forward --from-receipt .shipper/receipt.json
@@ -177,13 +182,20 @@ The operator steps are:
 
 ## Step 5 - Publish the Clean Successors
 
-Use the standard release workflow:
+Keep the incident evidence intact. Resolve any active or interrupted
+release first. Once containment is complete, use a clean checkout of the
+reviewed successor commit with its own fresh state directory. Commit
+`/.shipper/` in the root `.gitignore`. The incident state belongs to the
+old plan. A standalone preflight does not retire it.
 
 ```bash
 shipper plan
-shipper preflight
-shipper publish
+shipper preflight --preflight-only
 ```
+
+Confirm the new plan, registry and `PROVEN` verdict. In 0.5, a completed
+preflight can exit `0` even if the verdict is `FAILED` or `NOT PROVEN`.
+Obtain explicit release approval before running `shipper publish`.
 
 Shipper's publish engine handles topological order, retry/backoff, ambiguous
 outcome reconciliation, state, events, and receipts. See the
@@ -231,25 +243,29 @@ shipper remediate --dry-run \
   --reason "CVE-2026-0001"
 
 # 2. Review .shipper/remediation-plan.json.
-
-# 3. Execute containment if approved.
-shipper remediate --execute-plan .shipper/remediation-plan.json
-
-# 4. Plan and perform the fix-forward.
-shipper fix-forward --from-receipt .shipper/receipt.json
-# Bump Cargo.toml: core -> 0.3.1, app -> 0.3.1.
-# Commit the version changes, then:
-shipper plan
-shipper preflight
-shipper publish
 ```
 
-End state:
+After explicit approval of the recorded containment steps, execute the plan.
+
+```bash
+shipper remediate --execute-plan .shipper/remediation-plan.json
+```
+
+Review the successor suggestions from that same plan.
+
+```bash
+jq '.fix_forward_suggestions[] | {name, current_version, suggested_successor}' \
+  .shipper/remediation-plan.json
+```
+
+For this example, update `core` and `app` to `0.3.1` and adjust their
+dependency requirements as needed. Commit and review the changes.
+Complete the checks and approval in step 5 before publishing.
+After successful containment and publication:
 
 - `core@0.3.0` is contained if its reviewed yank step succeeded.
 - `app@0.3.0` is contained if the plan included and executed it.
-- `core@0.3.1` is live and clean after the fix-forward publish.
-- `app@0.3.1` is live and clean after the fix-forward publish.
+- Verify that both `core@0.3.1` and `app@0.3.1` are visible on the registry.
 - Existing users run `cargo update -p core -p app` to move to the clean chain.
 
 ## What Remediation Does Not Cover

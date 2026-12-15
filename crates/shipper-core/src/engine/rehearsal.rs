@@ -24,9 +24,7 @@ use crate::types::RuntimeOptions;
 /// 3. **No rehearsal receipt** (`rehearsal.json` is missing) → refuse.
 ///    The operator needs an accepted rehearsal receipt first.
 ///
-/// 4. **Stale receipt** (receipt exists but `plan_id` mismatches the
-///    current workspace's plan) → refuse. A workspace change between
-///    rehearse and publish invalidates the rehearsal.
+/// 4. **Stale receipt** (different rehearsal registry or plan ID) → refuse.
 ///
 /// 5. **Failing receipt** (`passed: false`) → refuse.
 ///
@@ -63,6 +61,12 @@ pub(crate) fn enforce_gate(
             rehearsal_path.display()
         ),
     };
+
+    if receipt.registry != rehearsal_name {
+        bail!(
+            "rehearsal receipt is stale: it records a different rehearsal registry. Run `shipper rehearse --registries {rehearsal_name} --rehearsal-registry {rehearsal_name}` before publishing."
+        );
+    }
 
     if receipt.plan_id != ws.plan.plan_id {
         bail!(

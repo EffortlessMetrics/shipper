@@ -4,6 +4,8 @@
 //! the candidate tree. The command deliberately writes only a sanitized
 //! identity record: it never copies credentials or token material.
 
+pub(crate) mod preflight;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ const EXPECTED_PUBLISHABLE_PACKAGES: &[&str] = &[
 ];
 
 const AUTH_POSTURES: &[&str] = &["trusted_publishing", "fallback_secret"];
+const PREFLIGHT_AUTHORITY_POLICIES: &[&str] = &["require_proven", "public_owners_unverified"];
 const IDENTITY_SCHEMA_VERSION: &str = "shipper.release_identity.v1";
 
 #[derive(Args, Debug)]
@@ -50,6 +53,10 @@ pub struct ReleaseIdentityArgs {
     /// Tag being validated. Required for tag-triggered runs.
     #[arg(long)]
     pub tag: Option<String>,
+
+    /// Exact annotated object returned by the live release ref read.
+    #[arg(long, requires = "tag")]
+    pub tag_object: Option<String>,
 
     /// Date recorded by the tag ref, used to bind CHANGELOG.md to the tag.
     #[arg(long)]
@@ -75,6 +82,10 @@ pub struct ReleaseIdentityArgs {
     #[arg(long)]
     pub auth_posture: String,
 
+    /// Authority-gap disposition in the same protected source approval.
+    #[arg(long, default_value = "require_proven")]
+    pub preflight_authority_policy: String,
+
     /// Previously retained release identity artifact to validate, such as a
     /// downloaded `.shipper/release-identity.json` during resume.
     #[arg(long)]
@@ -92,58 +103,102 @@ pub struct ReleaseIdentity {
     pub approved_sha: String,
     pub approved_tree: String,
     pub tag: Option<String>,
+    /// Exact tag ref object, including the annotation when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_object: Option<String>,
     pub registry: String,
     pub auth_posture: String,
+    /// Legacy approvals remain strict. This field never establishes token scope.
+    #[serde(default = "default_preflight_authority_policy")]
+    pub preflight_authority_policy: String,
     pub approval_record_ref: String,
     pub approval_record_sha: String,
 }
 
-pub fn validate(args: ReleaseIdentityArgs) -> Result<()> {
-    validate_inputs(&args)?;
+fn default_preflight_authority_policy() -> String {
+    "require_proven".to_string()
+}
 
+pub fn validate(args: ReleaseIdentityArgs) -> Result<()> {
+    let mut identity = validate_inputs(&args)?;
+
+    if !git_output(["rev-parse", "--show-prefix"])?.is_empty() {
+        bail!("run release identity validation at the checkout root");
+    }
     let current_sha = git_output(["rev-parse", "HEAD"])?;
     let current_tree = git_output(["rev-parse", "HEAD^{tree}"])?;
     require_equal("checked-out commit", &current_sha, &args.approved_sha)?;
     require_equal("checked-out tree", &current_tree, &args.approved_tree)?;
+
+    // Both diff checks can miss files marked assume-unchanged or skip-worktree.
+    let flags = git_output(["ls-files", "-v", "-z", "--"])?;
+    if flags
+        .split_terminator('\0')
+        .any(|entry| !entry.starts_with("H "))
+    {
+        bail!("release index flags prevent verification of tracked files");
+    }
+    git_output([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--quiet",
+        "--cached",
+        "HEAD",
+        "--",
+    ])
+    .context("release index differs from the approved tree")?;
+    git_output(["diff", "--no-ext-diff", "--no-textconv", "--quiet", "--"])
+        .context("tracked release files differ from the index")?;
 
     if let Some(main_sha) = &args.main_sha {
         require_equal("release-authority main", main_sha, &args.approved_sha)?;
     }
 
     if let Some(tag) = &args.tag {
-        validate_tag(tag, &args.approved_version)?;
-        let tag_sha = git_output(["rev-list", "-n", "1", &format!("refs/tags/{tag}")])?;
-        require_equal("tag commit", &tag_sha, &args.approved_sha)?;
+        let reference = format!("refs/tags/{tag}");
+        let tag_object = git_output(["rev-parse", "--verify", &reference])?;
+        require_equal(
+            "live tag object",
+            &tag_object,
+            args.tag_object.as_deref().context("missing tag object")?,
+        )?;
+        // Resolve the name once. Validate the annotation on the exact object
+        // that will be retained, even if the local ref changes during the read.
+        let annotation = git_output(["cat-file", "tag", &tag_object])
+            .context("expected an annotated release tag")?;
+        let header = format!("object {}\ntype commit\ntag {tag}\n", args.approved_sha);
+        if !annotation.starts_with(&header) {
+            bail!("expected the named annotated release tag directly on the approved commit");
+        }
+        if let Some(date) = &args.tag_date {
+            let actual = git_output([
+                "for-each-ref",
+                "--format=%(objectname) %(creatordate:short)",
+                &reference,
+            ])?;
+            require_equal(
+                "tag object and date",
+                &actual,
+                &format!("{tag_object} {date}"),
+            )?;
+        }
+        identity.tag_object = Some(tag_object);
     }
 
     validate_workspace(&args.approved_version, args.tag_date.as_deref())?;
-
-    let mut identity = ReleaseIdentity {
-        schema_version: IDENTITY_SCHEMA_VERSION.to_string(),
-        approved_version: args.approved_version.clone(),
-        approved_sha: args.approved_sha.clone(),
-        approved_tree: args.approved_tree.clone(),
-        tag: args.tag.clone(),
-        registry: args.registry.clone(),
-        auth_posture: args.auth_posture.clone(),
-        approval_record_ref: args.approval_record_ref.clone(),
-        approval_record_sha: args.approval_record_sha.clone(),
-    };
 
     if let Some(artifact) = &args.artifact {
         let content = fs::read_to_string(artifact)
             .with_context(|| format!("reading release identity artifact {}", artifact.display()))?;
         let retained: ReleaseIdentity = serde_json::from_str(&content)
             .with_context(|| format!("parsing release identity artifact {}", artifact.display()))?;
-        let retained_tag = retained
-            .tag
-            .as_deref()
-            .context("release identity artifact is missing its source tag")?;
-        validate_tag(retained_tag, &args.approved_version)?;
-        if args.tag.is_none() {
-            identity.tag = retained.tag.clone();
-        }
         validate_retained_identity(&retained, &identity, artifact, &args.approved_version)?;
+        // The finalizer compares the entire tagged approval. A legacy default
+        // or extra field must not let a checkpoint pass resume and fail there.
+        if serde_json::from_str::<Value>(&content)? != serde_json::to_value(&identity)? {
+            bail!("retained release identity must contain exactly the approved fields");
+        }
     }
 
     if let Some(parent) = args.output.parent() {
@@ -169,31 +224,79 @@ pub fn validate(args: ReleaseIdentityArgs) -> Result<()> {
     Ok(())
 }
 
-fn validate_inputs(args: &ReleaseIdentityArgs) -> Result<()> {
-    validate_hex("approved commit", &args.approved_sha)?;
-    validate_hex("approved tree", &args.approved_tree)?;
-    if args.approved_version.trim().is_empty() {
-        bail!("approved version must not be blank");
-    }
-    if args.approval_record_ref.trim().is_empty() {
-        bail!("approval record reference must not be blank");
-    }
-    validate_hex_or_opaque("approval record identifier", &args.approval_record_sha)?;
-    if args.registry != "crates-io" {
-        bail!("release registry must be crates-io, got {}", args.registry);
-    }
-    if !AUTH_POSTURES.contains(&args.auth_posture.as_str()) {
-        bail!(
-            "unsupported release auth posture {}; expected one of {}",
-            args.auth_posture,
-            AUTH_POSTURES.join(", ")
-        );
-    }
+fn validate_inputs(args: &ReleaseIdentityArgs) -> Result<ReleaseIdentity> {
+    let identity = ReleaseIdentity {
+        schema_version: IDENTITY_SCHEMA_VERSION.to_string(),
+        approved_version: args.approved_version.clone(),
+        approved_sha: args.approved_sha.clone(),
+        approved_tree: args.approved_tree.clone(),
+        tag: args.tag.clone(),
+        tag_object: None,
+        registry: args.registry.clone(),
+        auth_posture: args.auth_posture.clone(),
+        preflight_authority_policy: args.preflight_authority_policy.clone(),
+        approval_record_ref: args.approval_record_ref.clone(),
+        approval_record_sha: args.approval_record_sha.clone(),
+    };
+
+    validate_identity(&identity)?;
     if let Some(main_sha) = &args.main_sha {
         validate_hex("release-authority main", main_sha)?;
     }
     if args.tag.is_some() && args.tag_date.is_none() {
         bail!("tag-triggered validation requires --tag-date");
+    }
+    if args.tag.is_some() && args.main_sha.is_none() {
+        bail!("tag-triggered validation requires --main-sha");
+    }
+    if args.tag.is_some() != args.tag_object.is_some() {
+        bail!("tag-triggered validation requires --tag-object with --tag");
+    }
+    if let Some(oid) = &args.tag_object {
+        validate_hex("tag object", oid)?;
+    }
+    if args.artifact.is_some() && args.tag.is_none() {
+        bail!("release recovery requires a freshly verified --tag");
+    }
+    Ok(identity)
+}
+
+fn validate_identity(identity: &ReleaseIdentity) -> Result<()> {
+    if identity.schema_version != IDENTITY_SCHEMA_VERSION {
+        bail!("unsupported release identity schema");
+    }
+    if let Some(tag) = &identity.tag {
+        validate_tag(tag, &identity.approved_version)?;
+    }
+    validate_hex("approved commit", &identity.approved_sha)?;
+    validate_hex("approved tree", &identity.approved_tree)?;
+    if identity.approved_version.trim().is_empty() {
+        bail!("approved version must not be blank");
+    }
+    if identity.approval_record_ref.trim().is_empty()
+        || identity.approval_record_ref.contains(['\r', '\n'])
+    {
+        bail!("approval record reference must be a single nonblank line");
+    }
+    validate_hex_or_opaque("approval record identifier", &identity.approval_record_sha)?;
+    if identity.registry != "crates-io" {
+        bail!(
+            "release registry must be crates-io, got {}",
+            identity.registry
+        );
+    }
+    if !AUTH_POSTURES.contains(&identity.auth_posture.as_str()) {
+        bail!(
+            "unsupported release auth posture {}; expected one of {}",
+            identity.auth_posture,
+            AUTH_POSTURES.join(", ")
+        );
+    }
+    if !PREFLIGHT_AUTHORITY_POLICIES.contains(&identity.preflight_authority_policy.as_str()) {
+        bail!(
+            "unsupported preflight authority policy {}",
+            identity.preflight_authority_policy
+        );
     }
     Ok(())
 }
@@ -375,7 +478,26 @@ fn cargo_metadata() -> Result<Value> {
 }
 
 fn git_output<const N: usize>(args: [&str; N]) -> Result<String> {
-    let output = Command::new("git")
+    // Read the checkout containing the workspace under validation, even
+    // when invoked from a linked worktree or an ambient Git hook.
+    let mut git = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key
+            .as_encoded_bytes()
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"GIT_"))
+        {
+            git.env_remove(key);
+        }
+    }
+    let output = git
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args(["--no-replace-objects", "-c", "core.fsmonitor=false"])
         .args(args)
         .output()
         .context("running git identity command")?;
@@ -399,11 +521,13 @@ mod tests {
             approved_version: "0.5.0".to_string(),
             tag: None,
             tag_date: None,
+            tag_object: None,
             main_sha: None,
             approval_record_ref: "shipper#477".to_string(),
             approval_record_sha: "record-2026-08-04".to_string(),
             registry: "crates-io".to_string(),
             auth_posture: "trusted_publishing".to_string(),
+            preflight_authority_policy: "require_proven".to_string(),
             artifact: None,
             output: PathBuf::from("target/policy/release-identity.json"),
         }
@@ -426,7 +550,13 @@ mod tests {
                     && !line.trim_start().starts_with('#')
             })
             .map_or(lines.len(), |offset| start + 1 + offset);
-        lines[start..end].join("\n")
+        // Exclude the top-level introduction to the following job.
+        lines[start..end]
+            .iter()
+            .copied()
+            .filter(|line| !line.starts_with("  #"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -439,6 +569,16 @@ mod tests {
                 .contains("does not match approved version")
         );
         Ok(())
+    }
+
+    #[test]
+    fn approval_record_reference_cannot_add_workflow_outputs() {
+        for reference in [" ", "fixture\nother=value", "fixture\rother=value"] {
+            let mut args = fixture_args();
+            args.approval_record_ref = reference.to_string();
+            let error = validate_inputs(&args).expect_err("bad approval reference");
+            assert!(error.to_string().contains("approval record reference"));
+        }
     }
 
     #[test]
@@ -457,10 +597,63 @@ mod tests {
                 .contains("unsupported release auth posture")
         );
 
+        for policy in ["", "allow_any_gap", "public_owners_unverified\nother=value"] {
+            let mut args = fixture_args();
+            args.preflight_authority_policy = policy.to_string();
+            let error = validate_inputs(&args).expect_err("unapproved authority policy must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported preflight authority policy")
+            );
+        }
+
         let mut args = fixture_args();
         args.tag = Some("v0.5.0".to_string());
         let error = validate_inputs(&args).expect_err("tag without date must fail");
         assert!(error.to_string().contains("requires --tag-date"));
+        args.tag_date = Some("2026-10-28".to_string());
+        let error = validate_inputs(&args).expect_err("tag without current main must fail");
+        assert!(error.to_string().contains("requires --main-sha"));
+        args.main_sha = Some(args.approved_sha.clone());
+        let error = validate_inputs(&args).expect_err("tag without a live object must fail");
+        assert!(error.to_string().contains("requires --tag-object"));
+        args.tag_object = Some("invalid".to_owned());
+        validate_inputs(&args).expect_err("malformed object ID");
+        args.tag_object = Some("d".repeat(40));
+        validate_inputs(&args)?;
+
+        let mut args = fixture_args();
+        args.artifact = Some(PathBuf::from(".shipper/release-identity.json"));
+        let error = validate_inputs(&args).expect_err("resume without a tag must fail");
+        assert!(error.to_string().contains("freshly verified --tag"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_identity_requires_proven_and_policy_drift_refuses_recovery() -> Result<()> {
+        let mut approved = validate_inputs(&fixture_args())?;
+        approved.tag = Some("v0.5.0".to_string());
+        let mut legacy = serde_json::to_value(&approved)?;
+        legacy
+            .as_object_mut()
+            .expect("identity object")
+            .remove("preflight_authority_policy");
+        let retained: ReleaseIdentity = serde_json::from_value(legacy)?;
+        assert_eq!(retained.preflight_authority_policy, "require_proven");
+        validate_retained_identity(&retained, &approved, Path::new("identity.json"), "0.5.0")?;
+
+        let mut changed = approved.clone();
+        changed.preflight_authority_policy = "public_owners_unverified".to_string();
+        validate_identity(&changed)?;
+        assert!(
+            validate_retained_identity(&retained, &changed, Path::new("identity.json"), "0.5.0")
+                .is_err()
+        );
+        assert!(
+            validate_retained_identity(&changed, &approved, Path::new("identity.json"), "0.5.0")
+                .is_err()
+        );
         Ok(())
     }
 
@@ -489,8 +682,10 @@ mod tests {
             approved_sha: "a".repeat(40),
             approved_tree: "b".repeat(40),
             tag: Some("v0.5.0".to_string()),
+            tag_object: Some("d".repeat(40)),
             registry: "crates-io".to_string(),
             auth_posture: "trusted_publishing".to_string(),
+            preflight_authority_policy: "require_proven".to_string(),
             approval_record_ref: "shipper#477".to_string(),
             approval_record_sha: "record-2026-08-04".to_string(),
         };
@@ -525,8 +720,10 @@ mod tests {
             approved_sha: "a".repeat(40),
             approved_tree: "b".repeat(40),
             tag: Some("v0.5.0".to_string()),
+            tag_object: Some("d".repeat(40)),
             registry: "crates-io".to_string(),
             auth_posture: "trusted_publishing".to_string(),
+            preflight_authority_policy: "require_proven".to_string(),
             approval_record_ref: "shipper#477".to_string(),
             approval_record_sha: "record-2026-08-04".to_string(),
         };
@@ -611,7 +808,7 @@ mod tests {
 
     #[test]
     fn workflow_fixture_keeps_nonpublishing_modes_nonmutating() {
-        for job in ["release-rehearse", "build-binaries"] {
+        for job in ["release-rehearse", "build-binaries", "release-proof-gate"] {
             let block = workflow_job(job);
             assert!(!block.contains("cargo publish"), "{job} must not publish");
             assert!(!block.contains("shipper publish"), "{job} must not publish");
@@ -624,6 +821,24 @@ mod tests {
         assert!(rehearse.contains("mode == 'rehearse'"));
         let binaries = workflow_job("build-binaries");
         assert!(binaries.contains("mode == 'binaries'"));
+        let proof = workflow_job("release-proof-gate");
+        let predicate = |job: &str| -> String {
+            job.split_once("    if: >-\n")
+                .map(|(_, condition)| {
+                    condition
+                        .lines()
+                        .take_while(|line| line.starts_with("      "))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert!(!predicate(&binaries).is_empty());
+        assert_eq!(predicate(&proof), predicate(&binaries));
+        assert!(proof.contains("contents: read"));
+        assert!(!proof.contains(": write") && !proof.contains("secrets."));
+        for job in ["publish-crates-io", "create-release"] {
+            assert!(predicate(&workflow_job(job)).contains("github.event_name == 'push'"));
+        }
     }
 
     #[test]
@@ -637,8 +852,12 @@ mod tests {
         let publish = workflow_job("publish-crates-io");
         assert!(publish.contains("https://crates.io/api/v1/crates/"));
         assert!(publish.contains("https://index.crates.io/"));
-        assert!(publish.contains("jq -s -e"));
-        assert!(publish.contains("cargo install shipper --version"));
+        let (before_install, _) = publish
+            .split_once("cargo install shipper --version")
+            .expect("public install smoke is required");
+        assert!(before_install.contains(
+            r#"python -IB scripts/release/verify_crate.py "$source" "$c" "$version" < "$response""#
+        ));
 
         let resume = workflow_job("release-resume");
         assert!(resume.contains("artifact_run_id"));

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Metadata, MetadataCommand, Package};
+use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, Package};
 use serde::{Deserialize, Serialize};
 pub use shipper_output_sanitizer::redact_sensitive;
 use shipper_output_sanitizer::tail_lines as sanitize_tail_lines;
@@ -42,6 +42,16 @@ fn tail_lines(s: &str, n: usize) -> String {
     sanitize_tail_lines(s, n)
 }
 
+/// Cargo otherwise honors registry.default, which may differ from the
+/// registry Shipper checked and recorded, even for a crates.io plan.
+fn registry_args<'a>(operation: &str, registry_name: &'a str) -> Result<[&'a str; 2]> {
+    anyhow::ensure!(
+        !registry_name.trim().is_empty(),
+        "cargo {operation} requires an explicit registry name"
+    );
+    Ok(["--registry", registry_name])
+}
+
 /// Invoke `cargo yank` against the configured registry.
 ///
 /// Yanks a specific `<crate>@<version>` so the registry refuses to resolve
@@ -65,18 +75,11 @@ pub fn cargo_yank(
     output_lines: usize,
     timeout: Option<Duration>,
 ) -> Result<CargoOutput> {
-    anyhow::ensure!(
-        !registry_name.trim().is_empty(),
-        "cargo yank requires an explicit registry name"
-    );
     let start = Instant::now();
     let version_arg = format!("--version={version}");
     let mut args: Vec<&str> = vec!["yank", package_name, &version_arg];
 
-    // Pin even crates.io: omitting this lets Cargo's registry.default silently
-    // retarget a reviewed containment action.
-    args.push("--registry");
-    args.push(registry_name);
+    args.extend(registry_args("yank", registry_name)?);
 
     let output =
         process::run_command_with_timeout(&cargo_program(), &args, workspace_root, timeout)
@@ -89,6 +92,13 @@ pub fn cargo_yank(
         duration: start.elapsed(),
         timed_out: output.timed_out,
     })
+}
+
+// The process wrapper takes string arguments. A lossy conversion here
+// would install into a different path than the one reserved for cleanup.
+pub(crate) fn smoke_install_root_arg(root: &Path) -> Result<&str> {
+    root.to_str()
+        .context("smoke-install root must be valid UTF-8")
 }
 
 /// Invoke `cargo install --registry <name> <crate> --version <v>` as a
@@ -113,21 +123,18 @@ pub fn cargo_install_smoke(
 ) -> Result<CargoOutput> {
     let start = Instant::now();
     let version_arg = format!("--version={version}");
-    let root_arg = install_root.display().to_string();
+    let root_arg = smoke_install_root_arg(install_root)?;
     let mut args: Vec<&str> = vec![
         "install",
         package_name,
         &version_arg,
         "--root",
-        &root_arg,
+        root_arg,
         "--force",
         "--locked",
     ];
 
-    if !registry_name.trim().is_empty() && registry_name != "crates-io" {
-        args.push("--registry");
-        args.push(registry_name);
-    }
+    args.extend(registry_args("install", registry_name)?);
 
     let output =
         process::run_command_with_timeout(&cargo_program(), &args, workspace_root, timeout)
@@ -142,9 +149,10 @@ pub fn cargo_install_smoke(
     })
 }
 
-/// Publish with bounded diagnostic tails. If either stream exceeds a capture
-/// limit or cannot be read, both tails are omitted and stderr contains a fixed
-/// summary (unless output_lines is zero). Exit status and timeout stay intact.
+/// Publish to the explicit, nonblank registry with bounded diagnostic tails.
+/// If either stream exceeds a capture limit or cannot be read, both tails are
+/// omitted and stderr contains a fixed summary (unless output_lines is zero).
+/// Exit status and timeout stay intact.
 pub fn cargo_publish(
     workspace_root: &Path,
     package_name: &str,
@@ -185,16 +193,8 @@ pub(crate) fn cargo_publish_with_capture(
     timeout: Option<Duration>,
 ) -> Result<CapturedCargoPublish> {
     let start = Instant::now();
-    let mut args: Vec<&str> = Vec::new();
-    args.push("publish");
-    args.push("-p");
-    args.push(package_name);
-
-    // If the user configured a non-default registry, pass it through.
-    if !registry_name.trim().is_empty() && registry_name != "crates-io" {
-        args.push("--registry");
-        args.push(registry_name);
-    }
+    let mut args = vec!["publish", "-p", package_name];
+    args.extend(registry_args("publish", registry_name)?);
 
     if allow_dirty {
         args.push("--allow-dirty");
@@ -282,11 +282,7 @@ pub fn cargo_publish_dry_run_workspace(
     let start = Instant::now();
     let mut args: Vec<&str> = vec!["publish", "--workspace", "--dry-run"];
 
-    // If the user configured a non-default registry, pass it through.
-    if !registry_name.trim().is_empty() && registry_name != "crates-io" {
-        args.push("--registry");
-        args.push(registry_name);
-    }
+    args.extend(registry_args("publish", registry_name)?);
 
     if allow_dirty {
         args.push("--allow-dirty");
@@ -322,10 +318,7 @@ pub fn cargo_publish_dry_run_package(
     let start = Instant::now();
     let mut args: Vec<&str> = vec!["publish", "-p", package_name, "--dry-run"];
 
-    if !registry_name.trim().is_empty() && registry_name != "crates-io" {
-        args.push("--registry");
-        args.push(registry_name);
-    }
+    args.extend(registry_args("publish", registry_name)?);
 
     if allow_dirty {
         args.push("--allow-dirty");
@@ -359,6 +352,43 @@ fn cargo_program() -> String {
 // Workspace metadata (absorbed from shipper-cargo)
 // ──────────────────────────────────────────────────────────────────────────
 
+/// Resolve the workspace root without dependency resolution or network access.
+pub(crate) fn discover_workspace_root(manifest_path: &Path) -> Result<PathBuf> {
+    // Match cargo_metadata's executable and working-directory selection, not
+    // the separate SHIPPER_CARGO_BIN override for publishing workers.
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let manifest = manifest_path
+        .to_str()
+        .context("non-UTF-8 workspace manifest path")?;
+    let output = process::run_command(
+        &cargo,
+        &[
+            "locate-project",
+            "--workspace",
+            "--offline",
+            "--message-format",
+            "plain",
+            "--manifest-path",
+            manifest,
+        ],
+    )
+    .context("failed to invoke cargo locate-project before cargo metadata")?;
+    anyhow::ensure!(
+        output.success,
+        "cargo workspace discovery failed before cargo metadata: {}",
+        output.stderr.trim_end()
+    );
+    let path = Path::new(output.stdout.trim_end_matches(['\r', '\n']));
+    anyhow::ensure!(
+        path.is_absolute(),
+        "cargo locate-project did not return an absolute workspace manifest path"
+    );
+    Ok(path
+        .parent()
+        .context("workspace manifest has no parent")?
+        .to_path_buf())
+}
+
 /// Load workspace metadata using `cargo metadata`.
 ///
 /// Centralized here so plan-building (and any other consumer) share the
@@ -368,6 +398,16 @@ pub fn load_metadata(manifest_path: &Path) -> Result<Metadata> {
         .manifest_path(manifest_path)
         .exec()
         .context("failed to execute cargo metadata")
+}
+
+/// Declared path edges relevant to publishing, including renamed and
+/// optional dependencies even when their features are inactive.
+pub(crate) fn publish_dependency_paths(package: &Package) -> impl Iterator<Item = &Path> {
+    package
+        .dependencies
+        .iter()
+        .filter(|dep| matches!(dep.kind, DependencyKind::Normal | DependencyKind::Build))
+        .filter_map(|dep| dep.path.as_ref().map(|path| path.as_std_path()))
 }
 
 /// Workspace metadata wrapper.
@@ -409,12 +449,13 @@ impl WorkspaceMetadata {
         &self.workspace_root
     }
 
-    /// All packages in the workspace.
+    /// All resolved packages, including dependencies outside the workspace.
     pub fn all_packages(&self) -> Vec<&Package> {
         self.metadata.packages.iter().collect()
     }
 
-    /// Packages that are publishable (not excluded from publishing).
+    /// Workspace members with publishing enabled and a non-placeholder version.
+    /// Use the release planner to check a specific registry and its dependencies.
     pub fn publishable_packages(&self) -> Vec<&Package> {
         self.metadata
             .packages
@@ -423,27 +464,21 @@ impl WorkspaceMetadata {
             .collect()
     }
 
-    /// Check if a package is publishable.
+    /// Check workspace membership, the publish flag and the placeholder version.
     pub fn is_publishable(&self, package: &Package) -> bool {
-        if let Some(publish) = &package.publish
-            && publish.is_empty()
-        {
-            return false;
-        }
-
-        if package.version.to_string() == "0.0.0" {
-            return false;
-        }
-
-        true
+        self.metadata.workspace_members.contains(&package.id)
+            && !package.publish.as_ref().is_some_and(Vec::is_empty)
+            && package.version != cargo_metadata::semver::Version::new(0, 0, 0)
     }
 
-    /// Look up a package by name.
+    /// Look up a package by name, preferring the workspace member when a
+    /// resolved dependency also has that name.
     pub fn get_package(&self, name: &str) -> Option<&Package> {
         self.metadata
             .packages
             .iter()
-            .find(|p| p.name.as_str() == name)
+            .filter(|p| p.name.as_str() == name)
+            .min_by_key(|p| !self.metadata.workspace_members.contains(&p.id))
     }
 
     /// Workspace members.
@@ -472,76 +507,49 @@ impl WorkspaceMetadata {
             })
     }
 
-    /// Packages in topological order (dependencies first).
+    /// Publishable workspace members in dependency order. This diagnostic
+    /// view omits dev-only edges and packages outside the publishable set.
     pub fn topological_order(&self) -> Result<Vec<String>> {
-        let mut order = Vec::new();
+        let packages = self.publishable_packages();
+        let by_dir = packages
+            .iter()
+            .filter_map(|&pkg| Some((pkg.manifest_path.parent()?.as_std_path(), pkg)))
+            .collect::<HashMap<_, _>>();
+        let mut order = Vec::with_capacity(packages.len());
         let mut visited = HashSet::new();
         let mut visiting = HashSet::new();
 
-        let dep_graph = self.build_dependency_graph();
-
-        for package in self.publishable_packages() {
-            let name = package.name.to_string();
-            self.visit_package(&name, &dep_graph, &mut visited, &mut visiting, &mut order)?;
+        for package in packages {
+            Self::visit_package(package, &by_dir, &mut visited, &mut visiting, &mut order)?;
         }
-
         Ok(order)
     }
 
-    fn visit_package(
-        &self,
-        name: &str,
-        dep_graph: &HashMap<String, Vec<String>>,
-        visited: &mut HashSet<String>,
-        visiting: &mut HashSet<String>,
+    fn visit_package<'a>(
+        package: &'a Package,
+        by_dir: &HashMap<&Path, &'a Package>,
+        visited: &mut HashSet<&'a str>,
+        visiting: &mut HashSet<&'a str>,
         order: &mut Vec<String>,
     ) -> Result<()> {
+        let name = package.name.as_str();
         if visited.contains(name) {
             return Ok(());
         }
-
-        if visiting.contains(name) {
-            return Err(anyhow::anyhow!(
-                "circular dependency detected involving {}",
-                name
-            ));
+        if !visiting.insert(name) {
+            bail!("circular dependency detected involving {name}");
         }
 
-        visiting.insert(name.to_string());
-
-        if let Some(deps) = dep_graph.get(name) {
-            for dep in deps {
-                self.visit_package(dep, dep_graph, visited, visiting, order)?;
+        for path in publish_dependency_paths(package) {
+            if let Some(dep) = by_dir.get(path) {
+                Self::visit_package(dep, by_dir, visited, visiting, order)?;
             }
         }
 
         visiting.remove(name);
-        visited.insert(name.to_string());
-        order.push(name.to_string());
-
+        visited.insert(name);
+        order.push(name.to_owned());
         Ok(())
-    }
-
-    fn build_dependency_graph(&self) -> HashMap<String, Vec<String>> {
-        let mut graph = HashMap::new();
-
-        for package in self.publishable_packages() {
-            let deps: Vec<String> = package
-                .dependencies
-                .iter()
-                .filter_map(|dep| {
-                    self.metadata
-                        .packages
-                        .iter()
-                        .find(|p| p.name == dep.name)
-                        .map(|p| p.name.to_string())
-                })
-                .collect();
-
-            graph.insert(package.name.to_string(), deps);
-        }
-
-        graph
     }
 }
 
@@ -707,36 +715,54 @@ mod tests {
 
     #[test]
     #[serial]
-    fn cargo_publish_omits_registry_for_crates_io() {
+    fn cargo_commands_pin_the_selected_registry_even_with_an_ambient_default() {
         let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        fs::create_dir_all(&bin).expect("mkdir");
-        let fake_cargo = write_fake_cargo(&bin);
-
-        let args_log = td.path().join("args.txt");
-        let cwd_log = td.path().join("cwd.txt");
-
-        let ws = td.path().join("workspace");
-        fs::create_dir_all(&ws).expect("mkdir ws");
+        let ws = td.path();
+        let fake_cargo = write_fake_cargo(ws);
+        let args_log = ws.join("args.txt");
+        let cwd_log = ws.join("cwd.txt");
 
         temp_env::with_vars(
             [
-                (
-                    "SHIPPER_CARGO_BIN",
-                    Some(fake_cargo.to_str().expect("fake cargo utf8")),
-                ),
-                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().expect("utf8"))),
-                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().expect("utf8"))),
+                ("SHIPPER_CARGO_BIN", Some(fake_cargo.to_str().unwrap())),
+                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().unwrap())),
+                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().unwrap())),
                 ("SHIPPER_EXIT_CODE", Some("0")),
+                ("CARGO_REGISTRY_DEFAULT", Some("other-registry")),
             ],
             || {
-                let _ = cargo_publish(&ws, "my-crate", "crates-io", false, false, 50, None)
-                    .expect("publish");
+                let args = || fs::read_to_string(&args_log).expect("cargo arguments");
+                for registry in ["crates-io", "private-reg"] {
+                    cargo_publish(ws, "demo", registry, false, false, 50, None).expect("publish");
+                    assert_eq!(
+                        args().trim(),
+                        format!("publish -p demo --registry {registry}")
+                    );
 
-                let args = fs::read_to_string(&args_log).expect("args");
-                assert!(!args.contains("--registry"));
-                assert!(!args.contains("--allow-dirty"));
-                assert!(!args.contains("--no-verify"));
+                    cargo_publish_dry_run_workspace(ws, registry, false, 50).expect("workspace");
+                    assert_eq!(
+                        args().trim(),
+                        format!("publish --workspace --dry-run --registry {registry}")
+                    );
+
+                    cargo_publish_dry_run_package(ws, "demo", registry, false, 50)
+                        .expect("package");
+                    assert_eq!(
+                        args().trim(),
+                        format!("publish -p demo --dry-run --registry {registry}")
+                    );
+
+                    cargo_install_smoke(ws, "demo", "1.2.3", registry, ws, 50, None)
+                        .expect("install");
+                    let install = args();
+                    assert!(install.starts_with("install demo --version=1.2.3 --root "));
+                    assert!(
+                        install
+                            .trim_end()
+                            .ends_with(&format!("--force --locked --registry {registry}"))
+                    );
+                    assert_eq!(install.matches("--registry").count(), 1);
+                }
             },
         );
     }
@@ -837,9 +863,38 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     #[serial]
-    fn cargo_yank_rejects_empty_registry_before_spawning() {
+    fn smoke_install_never_converts_an_invalid_root_to_a_different_path() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let td = tempdir().unwrap();
+        let fake = write_fake_cargo(td.path());
+        let args = td.path().join("args.txt");
+        let root = td.path().join(std::ffi::OsStr::from_bytes(b"install-\xff"));
+        temp_env::with_vars(
+            [
+                ("SHIPPER_CARGO_BIN", Some(fake.as_os_str())),
+                ("SHIPPER_ARGS_LOG", Some(args.as_os_str())),
+            ],
+            || {
+                let result =
+                    cargo_install_smoke(td.path(), "demo", "0.1.0", "private", &root, 50, None);
+                assert!(!args.exists(), "Cargo must not receive a lossy root");
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("smoke-install root must be valid UTF-8")
+                );
+            },
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn cargo_commands_reject_empty_registry_before_spawning() {
         let td = tempdir().expect("tempdir");
         let bin = td.path().join("bin");
         fs::create_dir_all(&bin).expect("mkdir");
@@ -855,9 +910,17 @@ mod tests {
             ],
             || {
                 for registry in ["", " ", "\n"] {
-                    let error = cargo_yank(td.path(), "my-crate", "0.1.0", registry, 50, None)
-                        .expect_err("empty registry must be refused");
-                    assert!(error.to_string().contains("explicit registry name"));
+                    let ws = td.path();
+                    for result in [
+                        cargo_yank(ws, "demo", "0.1.0", registry, 50, None),
+                        cargo_publish(ws, "demo", registry, true, true, 50, None),
+                        cargo_publish_dry_run_workspace(ws, registry, true, 50),
+                        cargo_publish_dry_run_package(ws, "demo", registry, true, 50),
+                        cargo_install_smoke(ws, "demo", "0.1.0", registry, ws, 50, None),
+                    ] {
+                        let error = result.expect_err("empty registry must be refused");
+                        assert!(error.to_string().contains("explicit registry name"));
+                    }
                     assert!(!args_log.exists(), "refusal must not start Cargo");
                 }
             },
@@ -1347,79 +1410,6 @@ mod tests {
         });
     }
 
-    // ── Registry name handling ──
-
-    #[test]
-    #[serial]
-    fn cargo_publish_omits_registry_for_empty_string() {
-        let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        fs::create_dir_all(&bin).expect("mkdir");
-        let fake_cargo = write_fake_cargo(&bin);
-
-        let args_log = td.path().join("args.txt");
-        let cwd_log = td.path().join("cwd.txt");
-
-        let ws = td.path().join("workspace");
-        fs::create_dir_all(&ws).expect("mkdir ws");
-
-        temp_env::with_vars(
-            [
-                (
-                    "SHIPPER_CARGO_BIN",
-                    Some(fake_cargo.to_str().expect("utf8")),
-                ),
-                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().expect("utf8"))),
-                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().expect("utf8"))),
-                ("SHIPPER_EXIT_CODE", Some("0")),
-            ],
-            || {
-                let _ = cargo_publish(&ws, "crate-y", "", false, false, 50, None).expect("publish");
-                let args = fs::read_to_string(&args_log).expect("args");
-                assert!(
-                    !args.contains("--registry"),
-                    "empty registry name should not produce --registry flag"
-                );
-            },
-        );
-    }
-
-    #[test]
-    #[serial]
-    fn cargo_publish_omits_registry_for_whitespace_only() {
-        let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        fs::create_dir_all(&bin).expect("mkdir");
-        let fake_cargo = write_fake_cargo(&bin);
-
-        let args_log = td.path().join("args.txt");
-        let cwd_log = td.path().join("cwd.txt");
-
-        let ws = td.path().join("workspace");
-        fs::create_dir_all(&ws).expect("mkdir ws");
-
-        temp_env::with_vars(
-            [
-                (
-                    "SHIPPER_CARGO_BIN",
-                    Some(fake_cargo.to_str().expect("utf8")),
-                ),
-                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().expect("utf8"))),
-                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().expect("utf8"))),
-                ("SHIPPER_EXIT_CODE", Some("0")),
-            ],
-            || {
-                let _ =
-                    cargo_publish(&ws, "crate-z", "   ", false, false, 50, None).expect("publish");
-                let args = fs::read_to_string(&args_log).expect("args");
-                assert!(
-                    !args.contains("--registry"),
-                    "whitespace-only registry name should not produce --registry flag"
-                );
-            },
-        );
-    }
-
     // ── Dry-run workspace variant ──
 
     #[test]
@@ -1463,40 +1453,6 @@ mod tests {
 
     #[test]
     #[serial]
-    fn cargo_publish_dry_run_workspace_omits_registry_for_crates_io() {
-        let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        fs::create_dir_all(&bin).expect("mkdir");
-        let fake_cargo = write_fake_cargo(&bin);
-
-        let args_log = td.path().join("args.txt");
-        let cwd_log = td.path().join("cwd.txt");
-
-        let ws = td.path().join("workspace");
-        fs::create_dir_all(&ws).expect("mkdir ws");
-
-        temp_env::with_vars(
-            [
-                (
-                    "SHIPPER_CARGO_BIN",
-                    Some(fake_cargo.to_str().expect("utf8")),
-                ),
-                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().expect("utf8"))),
-                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().expect("utf8"))),
-                ("SHIPPER_EXIT_CODE", Some("0")),
-            ],
-            || {
-                let _ =
-                    cargo_publish_dry_run_workspace(&ws, "crates-io", false, 50).expect("dry-run");
-                let args = fs::read_to_string(&args_log).expect("args");
-                assert!(!args.contains("--registry"));
-                assert!(!args.contains("--allow-dirty"));
-            },
-        );
-    }
-
-    #[test]
-    #[serial]
     fn cargo_publish_dry_run_workspace_errors_when_command_missing() {
         let td = tempdir().expect("tempdir");
         let missing = td.path().join("nonexistent-cargo");
@@ -1513,40 +1469,6 @@ mod tests {
     }
 
     // ── Dry-run package variant additional tests ──
-
-    #[test]
-    #[serial]
-    fn cargo_publish_dry_run_package_omits_registry_for_crates_io() {
-        let td = tempdir().expect("tempdir");
-        let bin = td.path().join("bin");
-        fs::create_dir_all(&bin).expect("mkdir");
-        let fake_cargo = write_fake_cargo(&bin);
-
-        let args_log = td.path().join("args.txt");
-        let cwd_log = td.path().join("cwd.txt");
-
-        let ws = td.path().join("workspace");
-        fs::create_dir_all(&ws).expect("mkdir ws");
-
-        temp_env::with_vars(
-            [
-                (
-                    "SHIPPER_CARGO_BIN",
-                    Some(fake_cargo.to_str().expect("utf8")),
-                ),
-                ("SHIPPER_ARGS_LOG", Some(args_log.to_str().expect("utf8"))),
-                ("SHIPPER_CWD_LOG", Some(cwd_log.to_str().expect("utf8"))),
-                ("SHIPPER_EXIT_CODE", Some("0")),
-            ],
-            || {
-                let _ = cargo_publish_dry_run_package(&ws, "pkg", "crates-io", false, 50)
-                    .expect("dry-run");
-                let args = fs::read_to_string(&args_log).expect("args");
-                assert!(!args.contains("--registry"));
-                assert!(!args.contains("--allow-dirty"));
-            },
-        );
-    }
 
     #[test]
     #[serial]
@@ -1990,127 +1912,178 @@ mod tests {
         assert!(json.contains("\"publish\":[\"custom-registry\"]"));
     }
 
-    // ── Absorbed from shipper-cargo: WorkspaceMetadata ──
-
+    // Keep one smoke test for the actual checkout. The serial lock prevents
+    // a concurrent credentials fixture from swapping Cargo's home or PATH.
     #[test]
+    #[serial]
     fn workspace_metadata_loads_current_workspace() {
         let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-
-        assert!(!metadata.all_packages().is_empty());
-        assert!(metadata.workspace_root().exists());
+        let members = workspace_member_names(&metadata);
+        assert!(members.iter().any(|name| name == "shipper"));
+        assert!(members.iter().any(|name| name == "shipper-core"));
+        assert!(metadata.workspace_root().join("Cargo.toml").is_file());
     }
 
-    #[test]
-    fn workspace_metadata_gets_package() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-
-        let pkg = metadata.get_package("shipper");
-        assert!(pkg.is_some());
+    fn write_manifest(dir: &Path, name: &str, version: &str, extra: &str) {
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n{extra}\n"
+            ),
+        )
+        .unwrap();
     }
 
-    #[test]
-    fn workspace_metadata_topological_order() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-
-        let result = metadata.topological_order();
-        // Just check it doesn't panic - the result depends on the workspace structure
-        assert!(result.is_ok() || result.is_err());
-    }
-
-    #[test]
-    fn workspace_metadata_all_packages_has_multiple() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let all = metadata.all_packages();
-        assert!(all.len() > 1, "workspace should have multiple packages");
-    }
-
-    #[test]
-    fn workspace_metadata_workspace_members_nonempty() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let members = metadata.workspace_members();
-        assert!(!members.is_empty(), "workspace should have members");
-    }
-
-    #[test]
-    fn workspace_metadata_get_nonexistent_package_returns_none() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        assert!(
-            metadata
-                .get_package("nonexistent-package-xyz-12345")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn workspace_metadata_workspace_name_not_empty() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        assert!(!metadata.workspace_name().is_empty());
-    }
-
-    #[test]
-    fn workspace_metadata_workspace_root_is_directory() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        assert!(metadata.workspace_root().is_dir());
-    }
-
-    #[test]
-    fn workspace_metadata_publishable_packages_subset_of_all() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let all = metadata.all_packages();
-        let publishable = metadata.publishable_packages();
-        assert!(
-            publishable.len() <= all.len(),
-            "publishable ({}) should be <= all ({})",
-            publishable.len(),
-            all.len()
-        );
-    }
-
-    #[test]
-    fn workspace_member_names_contains_known_crates() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let names = workspace_member_names(&metadata);
-        assert!(
-            names.contains(&"shipper".to_string()),
-            "should contain shipper, got: {names:?}"
-        );
-    }
-
-    #[test]
-    fn workspace_metadata_topological_order_contains_publishable() {
-        let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        if let Ok(order) = metadata.topological_order() {
-            let publishable: Vec<String> = metadata
-                .publishable_packages()
-                .iter()
-                .map(|p| p.name.to_string())
-                .collect();
-            for name in &publishable {
-                assert!(
-                    order.contains(name),
-                    "topological order should contain publishable package {name}"
-                );
-            }
+    // This workspace uses only local dependencies. It exercises real Cargo
+    // metadata even with an empty, offline CARGO_HOME.
+    fn metadata_fixture() -> tempfile::TempDir {
+        let dir = tempdir().unwrap();
+        fs::write(
+            dir.path().join("Cargo.toml"),
+            r#"[workspace]
+members = ["app", "middle", "core", "private", "placeholder"]
+exclude = ["external"]
+resolver = "3"
+"#,
+        )
+        .unwrap();
+        for (name, version, extra) in [
+            (
+                "app",
+                "0.1.0",
+                r#"
+[dependencies]
+middle = { path = "../middle" }
+external = { path = "../external" }
+[dev-dependencies]
+private = { path = "../private" }
+"#,
+            ),
+            (
+                "middle",
+                "0.1.0",
+                r#"
+[build-dependencies]
+renamed = { package = "core", path = "../core" }
+"#,
+            ),
+            (
+                "core",
+                "0.1.0",
+                r#"
+[dev-dependencies]
+app = { path = "../app" }
+"#,
+            ),
+            ("external", "0.1.0", ""),
+            ("private", "0.1.0", "publish = false"),
+            ("placeholder", "0.0.0", ""),
+        ] {
+            let package = dir.path().join(name);
+            fs::create_dir_all(package.join("src")).unwrap();
+            fs::write(package.join("src/lib.rs"), "").unwrap();
+            write_manifest(&package, name, version, extra);
         }
+        dir
     }
 
-    // ── Absorbed from shipper-cargo: load_metadata ──
-
     #[test]
+    #[serial]
     fn load_metadata_returns_valid_metadata() {
-        let manifest = std::env::current_dir()
-            .unwrap()
-            .join("..")
-            .join("..")
-            .join("Cargo.toml");
-        let metadata = load_metadata(&manifest).expect("load metadata");
-        assert!(!metadata.packages.is_empty());
+        let dir = metadata_fixture();
+        let metadata = load_metadata(&dir.path().join("Cargo.toml")).unwrap();
+        assert_eq!(metadata.workspace_members.len(), 5);
+        assert_eq!(metadata.packages.len(), 6);
+        assert!(metadata.resolve.is_some());
     }
 
     #[test]
+    #[serial]
+    fn workspace_metadata_distinguishes_members_from_resolved_dependencies() {
+        let dir = metadata_fixture();
+        let metadata = WorkspaceMetadata::load(&dir.path().join("Cargo.toml")).unwrap();
+        assert_eq!(
+            metadata.workspace_root().canonicalize().unwrap(),
+            dir.path().canonicalize().unwrap()
+        );
+        assert_eq!(
+            metadata.workspace_name(),
+            dir.path().file_name().unwrap().to_str().unwrap()
+        );
+        assert!(metadata.root_package().is_none());
+        assert!(metadata.get_package("missing").is_none());
+        assert_eq!(metadata.all_packages().len(), 6);
+        let mut members = workspace_member_names(&metadata);
+        members.sort();
+        assert_eq!(members, ["app", "core", "middle", "placeholder", "private"]);
+        let external = metadata.get_package("external").unwrap();
+        assert!(!metadata.is_publishable(external));
+        let mut publishable = metadata
+            .publishable_packages()
+            .into_iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        publishable.sort();
+        assert_eq!(publishable, ["app", "core", "middle"]);
+    }
+
+    #[test]
+    #[serial]
+    fn workspace_metadata_topological_order() {
+        let dir = metadata_fixture();
+        let metadata = WorkspaceMetadata::load(&dir.path().join("Cargo.toml")).unwrap();
+        // The renamed build dependency orders core first. Its dev dependency
+        // on app must not create a cycle or pull in a private dependency.
+        assert_eq!(
+            metadata.topological_order().unwrap(),
+            ["core", "middle", "app"]
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn workspace_metadata_resolves_namesakes_by_path_and_keeps_optional_edges() {
+        let dir = metadata_fixture();
+        // The external app is older. Resolving the alias by name would
+        // create a false cycle back to the workspace app.
+        write_manifest(&dir.path().join("external"), "app", "0.0.1", "");
+        write_manifest(
+            &dir.path().join("core"),
+            "core",
+            "0.1.0",
+            r#"[dependencies]
+older = { package = "app", path = "../external" }
+"#,
+        );
+        write_manifest(
+            &dir.path().join("app"),
+            "app",
+            "0.1.0",
+            r#"[dependencies]
+middle = { path = "../middle", optional = true }
+"#,
+        );
+        let mut metadata = WorkspaceMetadata::load(&dir.path().join("Cargo.toml")).unwrap();
+        // Cargo does not guarantee which namesake appears first.
+        metadata
+            .metadata
+            .packages
+            .sort_by_key(|p| (p.version.clone(), p.name.clone()));
+        let app = metadata.get_package("app").unwrap();
+        assert!(metadata.is_publishable(app));
+        assert_eq!(app.version.to_string(), "0.1.0");
+        assert_eq!(
+            metadata.topological_order().unwrap(),
+            ["core", "middle", "app"]
+        );
+    }
+
+    #[test]
+    #[serial]
     fn load_metadata_fails_for_nonexistent_path() {
-        let result = load_metadata(Path::new("/nonexistent/Cargo.toml"));
-        assert!(result.is_err());
+        let dir = tempdir().unwrap();
+        let error = load_metadata(&dir.path().join("Cargo.toml")).unwrap_err();
+        assert_eq!(error.to_string(), "failed to execute cargo metadata");
     }
 
     // ── Absorbed proptests ──

@@ -906,6 +906,18 @@ publish = false
     // --- Plan registry matches spec registry ---
 
     #[test]
+    fn build_plan_rejects_blank_registry_names() {
+        let td = tempdir().expect("tempdir");
+        create_single_crate_workspace(td.path());
+        let mut spec = spec_for(td.path());
+        for name in ["", "  "] {
+            spec.registry.name = name.to_string();
+            let error = build_plan(&spec).expect_err("blank registry must not reach execution");
+            assert!(error.to_string().contains("explicit registry name"));
+        }
+    }
+
+    #[test]
     fn build_plan_registry_in_output_matches_spec() {
         let td = tempdir().expect("tempdir");
         create_single_crate_workspace(td.path());

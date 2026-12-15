@@ -17,7 +17,7 @@ crates, binaries, a tag, or a GitHub Release have been published.
 
 Consumers of the Rust API and of `events.jsonl`, `state.json`, or
 `receipt.json` should read the compatibility notes below and the
-[0.5.0 migration guide](docs/release/0.5.0-migration.md).
+[0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/docs/release/0.5.0-migration.md).
 
 ### Added
 
@@ -32,8 +32,9 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
   evidence-based rerun or resume guidance. Secret-safe JSON errors cover
   failures that occur before a receipt can be finalized.
 - **Fail-closed durable status.** `shipper status --durable` reads local
-  authoritative evidence without querying a registry or publishing and emits
-  the versioned `shipper.status.durable.v1` JSON envelope. On Linux, an exact
+  evidence without probing publication status and emits the versioned
+  `shipper.status.durable.v1` JSON envelope. Cargo metadata can still resolve
+  dependencies during workspace discovery. On Linux, an exact
   boot, PID namespace, PID, and process-start identity can affirm a live
   publisher; missing, legacy, cross-host, unsupported, or contradictory
   evidence remains unknown.
@@ -52,25 +53,34 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
   event log, `PackageAttempted` records `max_attempts`, and finalization checks
   event, state, reconciliation, and receipt agreement. Disagreement fails
   closed instead of being hidden by a newer summary.
-- **Stronger encrypted-state writes with legacy reads.** New encrypted
-  artifacts use the versioned PBKDF2-HMAC-SHA256 v2 parameters at 600,000
-  iterations. Existing unversioned v1 artifacts remain readable at their
-  original 100,000-iteration cost. Real 0.4 state, event, receipt,
-  reconciliation, and encrypted artifacts are covered by retained replay and
-  resume evidence.
+- **Encrypted inspection and SDK helpers, not encrypted execution.** Explicit
+  SDK writes use versioned PBKDF2-HMAC-SHA256 v2 at 600,000 iterations.
+  Durable status uses SDK loaders to read encrypted v1 state and receipts at
+  their original 100,000-iteration cost. Tagged-writer fixtures verified
+  these reads and refusal of wrong passphrases or tampered artifacts.
+  Execution commands refuse an encryption request instead of writing
+  plaintext; this does not add encrypted publish or resume.
+- **Verified plaintext replay and resume from 0.4.** Qualification replayed
+  the published 0.4 terminal journal without uploading. In a separate loopback
+  test, 0.5 resumed a fresh interrupted journal from the tagged 0.4 writer.
+  Mixed 0.4/0.5 journals preserve verifiable 0.4 Cargo completion timestamps;
+  missing evidence remains unknown.
 - **Registry and ownership refusal happens earlier.** Registry destinations
   require validated scheme, authority, host-family, private-network, and
-  rehearsal posture. Strict-ownership runs validate every selected registry
-  token before registry or package work. Conflicting multi-registry selectors
+  rehearsal posture. Strict ownership requires a local token before Shipper
+  starts its registry probes. Conflicting multi-registry selectors
   are rejected before durable evidence is read; singular `--registry` remains
   supported.
 - **Configuration validates on load.** Ordinary `.shipper.toml` loading now
   rejects invalid values such as `output.lines = 0` at the configuration
-  boundary instead of carrying them into a later publish failure.
+  boundary. Remove any configured `retry.per_error` classes, including
+  empty class tables. These previously had no effect. Use the global
+  retry settings.
 - **Direct and plan-based yank execution.** `shipper yank --crate NAME
-  --version VERSION --reason TEXT` uses a command-scoped yank-version parser
-  identity rather than colliding with the global version flag. `shipper yank
-  --plan PATH` executes reviewed plan entries in order.
+  --version VERSION --reason TEXT` uses its own version argument.
+  `shipper yank --plan PATH` executes reviewed entries in order. Yanks
+  and remediation execution require one matching registry, text output
+  and exclusive state ownership.
 - **Operator guidance is explicit.** `doctor` reports readiness, check counts,
   unevaluated checks, and the first safe next action. Plan and preflight state
   that no publication occurred. Non-watch status reports a typed transient
@@ -90,6 +100,26 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
   receipt entries now agree across sequential and parallel execution. Parallel
   fallback paths also emit the matching `PackagePublished` event before state
   advances, preserving the events-as-truth invariant.
+- **Recovery respects active publishers.** Publish, resume and cleanup take
+  an exclusive operating system lock. Elapsed time alone cannot authorize
+  replacing a lock. Shipper checks the retained run under that lock before
+  it starts new work.
+- **Shipper checks for an existing version before retrying.** With
+  `index` or `both` checks enabled, pending uploads and retries require
+  the API and sparse index to agree on absence, including after backoff.
+  Either can confirm publication. Index records must match the crate name
+  and version. A temporary outage pauses the attempt and preserves prior
+  retry evidence. The API-only precheck retains its warning behavior.
+- **Scoped retries preserve recovery evidence.** Shipper refuses a scope
+  that would omit a controlled retry. When resuming unfinished work, it
+  retains the prior receipt separately so a new stop can be inspected.
+- **Incomplete cleanup blocks further publication.** If Shipper cannot
+  confirm Cargo process cleanup, it preserves the evidence and stops
+  further work in that state directory.
+- **Cargo follows the selected registry.** Shipper passes the registry name
+  to Cargo even when targeting crates.io. Rehearsals require a separate
+  registry. Publish and resume reject changes to the retained registry name,
+  API or effective index, including with `--force-resume`.
 - **Registry edge cases fail closed.** Explicit loopback trust is honored,
   strict ownership without a token stops before work, and sparse-index path
   derivation is total for Unicode crate names while preserving ASCII mappings
@@ -101,12 +131,19 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
 
 ### Security
 
+- Raised the minimum versions of `serde_json` to 1.0.157 and `url` to 2.5.9
+  for parser security fixes. Updated Tokio and rustix for I/O safety and
+  replaced yanked Serde and pin-project-lite versions in locked builds.
+- Cargo credentials file parse errors retain the path and line number without
+  displaying the source line. `AuthInfo` debug output omits token values and
+  token masking handles multibyte characters.
 - Updated `h2` to 0.4.16 to address the excessive empty/small HTTP/2 DATA-frame
   denial-of-service condition tracked as RUSTSEC-2026-0258.
 - Updated `serde_with` to 3.22.0 as defense in depth against oversized
   collection size hints. Shipper does not use the affected duplicate-key or
   duplicate-value adapters and was not exposed through them.
-- Updated `quinn-proto` from 0.11.14 to 0.11.15 for its upstream security fix.
+- Updated `quinn-proto` from 0.11.14 to 0.11.15 for its upstream security
+  fix. The subsequent dependency refresh pins 0.11.19.
 - Blank OIDC request values are reported as unavailable without credential
   material. Registry, webhook, process, receipt, and diagnostic paths preserve
   bounded secret redaction.
@@ -121,6 +158,15 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
   closed on unexcepted, expired, drifted, unused, or invalid entries. The
   retired Factory Droid workflows remain restoration history, not a live
   review lane.
+- The release workflow checks the protected source approval, the actual
+  checkout and the structured preflight verdict before fresh publication.
+  Recovery requires approval of the immediate predecessor run, attempt,
+  artifact ID, digest and cumulative attempt limit. A second interruption
+  needs a new approval for the latest checkpoint.
+- The release job attaches the four archives reviewed during rehearsal.
+  It checks their retained bytes before publication and again before
+  attaching them. The tag build runs independently. See the
+  [release checklist](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/docs/release/release-preparation-checklist.md).
 - Routed Rust-small CI, reviewed-note identity, approved-source checks,
   binary-before-publish ordering, resume identity, and release permission
   boundaries are recorded as preparation controls. Green preparation evidence
@@ -134,17 +180,20 @@ Consumers of the Rust API and of `events.jsonl`, `state.json`, or
 - **Durable artifacts:** pre-0.5 artifacts remain readable within the tested
   contract. Older Shipper versions are not promised to understand every new
   0.5 event, state, receipt, or command-envelope field.
-- **CLI and CI:** Shipper command outcomes use exit `0` for success, `1` for a
-  complete or unsafe failure, and `2` for a partial result only where the
-  command evidence says continuation is safe. Clap also uses exit `2` for
-  usage errors; distinguish them by the command-owned output envelope.
+- **CLI and CI.** Preflight can exit `0` with a `failed` or `not_proven`
+  assessment. Require a proven verdict. Publish and resume return `2` for
+  a finalized partial result even if every package failed. Clap usage
+  errors also exit `2`. Operational errors and controlled stops exit `1`.
+  Check the current JSON outcome before choosing a recovery action.
+- **CLI embedders.** Propagate the `ExitCode` returned by `shipper_cli::run()`
+  to preserve partial results in wrappers.
 - **Support boundary:** raw inspect-event JSONL and direct versioned receipt
   serialization remain evidence drilldowns governed by the existing recorder
   contract. They are not a new command-owned aggregate JSON schema or footer.
 
-See [release notes](RELEASE_NOTES_v0.5.0.md), the
-[migration guide](docs/release/0.5.0-migration.md), and the
-[evidence ledger](docs/release/0.5.0-change-ledger.md) for the prioritized
+See [release notes](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/RELEASE_NOTES_v0.5.0.md), the
+[migration guide](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/docs/release/0.5.0-migration.md), and the
+[evidence ledger](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/docs/release/0.5.0-change-ledger.md) for the prioritized
 story, upgrade details, exact source identities, and bounded proof.
 
 ## [0.4.0] - 2026-05-20

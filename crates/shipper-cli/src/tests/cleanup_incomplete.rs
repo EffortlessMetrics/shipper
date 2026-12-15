@@ -156,7 +156,9 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
             CleanupCommand::Publish => {
                 mark_publish_engine_error(error, "json", td.path(), td.path())
             }
-            CleanupCommand::Resume => mark_resume_engine_error(error, "json", td.path(), td.path()),
+            CleanupCommand::Resume => {
+                mark_resume_engine_error(error, "json", td.path(), td.path(), None)
+            }
         };
         let held = marked
             .downcast_ref::<CleanupIncompleteError>()

@@ -1,0 +1,7 @@
+kind: fixed
+body: When index checks are enabled, consult the sparse index and API before pending uploads and retries, including after backoff. Skip visible versions and pause on inconclusive evidence without spending another attempt.
+time: 2026-12-12T06:04:45Z
+custom:
+  Audience: Mixed
+  Importance: Headline
+  PR: 506

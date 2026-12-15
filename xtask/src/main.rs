@@ -89,6 +89,21 @@ enum Command {
     #[command(name = "release-identity")]
     ReleaseIdentity(Box<release_identity::ReleaseIdentityArgs>),
 
+    /// Check the approved public registry and package train before authentication.
+    #[command(name = "verify-release-plan")]
+    VerifyReleasePlan,
+
+    /// Require a proven preflight for the approved, unpublished release train.
+    #[command(name = "verify-release-preflight")]
+    VerifyReleasePreflight {
+        /// On resume, compare the checkpoint with a plan from the approved checkout.
+        #[arg(long)]
+        current_plan: Option<std::path::PathBuf>,
+        /// Additionally validate an isolated assessment against the retained checkpoint.
+        #[arg(long)]
+        recovery_dir: Option<std::path::PathBuf>,
+    },
+
     /// Validate Clippy lint policy: MSRV alignment + workspace.lints coverage.
     #[command(name = "check-lint-policy")]
     CheckLintPolicy,
@@ -274,6 +289,17 @@ fn main() -> Result<()> {
         Command::CheckNetworkPolicy(args) => workflow_checks::check_network_policy(args.mode)?,
         Command::PolicyReport => policy_report::policy_report()?,
         Command::ReleaseIdentity(args) => release_identity::validate(*args)?,
+        Command::VerifyReleasePlan => {
+            release_identity::preflight::verify_plan(std::path::Path::new(".shipper"))?
+        }
+        Command::VerifyReleasePreflight {
+            current_plan,
+            recovery_dir,
+        } => release_identity::preflight::verify(
+            std::path::Path::new(".shipper"),
+            current_plan.as_deref(),
+            recovery_dir.as_deref(),
+        )?,
         Command::CheckLintPolicy => clippy_checks::check_lint_policy()?,
         Command::CheckClippyExceptions => clippy_checks::check_clippy_exceptions()?,
         Command::CheckDocContracts(args) => doc_contracts::check(args.mode)?,

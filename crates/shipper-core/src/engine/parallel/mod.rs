@@ -27,8 +27,8 @@ pub(crate) mod webhook;
 /// Re-exported for parallel publish wave planning.
 pub use crate::plan::chunking::chunk_by_max_concurrent;
 
+use flow::is_level_already_complete;
 pub(crate) use flow::parallel_resume_start_level;
-use flow::{init_send_reporter, is_level_already_complete};
 use scheduler::run_publish_level;
 #[cfg(test)]
 use webhook::{WebhookEvent, maybe_send_event};
@@ -49,6 +49,11 @@ pub trait Reporter {
     fn info(&mut self, msg: &str);
     fn warn(&mut self, msg: &str);
     fn error(&mut self, msg: &str);
+
+    /// Suppress webhook warnings without disabling delivery. Defaults to `false`.
+    fn suppress_webhook_warnings(&self) -> bool {
+        false
+    }
 
     #[allow(clippy::too_many_arguments)]
     fn retry_wait(
@@ -83,6 +88,10 @@ struct HostReporterAdapter<'a> {
 }
 
 impl<'a> Reporter for HostReporterAdapter<'a> {
+    fn suppress_webhook_warnings(&self) -> bool {
+        self.inner.suppress_webhook_warnings()
+    }
+
     fn info(&mut self, msg: &str) {
         self.inner.info(msg);
     }
@@ -135,6 +144,7 @@ enum ReporterMessage {
 
 #[derive(Default)]
 pub(crate) struct SendReporter {
+    suppress_webhook_warnings: bool,
     messages: Mutex<VecDeque<ReporterMessage>>,
     available: Condvar,
 }
@@ -147,6 +157,21 @@ pub(crate) struct SendReporter {
 // `events.jsonl`, not this in-memory buffer. See `flow.rs` for the typed
 // sites that CAN propagate poison as an error.
 impl SendReporter {
+    pub(crate) fn new(suppress_webhook_warnings: bool) -> Self {
+        Self {
+            suppress_webhook_warnings,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn send_webhook(
+        &self,
+        config: &webhook::WebhookConfig,
+        event: webhook::WebhookEvent,
+    ) {
+        webhook::maybe_send_event(config, event, self.suppress_webhook_warnings);
+    }
+
     fn push(&self, message: ReporterMessage) {
         self.messages
             .lock()
@@ -282,12 +307,13 @@ pub fn run_publish_parallel(
         crate::engine::publish::admission::validate_fresh_parallel_state(ws, st)
             .context(crate::engine::PublishAdmissionError)?;
     }
-    let (reservation, retained) = crate::engine::publish::admission::reserve_and_admit(
-        ws,
-        &admission_opts,
-        state_dir,
-        require_existing,
-    )?;
+    let (reservation, retained, prior_evidence) =
+        crate::engine::publish::admission::reserve_and_admit(
+            ws,
+            &admission_opts,
+            state_dir,
+            require_existing,
+        )?;
     let fresh = retained.is_none();
     let admitted = retained.unwrap_or_else(|| st.clone());
     let _lock = reservation
@@ -303,14 +329,17 @@ pub fn run_publish_parallel(
     let mut event_log = events::EventLog::new();
     crate::engine::publish::bootstrap::record_execution_start(
         ws,
-        opts,
+        prior_evidence,
         &events_path,
         &mut event_log,
         chrono::Utc::now(),
         &crate::ops::auth::collect_auth_evidence(&ws.plan.registry.name),
         &reg.policy_evidence(),
     )?;
-    crate::engine::publish::notify_publish_started(ws, opts);
+    if crate::engine::publish::bootstrap::changes_projection_identity(ws, st) {
+        crate::engine::publish::bootstrap::ensure_plan_package_entries(ws, state_dir, st)?;
+    }
+    crate::engine::publish::notify_publish_started(ws, opts, reporter.suppress_webhook_warnings());
     match run_publish_parallel_without_start(ws, opts, st, state_dir, reg, reporter) {
         Ok(receipts) => Ok(receipts),
         Err(error) => Err(crate::engine::publish::finalize::record_recoverable_stop(
@@ -363,7 +392,7 @@ pub(crate) fn run_publish_parallel_inner(
     // Wrap state and reporter in Arc<Mutex<>> for thread safety
     let st_arc = Arc::new(Mutex::new(st.clone()));
 
-    let send_reporter = Arc::new(init_send_reporter());
+    let send_reporter = Arc::new(SendReporter::new(reporter.suppress_webhook_warnings()));
 
     let mut all_receipts: Vec<PackageReceipt> = Vec::new();
 

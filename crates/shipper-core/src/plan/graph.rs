@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{DependencyKind, PackageId};
+use cargo_metadata::PackageId;
+
+use crate::ops::cargo::publish_dependency_paths;
 
 pub(super) struct DependencyGraph {
     pub(super) deps_of: BTreeMap<PackageId, BTreeSet<PackageId>>,
@@ -26,15 +28,8 @@ pub(super) fn build_dependency_graph(
         let pkg = pkg_map
             .get(id)
             .context("workspace package missing from metadata")?;
-        for dep in &pkg.dependencies {
-            if !matches!(dep.kind, DependencyKind::Normal | DependencyKind::Build) {
-                continue;
-            }
-            let Some(dep_path) = dep.path.as_ref() else {
-                continue;
-            };
-            let dep_dir = dep_path.clone().into_std_path_buf();
-            let Some(dep_id) = pkg_dir_to_id.get(&dep_dir) else {
+        for dep_dir in publish_dependency_paths(pkg) {
+            let Some(dep_id) = pkg_dir_to_id.get(dep_dir) else {
                 continue;
             };
 

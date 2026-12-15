@@ -1,6 +1,7 @@
 kind: fixed
-body: Require event-file sync before projecting progress, and stop atomic JSON replacement when file sync fails. Preserve prior files and the underlying I/O error, including typed cleanup refusals; refuse later appends through the failed event-log owner so a peer or readiness close cannot duplicate its batch. Report incomplete persistence without a success receipt or a power-loss durability claim.
+body: Require event sync before advancing state and file sync before JSON replacement. Preserve the prior files and I/O error, block duplicate appends through a failed event log and withhold a success receipt.
 time: 2026-10-29T07:08:06.975703Z
 custom:
   Audience: Operators
   Importance: Detailed
+  PR: 449

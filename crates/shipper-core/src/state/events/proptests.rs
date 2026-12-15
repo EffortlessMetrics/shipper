@@ -146,11 +146,24 @@ fn arb_event_type() -> impl Strategy<Value = EventType> {
         ),
         Just(EventType::PreflightStarted),
         (any::<bool>(), ".*").prop_map(|(passed, output)| {
-            EventType::PreflightWorkspaceVerify { passed, output }
+            EventType::PreflightWorkspaceVerify {
+                status: if passed {
+                    crate::types::PreflightCheckStatus::Passed
+                } else {
+                    crate::types::PreflightCheckStatus::Failed
+                },
+                passed,
+                output,
+            }
         }),
         ".*".prop_map(|crate_name| EventType::PreflightNewCrateDetected { crate_name }),
         (".*", any::<bool>()).prop_map(|(crate_name, verified)| {
             EventType::PreflightOwnershipCheck {
+                owners_query_status: if verified {
+                    crate::types::PreflightCheckStatus::Passed
+                } else {
+                    crate::types::PreflightCheckStatus::Failed
+                },
                 crate_name,
                 verified,
             }

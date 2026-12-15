@@ -1,0 +1,6 @@
+kind: fixed
+body: Replay successful rehearsal and smoke-install events so inspection and gated publication can use the original log without editing or discarding evidence.
+time: 2026-12-12T18:07:00Z
+custom:
+  Audience: Mixed
+  Importance: Detailed

@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep external dependencies and private packages out of the Cargo metadata helper’s publish order. Follow local normal and build dependencies by path so development dependencies cannot create false cycles.
+time: 2026-12-12T19:24:00.735972164Z
+custom:
+    Audience: Embedders
+    Importance: Detailed

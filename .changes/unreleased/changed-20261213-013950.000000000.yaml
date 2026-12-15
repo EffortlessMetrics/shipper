@@ -1,0 +1,7 @@
+kind: changed
+body: The native candidate workflow and Windows diagnostic now require six ownership tests covering shared directories, held guards, rehearsal installs and refused cleanup.
+time: 2026-12-13T01:39:50Z
+custom:
+  Audience: Maintainers
+  Importance: Detailed
+  PR: 527

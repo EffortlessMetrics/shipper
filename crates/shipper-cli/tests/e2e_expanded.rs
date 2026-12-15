@@ -30,6 +30,9 @@ fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
+#[path = "support/dry_run.rs"]
+mod dry_run;
+
 fn loopback_shipper_cmd() -> Command {
     let mut command = shipper_cmd();
     command.arg("--allow-loopback");
@@ -1392,6 +1395,45 @@ fn config_validate_valid_snapshot() {
     assert_snapshot!("config_validate_valid", normalized);
 }
 
+#[test]
+#[serial_test::serial]
+fn config_validate_quiet_suppresses_success_output() {
+    let td = tempdir().expect("tempdir");
+    let config_path = td.path().join(".shipper.toml");
+    shipper_cmd()
+        .args(["config", "init", "--output"])
+        .arg(&config_path)
+        .assert()
+        .success();
+
+    shipper_cmd()
+        .args(["config", "validate", "--quiet", "--path"])
+        .arg(&config_path)
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
+#[serial_test::serial]
+fn config_validate_quiet_reports_invalid_config() {
+    let td = tempdir().expect("tempdir");
+    let config_path = td.path().join(".shipper.toml");
+    write_file(&config_path, "[output]\nlines = 0\n");
+
+    shipper_cmd()
+        .args(["config", "validate", "--quiet", "--path"])
+        .arg(&config_path)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            contains("Configuration validation failed for")
+                .and(contains("output.lines must be greater than 0")),
+        );
+}
+
 /// Snapshot: `config validate` on an invalid TOML file.
 #[test]
 fn config_validate_invalid_toml_snapshot() {
@@ -1652,22 +1694,16 @@ fn completion_elvish_generates_output() {
 #[test]
 fn config_init_output_message_snapshot() {
     let td = tempdir().expect("tempdir");
-    let config_path = td.path().join(".shipper.toml");
 
     let output = loopback_shipper_cmd()
-        .args(["config", "init", "-o", config_path.to_str().unwrap()])
+        .current_dir(td.path())
+        .args(["config", "init"])
         .output()
         .expect("failed to run");
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let normalized = stdout
-        .replace(config_path.to_str().unwrap(), "<CONFIG_PATH>")
-        .replace(
-            &config_path.to_str().unwrap().replace('\\', "/"),
-            "<CONFIG_PATH>",
-        );
-    assert_snapshot!("config_init_output_message", normalized);
+    assert_snapshot!("config_init_output_message", stdout);
 }
 
 // ===========================================================================
@@ -3430,6 +3466,7 @@ fn preflight_allow_dirty_snapshot() {
     // machines (which have a real credentials.toml) and CI runners
     // (which don't), causing a Token Detected: ✓/✗ drift.
     let output = loopback_shipper_cmd()
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")

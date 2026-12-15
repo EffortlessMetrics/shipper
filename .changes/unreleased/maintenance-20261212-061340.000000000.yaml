@@ -1,0 +1,7 @@
+kind: maintenance
+body: Time and verify the Windows capture, resource and cleanup tests separately. A manual branch diagnostic runs the same Windows checks before merge without uploading candidate artifacts.
+time: 2026-12-12T06:13:40Z
+custom:
+  Audience: Maintainers
+  Importance: Maintenance
+  PR: 503

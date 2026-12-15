@@ -1,0 +1,7 @@
+kind: fixed
+body: Report missing strict ownership credentials before registry connectivity checks so network errors cannot hide the local blocker. Keep redacted registry URLs consistent when client setup fails.
+time: 2026-12-12T02:51:15Z
+custom:
+  Audience: Operators
+  Importance: Detailed
+  PR: 498

@@ -19,6 +19,7 @@ expression: log.all_events()
     PublishEvent {
         timestamp: 2025-01-15T12:00:00Z,
         event_type: PreflightWorkspaceVerify {
+            status: Passed,
             passed: true,
             output: "ok",
         },

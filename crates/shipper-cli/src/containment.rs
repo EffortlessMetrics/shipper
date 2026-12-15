@@ -43,6 +43,15 @@ impl<'a> ContainmentContext<'a> {
         Ok(())
     }
 
+    /// Keep publish, clean and containment from replacing the same
+    /// evidence between preflight checks and the post-effect amendment.
+    pub fn acquire_owner(&self) -> Result<shipper_core::lock::LockFile> {
+        shipper_core::lock::LockFile::acquire(&self.state_dir, Some(self.workspace_root))
+            .map_err(|_| anyhow!(
+                "cannot acquire exclusive containment ownership. Preserve the lock and evidence and check for another writer. No Cargo yank was started"
+            ))
+    }
+
     pub fn prepare_events(&self) -> Result<()> {
         let path = events_path(&self.state_dir);
         // Use the existing append owner with an empty batch. This prepares the

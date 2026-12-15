@@ -18,6 +18,24 @@ use super::resolver::CRATES_IO_REGISTRY;
 /// Default credentials filename inside `$CARGO_HOME`.
 pub const CREDENTIALS_FILE: &str = "credentials.toml";
 
+// TOML errors retain the source, including the offending credential line.
+// Even a contextual wrapper would expose it through alternate Display,
+// Debug or the error chain. Keep just the line number, never the parser.
+fn parse_credentials(content: &str) -> Result<toml::Value> {
+    toml::from_str(content).map_err(|error| {
+        if let Some(span) = error.span() {
+            let line = 1 + content
+                .bytes()
+                .take(span.start)
+                .filter(|b| *b == b'\n')
+                .count();
+            anyhow::anyhow!("invalid credentials TOML at line {line}")
+        } else {
+            anyhow::anyhow!("invalid credentials TOML")
+        }
+    })
+}
+
 /// Read a token from a credentials file, using the strict cargo layout.
 ///
 /// Returns `Err` when the file does not exist, is malformed, or contains no
@@ -30,7 +48,7 @@ pub(crate) fn token_from_credentials_file(path: &Path, registry: &str) -> Result
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read credentials file: {}", path.display()))?;
 
-    let credentials: toml::Value = toml::from_str(&content)
+    let credentials: toml::Value = parse_credentials(&content)
         .with_context(|| format!("failed to parse credentials file: {}", path.display()))?;
 
     // For crates-io, check [registry] table first, then [registries.crates-io]
@@ -83,7 +101,7 @@ pub(crate) fn token_from_credentials_file_extended(
         )
     })?;
 
-    let value: toml::Value = toml::from_str(&content).with_context(|| {
+    let value: toml::Value = parse_credentials(&content).with_context(|| {
         format!(
             "failed to parse cargo credentials file as TOML: {}",
             path.display()
@@ -151,7 +169,7 @@ pub fn list_configured_registries(path: &Path) -> Result<Vec<String>> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read credentials file: {}", path.display()))?;
 
-    let credentials: toml::Value = toml::from_str(&content)
+    let credentials: toml::Value = parse_credentials(&content)
         .with_context(|| format!("failed to parse credentials file: {}", path.display()))?;
 
     let mut registries = Vec::new();
@@ -242,6 +260,39 @@ token = "custom-token"
 
         let result = token_from_credentials_file(&path, CRATES_IO_REGISTRY);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn malformed_credentials_hide_source_in_all_error_chains() {
+        const MARKER: &str = "credential-fixture-not-for-diagnostics";
+        let td = tempdir().expect("tempdir");
+        for filename in [CREDENTIALS_FILE, "credentials"] {
+            let path = td.path().join(filename);
+            for line in [
+                format!("token = \"{MARKER}\" unexpected"),
+                format!("token = \"{MARKER}"),
+                format!("{MARKER} = [}}"),
+            ] {
+                std::fs::write(&path, format!("[registry]\n{line}")).expect("write");
+                for error in [
+                    token_from_credentials_file(&path, CRATES_IO_REGISTRY).unwrap_err(),
+                    token_from_credentials_file_extended(&path, CRATES_IO_REGISTRY).unwrap_err(),
+                    list_configured_registries(&path).unwrap_err(),
+                ] {
+                    for rendered in [
+                        format!("{error:#}"),
+                        format!("{error:?}"),
+                        format!("{error:#?}"),
+                        error.root_cause().to_string(),
+                    ] {
+                        assert!(!rendered.contains(MARKER), "credential source leaked");
+                    }
+                    assert!(error.to_string().contains(filename));
+                    assert!(error.root_cause().to_string().contains("line 2"));
+                    assert!(error.downcast_ref::<toml::de::Error>().is_none());
+                }
+            }
+        }
     }
 
     #[test]

@@ -4,16 +4,17 @@
 //! resume, parallel publish, status, and doctor commands in representative
 //! end-to-end situations inside temporary workspaces.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use serial_test::serial;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -36,40 +37,8 @@ fn loopback_shipper_cmd() -> Command {
     command
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 fn assert_controlled_not_published_stop(state_dir: &Path, failed_package: &str) {
@@ -123,23 +92,7 @@ fn assert_controlled_not_published_stop(state_dir: &Path, failed_package: &str) 
 }
 
 fn spawn_doctor_registry(expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for _ in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let resp = Response::from_string(r#"{"crate":{"id":"serde"}}"#)
-                .with_status_code(StatusCode(200))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(vec![200], expected_requests, r#"{"crate":{"id":"serde"}}"#)
 }
 
 #[test]
@@ -729,7 +682,7 @@ mod resume_noop_when_complete {
         let state_dir = td.path().join(".shipper");
 
         // First publish successfully: version-check 404, readiness 200 → 2 reqs.
-        let registry = spawn_registry(vec![404, 200], 3);
+        let registry = spawn_registry(vec![404, 200], 2);
 
         loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -1412,8 +1365,8 @@ mod preflight_checks_without_publishing {
         create_single_crate_workspace(td.path());
         let state_dir = td.path().join(".shipper");
 
-        // Registry returns 200 for version-exists checks; preflight may issue multiple requests
-        let registry = spawn_registry(vec![200, 200, 200], 3);
+        // Preflight checks each version and crate, with the owners query disabled.
+        let registry = spawn_registry(vec![200], 2);
 
         loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -1656,9 +1609,11 @@ mod preflight_fails_on_non_git_directory {
         let td = tempdir().expect("tempdir");
         create_single_crate_workspace(td.path());
 
-        let registry = spawn_registry(vec![200, 200, 200], 3);
+        let registry = spawn_registry(Vec::new(), 0);
 
         loopback_shipper_cmd()
+            // TMPDIR itself can be inside a checkout.
+            .env("GIT_CEILING_DIRECTORIES", td.path().parent().unwrap())
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("--api-base")
@@ -1667,7 +1622,8 @@ mod preflight_fails_on_non_git_directory {
             .arg("--no-verify")
             .arg("preflight")
             .assert()
-            .failure();
+            .failure()
+            .stderr(contains("git status failed"));
 
         registry.join();
     }
@@ -1692,7 +1648,7 @@ mod resume_with_corrupted_state_file {
         // Write corrupted state
         write_file(&state_dir.join("state.json"), "NOT VALID JSON {{{{");
 
-        let registry = spawn_registry(vec![200], 1);
+        let registry = spawn_registry(Vec::new(), 0);
 
         let mut cmd = loopback_shipper_cmd();
         fast_args(
@@ -1701,7 +1657,10 @@ mod resume_with_corrupted_state_file {
             &registry.base_url,
             &state_dir,
         );
-        cmd.arg("resume").assert().failure();
+        cmd.arg("resume")
+            .assert()
+            .failure()
+            .stderr(contains("failed to parse state JSON"));
 
         registry.join();
     }
@@ -1773,7 +1732,7 @@ mod bdd_preflight_dry_run_no_state {
         create_multi_crate_workspace(td.path());
         let state_dir = td.path().join(".shipper");
 
-        // Registry returns 200 for version-exists checks; preflight may issue multiple requests
+        // Preflight checks each version and crate, with the owners query disabled.
         let registry = spawn_registry(vec![200, 200, 200, 200, 200, 200], 6);
 
         loopback_shipper_cmd()
@@ -1820,8 +1779,8 @@ mod bdd_preflight_skip_ownership {
         let td = tempdir().expect("tempdir");
         create_single_crate_workspace(td.path());
 
-        // Registry: 404 for version check (not published); preflight may issue multiple requests
-        let registry = spawn_registry(vec![404, 404, 404], 3);
+        // Only the version and crate lookups run when ownership is skipped.
+        let registry = spawn_registry(vec![404], 2);
 
         let output = loopback_shipper_cmd()
             .arg("--manifest-path")
@@ -2541,9 +2500,10 @@ mod preflight_reports_git_check_failure {
         let td = tempdir().expect("tempdir");
         create_multi_crate_workspace(td.path());
 
-        let registry = spawn_registry(vec![200, 200, 200], 3);
+        let registry = spawn_registry(Vec::new(), 0);
 
-        let assert = loopback_shipper_cmd()
+        loopback_shipper_cmd()
+            .env("GIT_CEILING_DIRECTORIES", td.path().parent().unwrap())
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("--api-base")
@@ -2552,13 +2512,8 @@ mod preflight_reports_git_check_failure {
             .arg("--no-verify")
             .arg("preflight")
             .assert()
-            .failure();
-
-        let stderr = String::from_utf8(assert.get_output().stderr.clone()).expect("utf8");
-        assert!(
-            stderr.to_lowercase().contains("git"),
-            "expected git-related error in stderr, got: {stderr}"
-        );
+            .failure()
+            .stderr(contains("git status failed"));
 
         registry.join();
     }
@@ -2584,7 +2539,7 @@ mod resume_with_no_state_file {
         let state_dir = td.path().join(".shipper");
         fs::create_dir_all(&state_dir).expect("mkdir");
 
-        let registry = spawn_registry(vec![200], 1);
+        let registry = spawn_registry(Vec::new(), 0);
 
         let mut cmd = loopback_shipper_cmd();
         fast_args(
@@ -2593,7 +2548,10 @@ mod resume_with_no_state_file {
             &registry.base_url,
             &state_dir,
         );
-        cmd.arg("resume").assert().failure();
+        cmd.arg("resume")
+            .assert()
+            .failure()
+            .stderr(contains("nothing to resume"));
 
         registry.join();
     }
@@ -2614,7 +2572,7 @@ mod resume_with_nonexistent_state_dir {
         create_single_crate_workspace(td.path());
         let state_dir = td.path().join("nonexistent-state");
 
-        let registry = spawn_registry(vec![200], 1);
+        let registry = spawn_registry(Vec::new(), 0);
 
         let mut cmd = loopback_shipper_cmd();
         fast_args(
@@ -2623,7 +2581,10 @@ mod resume_with_nonexistent_state_dir {
             &registry.base_url,
             &state_dir,
         );
-        cmd.arg("resume").assert().failure();
+        cmd.arg("resume")
+            .assert()
+            .failure()
+            .stderr(contains("nothing to resume"));
 
         registry.join();
     }
@@ -2803,10 +2764,13 @@ mod status_all_missing {
 
         let stdout = String::from_utf8(output).expect("utf8");
 
-        assert!(
-            stdout.contains("missing"),
-            "expected 'missing' in status output, got: {stdout}"
-        );
+        registry.join();
+        for name in ["core-lib", "utils-lib", "top-app"] {
+            assert!(
+                stdout.contains(&format!("{name}@0.1.0: missing")),
+                "expected {name} to be missing in status output, got: {stdout}"
+            );
+        }
         assert!(
             !stdout
                 .lines()

@@ -19,6 +19,7 @@
 //! ripr's per-mode directory layout.
 
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::process::Command;
 
@@ -49,6 +50,19 @@ pub struct Args {
     /// stays stable across future wrapper revisions.
     #[arg(long, default_value = "origin/main")]
     pub base: String,
+
+    /// Optional pilot analysis budget. Without it, use ripr's own default.
+    #[arg(long)]
+    pub timeout_ms: Option<NonZeroU64>,
+}
+
+fn pilot_command(timeout_ms: Option<NonZeroU64>) -> Command {
+    let mut command = Command::new("ripr");
+    command.args(["pilot", "--root", "."]);
+    if let Some(ms) = timeout_ms {
+        command.arg("--timeout-ms").arg(ms.to_string());
+    }
+    command
 }
 
 pub fn ripr_pr(args: &Args) -> Result<()> {
@@ -72,8 +86,7 @@ pub fn ripr_pr(args: &Args) -> Result<()> {
         );
     }
 
-    let status = Command::new("ripr")
-        .args(["pilot", "--root", "."])
+    let status = pilot_command(args.timeout_ms)
         .status()
         .context("spawning `ripr pilot --root .`")?;
 
@@ -234,6 +247,19 @@ fn shields_color(count: u64) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_budget_is_opt_in_and_forwarded_as_milliseconds() {
+        let local = pilot_command(None);
+        assert_eq!(local.get_program(), "ripr");
+        assert!(local.get_args().eq(["pilot", "--root", "."]));
+        let hosted = pilot_command(NonZeroU64::new(450_000));
+        assert!(
+            hosted
+                .get_args()
+                .eq(["pilot", "--root", ".", "--timeout-ms", "450000"])
+        );
+    }
 
     #[test]
     fn install_hint_mentions_pinned_version() {

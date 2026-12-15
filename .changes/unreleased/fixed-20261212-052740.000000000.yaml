@@ -1,0 +1,7 @@
+kind: fixed
+body: Stage the four archives from the approved binary rehearsal for the GitHub Release. Verify the retained downloads before publication and check the exact assets again before attachment.
+time: 2026-12-12T05:27:40Z
+custom:
+  Audience: Operators
+  Importance: Detailed
+  PR: 502

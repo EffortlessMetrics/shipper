@@ -2,7 +2,9 @@ use super::*;
 use crate::lock;
 use anyhow::ensure;
 
+mod directory_ownership;
 mod fixtures;
+mod partial;
 mod recovery;
 use fixtures::Fixture;
 
@@ -234,8 +236,46 @@ fn final_admission_does_not_initialize_state_that_disappeared_after_precheck() -
             })?;
             ensure!(is_publish_admission_error(&error));
             ensure!(format!("{error:#}").contains("retained state is required"));
+            ensure!(!crate::cli_bridge::is_empty_resume(&error));
             ensure!(fixture.snapshot()? == retained);
             ensure!(fixture.cargo_calls() == 1 && fixture.registry.hits() == hits);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn rehearsal_cannot_claim_a_stopped_publishers_predecessor() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = Fixture::new(parallel, false);
+        fixture.seed_stop()?;
+        let mut record = fixture.released_owner_record()?;
+        for (unknown, missing_journal) in [(false, false), (true, false), (true, true)] {
+            if missing_journal {
+                fs::remove_file(events::events_path(&fixture.state_dir))?;
+            }
+            if unknown {
+                record
+                    .as_object_mut()
+                    .context("owner record")?
+                    .remove("process_identity");
+            }
+            fs::write(fixture.lock_path(), serde_json::to_vec(&record)?)?;
+            let retained = fixture.snapshot()?;
+            let ledger = fs::read(&fixture.cargo_log)?;
+            let hits = fixture.registry.hits();
+            for force in [false, true] {
+                let mut opts = fixture.opts.clone();
+                opts.force = force;
+                let error =
+                    publish::admission::reserve_rehearsal(&fixture.ws, &opts, &fixture.state_dir)
+                        .err()
+                        .context("a stopped execution must refuse before claim")?;
+                ensure!(is_publish_admission_error(&error));
+                ensure!(fixture.snapshot()? == retained);
+                ensure!(fixture.registry.hits() == hits && fs::read(&fixture.cargo_log)? == ledger);
+            }
         }
     }
     Ok(())
@@ -286,6 +326,253 @@ fn final_admission_uses_the_reserved_predecessor_before_replacing_metadata() -> 
 }
 
 #[test]
+fn retained_default_registry_accepts_an_equivalent_explicit_or_implicit_index() -> Result<()> {
+    use crate::engine::publish::bootstrap::validate_retained_plan;
+    let mut fixture = Fixture::new(false, false);
+    fixture.ws.plan.registry = Registry::crates_io();
+    let mut retained = init_state(&fixture.ws, &fixture.state_dir)?;
+    fixture.ws.plan.registry.index_base = None;
+    ensure!(!validate_retained_plan(
+        &retained,
+        &fixture.ws,
+        &fixture.opts
+    )?);
+    retained.registry.index_base = Some("sparse+https://index.crates.io/".into());
+    ensure!(!validate_retained_plan(
+        &retained,
+        &fixture.ws,
+        &fixture.opts
+    )?);
+    retained.registry.index_base = Some("https://index.crates.io/other".into());
+    ensure!(validate_retained_plan(&retained, &fixture.ws, &fixture.opts).is_err());
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn retained_registry_drift_is_refused_before_any_execution_effects() -> Result<()> {
+    for parallel in [false, true] {
+        let mut fixture = Fixture::new(parallel, false);
+        fixture.ws.plan.registry.name = "private".into();
+        let trust = fixture.opts.registry_policies["crates-io"];
+        fixture
+            .opts
+            .registry_policies
+            .insert("private".into(), trust);
+        let prior = fixture.seed_stop()?;
+        let retained = fixture.snapshot()?;
+        let mut opts = fixture.opts.clone();
+        opts.max_attempts = 2;
+
+        for field in ["name", "api", "index"] {
+            fixture.ws.plan.registry = prior.registry.clone();
+            // The historical plan hash does not include the Cargo name or
+            // index. A caller may also supply a plan with a stale ID.
+            match field {
+                "name" => fixture.ws.plan.registry.name = "crates-io".into(),
+                "api" => fixture.ws.plan.registry.api_base.push_str("/other"),
+                "index" => {
+                    fixture.ws.plan.registry.index_base =
+                        Some(format!("{}/other", fixture.registry.url))
+                }
+                _ => unreachable!(),
+            }
+            ensure!(fixture.ws.plan.plan_id == prior.plan_id);
+            for force in [false, true] {
+                opts.force_resume = force;
+                opts.force = force;
+                for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+                    let mut supplied = prior.clone();
+                    let error = invoke(&fixture, entry, &opts, &mut supplied)
+                        .err()
+                        .with_context(|| format!("{entry:?} allowed registry {field} drift"))?;
+                    ensure!(is_publish_admission_error(&error), "{entry:?}: {error:#}");
+                    ensure!(
+                        format!("{error:#}").contains("retained registry"),
+                        "{error:#}"
+                    );
+                    ensure!(
+                        fixture.snapshot()? == retained,
+                        "{entry:?} mutated retained evidence"
+                    );
+                    ensure!(fixture.cargo_calls() == 1 && fixture.registry.hits() == 2);
+                    ensure!(serde_json::to_value(&supplied)? == serde_json::to_value(&prior)?);
+                }
+            }
+        }
+
+        fixture.ws.plan.registry = prior.registry;
+        opts.force = false;
+        opts.force_resume = false;
+        fixture.registry.respond_with(&[404, 200]);
+        let receipt = fixture.with_cargo("0", || {
+            run_resume(&fixture.ws, &opts, &mut CollectingReporter::default())
+        })?;
+        ensure!(receipt.execution_result == ExecutionResult::Success);
+        ensure!(
+            receipt.registry.name == "private" && fixture.retained()?.registry.name == "private"
+        );
+        ensure!(fixture.cargo_calls() == 2 && fixture.registry.hits() == 4);
+        ensure!(
+            fs::read_to_string(&fixture.cargo_log)?
+                .lines()
+                .all(|args| args.contains("--registry private"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn pending_count_without_a_package_event_refuses_before_effects() -> Result<()> {
+    for parallel in [false, true] {
+        let mut fixture = Fixture::new(parallel, false);
+        fixture.opts.max_attempts = 2;
+        let mut supplied = init_state(&fixture.ws, &fixture.state_dir)?;
+        let path = events::events_path(&fixture.state_dir);
+        let mut log = events::EventLog::new();
+        for event_type in [
+            EventType::ExecutionStarted,
+            EventType::PlanCreated {
+                plan_id: supplied.plan_id.clone(),
+                package_count: 1,
+            },
+        ] {
+            log.record(PublishEvent {
+                timestamp: Utc::now(),
+                event_type,
+                package: String::new(),
+            });
+        }
+        log.write_to_file(&path)?;
+        crate::state::consistency::verify_unfinished_consistency(&path, &supplied, None)?;
+        supplied
+            .packages
+            .get_mut("demo@0.1.0")
+            .context("demo")?
+            .attempts = 1;
+        state::save_state(&fixture.state_dir, &supplied)?;
+        let original = fixture.snapshot()?;
+        for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+            let result = invoke(&fixture, entry, &fixture.opts, &mut supplied);
+            ensure!(
+                fixture.cargo_calls() == 0 && fixture.registry.hits() == 0,
+                "{entry:?} spent an unproved attempt"
+            );
+            let error = result.expect_err("a pending count requires a package event");
+            ensure!(
+                format!("{error:#}").contains("attempt count drift"),
+                "{error:#}"
+            );
+            ensure!(fixture.snapshot()? == original);
+        }
+        ensure!(
+            crate::state::consistency::verify_unfinished_consistency(&path, &supplied, None)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn historical_uploaded_count_survives_visibility_only_timeout() -> Result<()> {
+    for parallel in [false, true] {
+        let mut fixture = Fixture::new(parallel, false);
+        fixture.opts.readiness.enabled = true;
+        fixture.opts.readiness.method = crate::types::ReadinessMethod::Api;
+        let mut state = init_state(&fixture.ws, &fixture.state_dir)?;
+        let package = state.packages.get_mut("demo@0.1.0").context("demo")?;
+        package.attempts = 1;
+        package.state = PackageState::Uploaded;
+        state::save_state(&fixture.state_dir, &state)?;
+        let resume = || {
+            fixture.with_cargo("71", || {
+                run_resume(
+                    &fixture.ws,
+                    &fixture.opts,
+                    &mut CollectingReporter::default(),
+                )
+            })
+        };
+        let failed = resume().expect_err("the retained upload is not yet visible");
+        ensure!(
+            format!("{failed:#}").contains("not yet visible"),
+            "{failed:#}"
+        );
+        let retained = fixture.retained()?;
+        ensure!(retained.packages["demo@0.1.0"].state == PackageState::Uploaded);
+        let path = events::events_path(&fixture.state_dir);
+        let log = events::EventLog::read_from_file(&path)?;
+        ensure!(
+            log.all_events()
+                .iter()
+                .any(|e| matches!(e.event_type, EventType::ReadinessTimeout { .. }))
+        );
+        let hits = fixture.registry.hits();
+        ensure!(hits > 0 && fixture.cargo_calls() == 0);
+        fixture.registry.respond_with(&[200]);
+        let receipt = resume()?;
+        ensure!(fixture.registry.hits() == hits + 1 && fixture.cargo_calls() == 0);
+        let saved = fixture.retained()?;
+        ensure!(saved.packages["demo@0.1.0"].state == PackageState::Published);
+        ensure!(saved.packages["demo@0.1.0"].attempts == 1 && saved.attempt_history.is_empty());
+        ensure!(receipt.packages[0].attempts == 1);
+        crate::state::consistency::verify_finalization_consistency(&path, &saved, &receipt, None)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn completed_attempt_count_drift_refuses_every_entry_before_effects() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = Fixture::new(parallel, false);
+        fixture.registry.respond_with(&[200]);
+        fixture.with_cargo("71", || {
+            run_publish(
+                &fixture.ws,
+                &fixture.opts,
+                &mut CollectingReporter::default(),
+            )
+        })?;
+        let original = fixture.snapshot()?;
+        let mut supplied = fixture.retained()?;
+        ensure!(supplied.packages["demo@0.1.0"].attempts == 0);
+        for (state_count, receipt_count) in [(8, 0), (0, 8), (8, 8)] {
+            fixture.restore(&original)?;
+            let mut altered = supplied.clone();
+            altered
+                .packages
+                .get_mut("demo@0.1.0")
+                .context("demo")?
+                .attempts = state_count;
+            state::save_state(&fixture.state_dir, &altered)?;
+            let path = state::receipt_path(&fixture.state_dir);
+            let mut receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;
+            receipt.packages[0].attempts = receipt_count;
+            fs::write(path, serde_json::to_vec(&receipt)?)?;
+            let retained = fixture.snapshot()?;
+            for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+                let mut opts = fixture.opts.clone();
+                opts.force = true;
+                opts.force_resume = true;
+                let error = invoke(&fixture, entry, &opts, &mut supplied)
+                    .expect_err("an inconsistent count must not be overwritten by a fresh skip");
+                ensure!(is_publish_admission_error(&error), "{entry:?}: {error:#}");
+                ensure!(
+                    format!("{error:#}").contains("attempt count drift"),
+                    "{error:#}"
+                );
+                ensure!(fixture.snapshot()? == retained);
+                ensure!(fixture.registry.hits() == 1 && fixture.cargo_calls() == 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[serial]
 fn publish_and_resume_raise_the_same_cumulative_ceiling_without_resetting_history() -> Result<()> {
     for parallel in [false, true] {
@@ -311,6 +598,8 @@ fn publish_and_resume_raise_the_same_cumulative_ceiling_without_resetting_histor
                 PackageState::Published
             ));
             ensure!(after.packages["demo@0.1.0"].attempts == 2 && fixture.cargo_calls() == 2);
+            ensure!(receipt.packages[0].attempts == 2);
+            ensure!(receipt.packages[0].evidence.attempts.len() == 1);
             ensure!(after.attempt_history.len() == 2);
             ensure!(
                 serde_json::to_value(&after.attempt_history[..prior.attempt_history.len()])?
@@ -323,6 +612,37 @@ fn publish_and_resume_raise_the_same_cumulative_ceiling_without_resetting_histor
                 run_publish(&fixture.ws, &opts, &mut CollectingReporter::default())
             })?;
             ensure!(fixture.cargo_calls() == 2 && fixture.registry.hits() == hits);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn exhausted_retry_advice_cannot_omit_pending_work_on_a_forced_plan() -> Result<()> {
+    let mut fixture = Fixture::new(false, true);
+    let mut supplied = fixture.seed_stop()?;
+    ensure!(supplied.packages["later-sibling@0.1.0"].state == PackageState::Pending);
+    fixture.ws.plan.packages.pop().context("later sibling")?;
+    fixture.ws.plan.plan_id = "smaller".into();
+    fixture.opts.force_resume = true;
+    let retained = fixture.snapshot()?;
+    for entry in [Entry::Publish, Entry::Resume, Entry::DirectParallel] {
+        for limit in [1, 2] {
+            fixture.opts.max_attempts = limit;
+            let error = invoke(&fixture, entry, &fixture.opts, &mut supplied)
+                .expect_err("omitting a pending sibling must prevent retry advice");
+            ensure!(
+                is_publish_admission_error(&error)
+                    && classify_resume_retry_budget(&error).is_none(),
+                "{entry:?}: {error:#}"
+            );
+            ensure!(
+                format!("{error:#}").contains("restore the original plan"),
+                "{error:#}"
+            );
+            ensure!(fixture.snapshot()? == retained);
+            ensure!(fixture.cargo_calls() == 1 && fixture.registry.hits() == 2);
         }
     }
     Ok(())

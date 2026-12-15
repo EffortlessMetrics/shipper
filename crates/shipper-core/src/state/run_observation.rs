@@ -142,6 +142,17 @@ enum EventPhase {
     },
 }
 
+pub(crate) fn has_execution_history(events: &EventLog) -> bool {
+    !matches!(event_phase(events), EventPhase::NoEvidence)
+}
+
+pub(crate) fn has_open_execution(events: &EventLog) -> bool {
+    matches!(
+        event_phase(events),
+        EventPhase::Stopped { .. } | EventPhase::Unfinished { .. }
+    )
+}
+
 fn event_phase(events: &EventLog) -> EventPhase {
     let mut pending_plan_id = None;
     let mut phase = EventPhase::NoEvidence;
@@ -512,6 +523,123 @@ mod tests {
                 ..
             }
         ));
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn controlled_stop_ignores_canonical_registry_directories_not_prior_records() -> Result<()> {
+        let td = tempdir()?;
+        let mut kinds = started("p");
+        kinds.push(EventType::ExecutionStopped {
+            reason: shipper_types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
+        });
+        write_events(td.path(), kinds)?;
+        for name in ["lock", "lock_0123456789abcdef"] {
+            fs::create_dir(td.path().join(name))?;
+            fs::write(td.path().join(name).join("state.json"), b"child evidence")?;
+        }
+        let current = Some(Path::new("restored-checkout"));
+        ensure!(matches!(
+            observe_run_with(
+                td.path(),
+                current,
+                "a",
+                &mut probe(ProcessStatus::Unavailable)
+            )?,
+            RunObservation::Stopped { liveness: None, .. }
+        ));
+
+        let prior = lock_path(td.path(), Some(Path::new("old-checkout")));
+        fs::write(
+            &prior,
+            serde_json::to_vec(&record("a", Some("p"), Some(identity(7)))?)?,
+        )?;
+        ensure!(matches!(
+            observe_run_with(
+                td.path(),
+                current,
+                "a",
+                &mut probe(ProcessStatus::Running(identity(7)))
+            )?,
+            RunObservation::Stopped {
+                liveness: Some(RunLiveness::Live),
+                ..
+            }
+        ));
+        fs::write(&prior, b"corrupt predecessor")?;
+        ensure!(matches!(
+            observe_run_with(
+                td.path(),
+                current,
+                "a",
+                &mut probe(ProcessStatus::Unavailable)
+            )?,
+            RunObservation::Stopped {
+                liveness: Some(RunLiveness::Unknown(UnknownLivenessReason::CorruptLock)),
+                ..
+            }
+        ));
+        ensure!(fs::read(&prior)? == b"corrupt predecessor");
+        for name in ["lock", "lock_0123456789abcdef"] {
+            ensure!(fs::read(td.path().join(name).join("state.json"))? == b"child evidence");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn controlled_stop_observes_predecessor_from_another_checkout() -> Result<()> {
+        let td = tempdir()?;
+        let mut kinds = started("p");
+        kinds.push(EventType::ExecutionStopped {
+            reason: shipper_types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
+        });
+        write_events(td.path(), kinds)?;
+        let old_path = lock_path(td.path(), Some(Path::new("old-checkout")));
+        fs::write(
+            &old_path,
+            serde_json::to_vec(&record("a", Some("p"), Some(identity(7)))?)?,
+        )?;
+        let current = Some(Path::new("restored-checkout"));
+        for (status, expected) in [
+            (ProcessStatus::Running(identity(7)), RunLiveness::Live),
+            (ProcessStatus::NotRunning, RunLiveness::NotLive),
+            (
+                ProcessStatus::Unavailable,
+                RunLiveness::Unknown(UnknownLivenessReason::ProcessProbeUnavailable),
+            ),
+        ] {
+            ensure!(
+                matches!(observe_run_with(td.path(), current, "a", &mut probe(status))?,
+                RunObservation::Stopped { liveness: Some(actual), .. } if actual == expected)
+            );
+        }
+        fs::write(&old_path, b"corrupt predecessor")?;
+        ensure!(matches!(
+            observe_run_with(
+                td.path(),
+                current,
+                "a",
+                &mut probe(ProcessStatus::Unavailable)
+            )?,
+            RunObservation::Stopped {
+                liveness: Some(RunLiveness::Unknown(UnknownLivenessReason::CorruptLock)),
+                ..
+            }
+        ));
+        fs::write(
+            lock_path(td.path(), current),
+            serde_json::to_vec(&record("a", Some("other-plan"), Some(identity(7)))?)?,
+        )?;
+        ensure!(
+            observe_run_with(
+                td.path(),
+                current,
+                "a",
+                &mut probe(ProcessStatus::Unavailable)
+            )
+            .is_err()
+        );
         Ok(())
     }
 

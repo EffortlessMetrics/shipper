@@ -242,3 +242,79 @@ fn direct_continuation_supersedes_the_previous_orchestrator_stop() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+#[serial]
+fn refused_probe_preserves_both_causes_when_the_stop_cannot_be_retained() -> Result<()> {
+    use crate::engine::execute_package::InconclusivePrecheck;
+    use crate::types::ReadinessMethod;
+    for fault in ["missing", "malformed", "identity", "append", "none"] {
+        let fixture = Fixture::new(false, false);
+        let retained = fixture.seed_stop()?;
+        let report = state::reconciliation_path(&fixture.state_dir);
+        let path = events::events_path(&fixture.state_dir);
+        let mut log = events::EventLog::new();
+        log.record(PublishEvent {
+            timestamp: Utc::now(),
+            event_type: EventType::ExecutionStarted,
+            package: "all".into(),
+        });
+        log.write_to_file(&path)?;
+        log.clear();
+        let before = fs::read(&path)?;
+        let _guard = match fault {
+            "append" => Some(crate::state::file_sync_test_support::observe_event_append(
+                &fixture.state_dir,
+                |_| Err(std::io::Error::other("refuse marker")),
+            )),
+            "missing" => {
+                fs::rename(&report, report.with_extension("original"))?;
+                None
+            }
+            "malformed" => {
+                fs::write(report, b"unreadable private payload")?;
+                None
+            }
+            "identity" => {
+                let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&report)?)?;
+                value["plan_id"] = "foreign".into();
+                fs::write(report, serde_json::to_vec(&value)?)?;
+                None
+            }
+            _ => None,
+        };
+        let error = anyhow::anyhow!("index unavailable").context(InconclusivePrecheck {
+            package: "demo@0.1.0".into(),
+            method: ReadinessMethod::Both,
+        });
+        let error = error.context(crate::ops::process::interruption::Interrupted);
+        let result = publish::finalize::record_recoverable_stop(
+            error,
+            &fixture.state_dir,
+            &path,
+            &mut log,
+            &retained,
+            &mut CollectingReporter::default(),
+        )?;
+        ensure!(classify_publish_stop(&result) == Some(PublishStopClassification::Interrupted));
+        ensure!(inconclusive_precheck_method(&result) == Some(ReadinessMethod::Both));
+        ensure!(format!("{result:#}").contains("index unavailable"));
+        ensure!(!format!("{result:#}").contains("private payload"));
+        ensure!(
+            is_stop_evidence_failure(&result) == (fault != "none"),
+            "{fault}: {result:#}"
+        );
+        if fault == "none" {
+            ensure!(controlled_stop_evidence_consistent(
+                &fixture.state_dir,
+                &path,
+                &retained
+            ));
+        } else {
+            ensure!(fs::read(&path)? == before);
+        }
+        ensure!(!state::receipt_path(&fixture.state_dir).exists());
+        ensure!(fixture.cargo_calls() == 1);
+    }
+    Ok(())
+}

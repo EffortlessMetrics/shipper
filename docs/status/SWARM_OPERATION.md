@@ -33,8 +33,8 @@ promotion back to `shipper` ambiguous.
 The expected steady-state ancestry check is:
 
 ```bash
-git merge-base --is-ancestor public/main origin/main
-git rev-list --left-right --count public/main...origin/main
+git merge-base --is-ancestor refs/remotes/public/main refs/remotes/origin/main
+git rev-list --left-right --count refs/remotes/public/main...refs/remotes/origin/main
 ```
 
 The healthy count before a source sync, and again after source sync backfill,
@@ -64,16 +64,21 @@ to one reviewed commit per PR.
 
 Syncs from `shipper-swarm/main` back to `shipper/main` are never squashed or
 rebased. Use a merge commit so the release authority preserves the sequence of
-swarm-delivered commits:
+swarm-delivered commits. For a frozen release, use the [exact promotion procedure](../release-runbook.md#5-promote-the-candidate-into-shipper)
+and [final backfill checks](../release-runbook.md#11-backfill-release-authority-into-swarm).
+For routine syncs, replace `YYYY-MM-DD` in the commands below with the
+sync date. Check repository rules and both remote destinations first. If needed, configure `swarm` with
+`git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git`.
 
 ```bash
-git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git
-git fetch origin --prune --tags
-git fetch swarm --prune
+set -euo pipefail
+# In the public checkout, verify origin is public and swarm is development.
+git fetch origin --prune --no-tags
+git fetch swarm --prune --no-tags
 
-git switch -c sync/shipper-swarm-YYYY-MM-DD origin/main
-git merge --no-ff swarm/main -m "merge: sync shipper-swarm development"
-git push -u origin sync/shipper-swarm-YYYY-MM-DD
+git switch -c sync/shipper-swarm-YYYY-MM-DD refs/remotes/origin/main
+git merge --no-ff refs/remotes/swarm/main -m "merge: sync shipper-swarm development"
+git push --no-follow-tags -u origin refs/heads/sync/shipper-swarm-YYYY-MM-DD
 ```
 
 Open the sync PR in `EffortlessMetrics/shipper` and merge it with a merge
@@ -83,11 +88,12 @@ After a swarm-sync PR lands, backfill the release-authority merge commit into
 `shipper-swarm` with a fast-forward update from the `shipper` checkout:
 
 ```bash
-git fetch origin --prune --tags
-git fetch swarm --prune
+set -euo pipefail
+git fetch origin --prune --no-tags
+git fetch swarm --prune --no-tags
 
-git merge-base --is-ancestor swarm/main origin/main
-git push swarm origin/main:main
+git merge-base --is-ancestor refs/remotes/swarm/main refs/remotes/origin/main
+git push --no-follow-tags swarm refs/remotes/origin/main:refs/heads/main
 ```
 
 This update is not a normal swarm development PR. It preserves the source
@@ -130,7 +136,7 @@ When a candidate is frozen:
 The tree-equality check is blocking:
 
 ```bash
-test "$(git rev-parse swarm/main)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
 test "$(git rev-parse "$SWARM_SHA^{tree}")" = "$SWARM_TREE"
 test "$(git rev-parse HEAD^{tree})" = "$SWARM_TREE"
 ```
@@ -156,15 +162,21 @@ the checklist contains a blocking, unavailable, pending, or superseded proof.
 Release-authority PRs may land directly in `shipper` for release evidence,
 credentials, signing, or repository policy. When that happens while
 `shipper-swarm` has unsynced development commits, backfill the source commit
-into swarm with a merge commit:
+into swarm with a merge commit. Use the **swarm checkout** here. Check
+that `origin` is development and `public` is the release repository.
+Set `SOURCE_SHA` to the reviewed public commit (`FINAL_SOURCE_SHA` for
+the final release backfill). Stop if the source moved.
 
 ```bash
-git fetch origin --prune
-git fetch public --prune --tags
-
-git switch -c backfill/shipper-source-YYYY-MM-DD origin/main
-git merge --no-ff public/main -m "merge: backfill shipper release-authority changes"
-git push -u origin backfill/shipper-source-YYYY-MM-DD
+set -euo pipefail
+: "${SOURCE_SHA:?}"
+git fetch origin --prune --no-tags
+git fetch public --prune --no-tags
+test "$(git rev-parse refs/remotes/public/main)" = "$SOURCE_SHA"
+git switch -c backfill/shipper-source-YYYY-MM-DD refs/remotes/origin/main
+git merge --no-ff "$SOURCE_SHA" -m "merge: backfill shipper release-authority changes"
+git merge-base --is-ancestor "$SOURCE_SHA" HEAD
+git push --no-follow-tags -u origin refs/heads/backfill/shipper-source-YYYY-MM-DD
 ```
 
 Open the backfill PR in `EffortlessMetrics/shipper-swarm`. This is not a normal

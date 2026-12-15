@@ -1,0 +1,7 @@
+kind: security
+body: Require patched JSON and URL parsers, update Tokio and rustix for I/O safety fixes, and replace yanked versions of Serde and pin-project-lite in locked builds.
+time: 2026-12-12T02:40:45Z
+custom:
+  Audience: Mixed
+  Importance: Detailed
+  PR: 496

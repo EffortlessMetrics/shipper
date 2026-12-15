@@ -1,0 +1,6 @@
+kind: added
+body: Verify a completed release after publication or resume. Check the approved checkpoint history, all thirteen public versions, a clean install and the exact reviewed assets before retrying missing release steps.
+time: 2026-12-12T19:42:30Z
+custom:
+  Audience: Maintainers
+  Importance: Detailed

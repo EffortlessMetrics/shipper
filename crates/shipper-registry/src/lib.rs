@@ -30,6 +30,9 @@ pub mod context;
 pub mod http;
 pub mod policy;
 
+#[cfg(test)]
+mod test_server;
+
 // Primary public API: the canonical, Registry-aware client.
 pub use context::{Owner, OwnersResponse, ReadinessObservationError, RegistryClient};
 pub use policy::{

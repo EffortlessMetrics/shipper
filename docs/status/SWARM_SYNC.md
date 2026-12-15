@@ -37,16 +37,21 @@ Syncs from `shipper-swarm/main` back to `shipper/main` preserve swarm commit
 history. Do not squash or rebase sync PRs.
 
 Create sync branches from `shipper/main` and merge `shipper-swarm/main` with
-a merge commit:
+a merge commit. For a frozen release, use the [exact promotion procedure](../release-runbook.md#5-promote-the-candidate-into-shipper)
+and [final backfill checks](../release-runbook.md#11-backfill-release-authority-into-swarm).
+For routine syncs, replace `YYYY-MM-DD` in the commands below with the
+sync date. Check repository rules and both remote destinations first. If needed, configure `swarm` with
+`git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git`.
 
 ```bash
-git remote add swarm git@github.com:EffortlessMetrics/shipper-swarm.git
-git fetch origin --prune --tags
-git fetch swarm --prune
+set -euo pipefail
+# In the public checkout, verify origin is public and swarm is development.
+git fetch origin --prune --no-tags
+git fetch swarm --prune --no-tags
 
-git switch -c sync/shipper-swarm-YYYY-MM-DD origin/main
-git merge --no-ff swarm/main -m "merge: sync shipper-swarm development"
-git push -u origin sync/shipper-swarm-YYYY-MM-DD
+git switch -c sync/shipper-swarm-YYYY-MM-DD refs/remotes/origin/main
+git merge --no-ff refs/remotes/swarm/main -m "merge: sync shipper-swarm development"
+git push --no-follow-tags -u origin refs/heads/sync/shipper-swarm-YYYY-MM-DD
 ```
 
 Open the PR in `EffortlessMetrics/shipper` and merge it with a merge commit.
@@ -62,9 +67,9 @@ Normal swarm merges pause at that point.
 Before pushing the sync branch, prove:
 
 ```bash
-test "$(git rev-parse swarm/main)" = "$SWARM_SHA"
+test "$(git rev-parse refs/remotes/swarm/main)" = "$SWARM_SHA"
 test "$(git rev-parse "$SWARM_SHA^{tree}")" = "$SWARM_TREE"
-git merge-base --is-ancestor origin/main "$SWARM_SHA"
+git merge-base --is-ancestor refs/remotes/origin/main "$SWARM_SHA"
 
 test "$(git rev-parse HEAD^{tree})" = \
   "$SWARM_TREE"
@@ -85,7 +90,7 @@ The release record must distinguish:
 - promotion merge SHA and tree;
 - approved release-authority SHA and tree after any separately reviewed
   release-only change;
-- tag SHA;
+- tag name, annotated tag object and direct target commit,
 - rehearsal, binary, publish, resume, and final artifact identities.
 
 A promotion merge is not publication authorization. Continue with the
@@ -99,11 +104,12 @@ After a swarm-sync PR lands, fast-forward `shipper-swarm/main` to the new
 `shipper/main` merge commit before continuing normal swarm development:
 
 ```bash
-git fetch origin --prune --tags
-git fetch swarm --prune
+set -euo pipefail
+git fetch origin --prune --no-tags
+git fetch swarm --prune --no-tags
 
-git merge-base --is-ancestor swarm/main origin/main
-git push swarm origin/main:main
+git merge-base --is-ancestor refs/remotes/swarm/main refs/remotes/origin/main
+git push --no-follow-tags swarm refs/remotes/origin/main:refs/heads/main
 ```
 
 This backfill should include any final release-authority-only commits that are

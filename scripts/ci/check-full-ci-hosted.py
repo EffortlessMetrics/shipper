@@ -180,6 +180,15 @@ def check(text):
                 "if-no-files-found": "error",
                 "retention-days": "30",
             }, "policy artifact must always retain the canonical report directory without missing-file waivers")
+    # policy-report writes the same files in advisory mode. Running it
+    # after enforcement would replace the very receipts we want to keep.
+    if len(reports) == len(uploads) == 1:
+        report = steps.index(reports[0])
+        upload = steps.index(uploads[0])
+        checks = [i for i, step in enumerate(steps) if step.get("run") in POLICY_CHECKS
+                  and step["run"].startswith("cargo xtask ")]
+        require(all(report < index < upload for index in checks),
+                "policy checks must run after the summary and before upload")
 
     # The dedicated MSRV job is shared by both routes. Match an ordered, live
     # checkout/install/proof sequence rather than accepting echoed commands.
@@ -287,6 +296,18 @@ def test_mutations(text):
             ("masked " + command, run, run + " || true"),
             ("echoed " + command, run, 'run: |\n          echo "' + run + '"'),
         ])
+    # Preserve the contents of every step while breaking evidence ordering.
+    def policy_step(name):
+        start = text.index("      - name: " + name + "\n")
+        return text[start:text.index("\n\n", start)]
+
+    for name, earlier, later in [
+        ("late report", "Unified policy report", "check-file-policy (blocking-allowlist)"),
+        ("early upload", "check-doc-contracts (advisory)", "Upload policy reports"),
+    ]:
+        left, right = policy_step(earlier), policy_step(later)
+        mutants.append((name, left + "\n\n" + right, right + "\n\n" + left))
+
     for name, old, new in mutants:
         if old not in text:
             raise ValueError(f"mutation fixture no longer reaches {name}")

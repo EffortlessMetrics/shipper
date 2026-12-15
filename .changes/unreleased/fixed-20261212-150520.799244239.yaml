@@ -1,0 +1,6 @@
+kind: fixed
+body: Use the latest reconciliation per version. Resume can verify accepted uploads without repeating them. Refuse retries that hide an unresolved upload. Preserve verifiable 0.4 retry and visibility records.
+time: 2026-12-12T15:05:20.799244239-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

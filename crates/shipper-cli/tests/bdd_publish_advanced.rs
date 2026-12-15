@@ -8,16 +8,17 @@
 //! "failed to send request to registry" due to concurrent tiny_http
 //! servers exhausting network resources.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 use assert_cmd::Command;
 use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
 
 // ---------------------------------------------------------------------------
 // Helpers (mirrors conventions from sibling test files)
@@ -192,42 +193,8 @@ fn fake_cargo_bin_path(bin_dir: &Path) -> String {
     }
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(statuses: Vec<u16>, expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for idx in 0..expected_requests {
-            let req = match server.recv_timeout(Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let status = statuses
-                .get(idx)
-                .copied()
-                .or_else(|| statuses.last().copied())
-                .unwrap_or(404);
-            let resp = Response::from_string("{}")
-                .with_status_code(StatusCode(status))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    // Give the server thread a moment to enter its accept loop
-    thread::sleep(Duration::from_millis(50));
-    TestRegistry { base_url, handle }
+    TestRegistry::new(statuses, expected_requests, "{}")
 }
 
 fn shipper_cmd() -> Command {
@@ -278,8 +245,8 @@ mod registry_errors {
         create_single_crate_workspace(td.path());
         let (new_path, real_cargo, fake_cargo) = setup_fake_cargo(td.path());
 
-        // Registry returns 401 on the version-existence check
-        let registry = spawn_registry(vec![401], 1);
+        // Reject both the initial check and the follow-up probe with 401
+        let registry = spawn_registry(vec![401], 2);
         let state_dir = td.path().join(".shipper");
 
         // When / Then
@@ -322,8 +289,8 @@ mod registry_errors {
         create_single_crate_workspace(td.path());
         let (new_path, real_cargo, fake_cargo) = setup_fake_cargo(td.path());
 
-        // Registry returns 429 on the version-existence check
-        let registry = spawn_registry(vec![429], 1);
+        // Reject both the initial check and the follow-up probe with 429
+        let registry = spawn_registry(vec![429], 2);
         let state_dir = td.path().join(".shipper");
 
         // When / Then
@@ -378,8 +345,7 @@ mod retry_on_failure {
         // Registry always returns 404 (version never appears):
         // - 1 initial version check
         // - 1 check after each failed attempt (2 attempts)
-        // - 1 final check after loop
-        let registry = spawn_registry(vec![404], 4);
+        let registry = spawn_registry(vec![404], 3);
         let state_dir = td.path().join(".shipper");
 
         // When
@@ -634,9 +600,7 @@ mod multi_crate_partial_failure {
         //   2. readiness check for core → 200 (visible)
         //   3. version check for utils → 404 (not published)
         //   4. version check after utils failure → 404 (not visible)
-        //   5. final version check for utils → 404
-        // Extra buffer for any additional readiness/verification requests.
-        let registry = spawn_registry(vec![404, 200, 404, 404, 404], 5);
+        let registry = spawn_registry(vec![404, 200, 404, 404], 4);
         let state_dir = td.path().join(".shipper");
 
         // When

@@ -303,6 +303,28 @@ fn cleanup_hold_in_rehearsal_precedes_success_and_blocks_repeated_dispatch() {
             "owned rehearsal excludes another invocation"
         );
         let events_before = fs::read(events::events_path(&state_dir)).unwrap();
+        let mut diagnostic = opts.clone();
+        diagnostic.strict_ownership = true;
+        diagnostic.skip_ownership_check = false;
+        temp_env::with_vars(
+            [
+                ("CARGO_HOME", Some(td.path().display().to_string())),
+                ("CARGO_REGISTRY_TOKEN", None),
+                ("CARGO_REGISTRIES_CRATES_IO_TOKEN", None),
+            ],
+            || {
+                let err = run_preflight(&ws, &diagnostic, &mut CollectingReporter::default())
+                    .expect_err("strict diagnostic must fail before registry access");
+                assert!(
+                    format!("{err:#}").contains("strict ownership requested but no token found")
+                );
+            },
+        );
+        assert_eq!(cargo_calls(td.path()), 1);
+        assert_eq!(
+            fs::read(events::events_path(&state_dir)).unwrap(),
+            events_before
+        );
         assert_cleanup(&run_rehearsal(&ws, &opts, &mut reporter).unwrap_err());
         assert_cleanup(&run_publish(&ws, &opts, &mut reporter).unwrap_err());
         assert_eq!(cargo_calls(td.path()), 1);

@@ -87,12 +87,10 @@ jobs:
     # `blocking-strict` mode (fails on unused entries + stale review
     # dates) remains out of scope until a dedicated cleanup pass.
     #
-    # Source-of-truth document contracts run in advisory mode first. They
-    # produce target/policy/doc-contracts-report.* but do not gate merges yet.
-    #
-    # The unified policy-report runs at the end and uploads
-    # target/policy/ as a `policy-reports` artifact regardless of
-    # pass/fail (`if: always()`). See docs/policy/NON_RUST_ROLLOUT.md.
+    # Build the advisory summary before enforcement. Both write under
+    # target/policy/, so the blocking checks must write their reports last.
+    # Document contracts remain advisory. Always upload the available
+    # reports, including when a check fails. See docs/policy/NON_RUST_ROLLOUT.md.
     name: Policy
     if: *default_runners
     runs-on:
@@ -117,6 +115,10 @@ jobs:
       - name: Verify manual full-CI routing contract
         run: python3 scripts/ci/check-full-ci-hosted.py --test
 
+      - name: Unified policy report
+        if: always()
+        run: cargo xtask policy-report
+
       - name: check-file-policy (blocking-allowlist)
         run: cargo xtask check-file-policy --mode blocking-allowlist
 
@@ -140,10 +142,6 @@ jobs:
 
       - name: check-doc-contracts (advisory)
         run: cargo xtask check-doc-contracts --mode advisory
-
-      - name: Unified policy report
-        if: always()
-        run: cargo xtask policy-report
 
       - name: Upload policy reports
         if: always()

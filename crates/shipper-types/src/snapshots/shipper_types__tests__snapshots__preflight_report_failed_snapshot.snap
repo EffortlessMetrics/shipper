@@ -12,7 +12,9 @@ packages:
     is_new_crate: true
     auth_type: ~
     ownership_verified: false
+    owners_query_status: unknown
     dry_run_passed: false
+    dry_run_status: failed
     dry_run_output: "error: could not compile"
 timestamp: "2025-01-15T12:00:00Z"
 dry_run_output: workspace dry-run failed

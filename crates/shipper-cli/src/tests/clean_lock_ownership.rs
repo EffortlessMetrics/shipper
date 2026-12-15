@@ -36,6 +36,7 @@ fn multi_directory_artifacts(state_dir: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, V
         state_dir.to_path_buf(),
         state_dir.join("alpha"),
         state_dir.join("omega"),
+        state_dir.join("cache"),
     ];
     let retained = directories
         .iter()
@@ -53,6 +54,46 @@ fn assert_run_clean_preserved(retained: &[(PathBuf, Vec<u8>)]) {
             path.display()
         );
     }
+}
+
+#[test]
+#[serial_test::serial]
+fn clean_respects_an_active_registry_named_cache_without_removing_guard_files() {
+    for force in [false, true] {
+        let first = tempdir().unwrap();
+        let base = first.path().join(".shipper");
+        let registry = base.join("cache");
+        let mut retained = retained_artifacts(&base);
+        retained.extend(retained_artifacts(&registry));
+        let owner = shipper_core::lock::LockFile::acquire(&registry, Some(first.path())).unwrap();
+        let path = shipper_core::lock::lock_path(&registry, Some(first.path()));
+        let guard = path.with_extension("guard");
+        retained.push((path.clone(), fs::read(&path).unwrap()));
+        assert!(run_clean(&base, first.path(), false, force, "json").is_err());
+        assert_preserved(&retained);
+        assert!(guard.is_file());
+        assert!(shipper_core::lock::LockFile::acquire(&registry, Some(first.path())).is_err());
+        owner.release().unwrap();
+        run_clean(&base, first.path(), false, force, "json").unwrap();
+        assert!(guard.is_file());
+        assert!(!registry.join("events.jsonl").exists());
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn clean_refusal_preserves_a_force_eligible_predecessor_in_the_base_directory() {
+    let first = tempdir().unwrap();
+    let base = first.path().join(".shipper");
+    let mut retained = retained_artifacts(&base);
+    let prior = shipper_core::lock::lock_path(&base, Some(first.path()));
+    let bytes = b"uncertain predecessor";
+    fs::write(&prior, bytes).unwrap();
+    retained.push((prior, bytes.to_vec()));
+    let child = base.join("other");
+    let _owner = shipper_core::lock::LockFile::acquire(&child, Some(first.path())).unwrap();
+    assert!(run_clean(&base, first.path(), false, true, "json").is_err());
+    assert_preserved(&retained);
 }
 
 #[test]
@@ -129,7 +170,7 @@ fn run_clean_later_registry_hold_preserves_all_selected_evidence() {
 
 #[test]
 #[serial_test::serial]
-fn run_clean_later_registry_owner_preserves_all_selected_evidence() {
+fn run_clean_later_registry_owner_from_other_workspace_preserves_all_selected_evidence() {
     for missing_metadata in [false, true] {
         for force in [false, true] {
             for keep_receipt in [false, true] {
@@ -137,9 +178,10 @@ fn run_clean_later_registry_owner_preserves_all_selected_evidence() {
                 let state_dir = directory.path().join(".shipper");
                 let (directories, mut retained) = multi_directory_artifacts(&state_dir);
                 let held_dir = &directories[2];
-                let owner = shipper_core::lock::LockFile::acquire(held_dir, Some(directory.path()))
+                let other_workspace = directory.path().join("another-workspace");
+                let owner = shipper_core::lock::LockFile::acquire(held_dir, Some(&other_workspace))
                     .unwrap();
-                let lock_path = shipper_core::lock::lock_path(held_dir, Some(directory.path()));
+                let lock_path = shipper_core::lock::lock_path(held_dir, Some(&other_workspace));
                 if missing_metadata {
                     fs::remove_file(&lock_path).unwrap();
                 } else {
@@ -169,11 +211,12 @@ fn run_clean_multiple_directories_preserves_only_requested_receipts() {
             run_clean(&state_dir, directory.path(), keep_receipt, force, "json").unwrap();
 
             for (path, expected) in retained {
-                let kept = keep_receipt
-                    && matches!(
-                        path.file_name().and_then(|name| name.to_str()),
-                        Some("receipt.json" | "reconciliation.json")
-                    );
+                let kept = path.ends_with("cache/retained-index")
+                    || keep_receipt
+                        && matches!(
+                            path.file_name().and_then(|name| name.to_str()),
+                            Some("receipt.json" | "reconciliation.json")
+                        );
                 if kept {
                     assert_eq!(fs::read(&path).unwrap(), expected);
                 } else {
@@ -291,8 +334,12 @@ fn clean_without_force_preserves_corrupt_metadata_and_all_artifacts() {
     assert_preserved(&retained);
     clean_single_dir(&state_dir, directory.path(), false, true).unwrap();
     assert!(!lock_path.exists());
-    for (path, _) in retained {
-        assert!(!path.exists());
+    for (path, expected) in retained {
+        if path.ends_with("cache/retained-index") {
+            assert_eq!(fs::read(path).unwrap(), expected);
+        } else {
+            assert!(!path.exists());
+        }
     }
     let mut guard_path = lock_path.as_os_str().to_os_string();
     guard_path.push(".guard");

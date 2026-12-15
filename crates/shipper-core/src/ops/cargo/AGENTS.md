@@ -50,7 +50,7 @@ module.
   Linux/macOS supervision separately bounds inherited-pipe drain and owned group
   cleanup. Deliberate group/session escape is outside that containment boundary;
   Windows bounded cleanup remains a separate obligation.
-- **Registry identity.** Publish wrappers pass `--registry` only for non-empty non-`crates-io` names. Containment via `cargo_yank` always passes the exact non-empty registry name, including `crates-io`, so Cargo's `registry.default` cannot retarget the action; empty names are refused before spawning.
+- **Registry identity.** Publish, dry-run, smoke install, and yank wrappers always pass the exact nonblank registry via `--registry`, including `crates-io`. Refuse blank names before spawning so Cargo's `registry.default` cannot silently retarget an operation.
 - **`WorkspaceMetadata::is_publishable`** treats version `0.0.0` as non-publishable and `publish = []` as non-publishable, matching Cargo's own semantics.
 - **`topological_order`** is a DFS-based visitor (distinct from the Kahn/BTreeSet sort in `crate::plan`). It's still useful for diagnostics; production planning goes through `crate::plan::build_release_plan`.
 

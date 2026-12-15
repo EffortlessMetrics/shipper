@@ -17,7 +17,7 @@ Packages:
 ┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
 │ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
 ├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ ✗           │ ✓           │
+│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ unverified  │ passed      │
 └─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
 
 Summary:
@@ -35,7 +35,7 @@ Proof explanation:
     - registry version/new-crate checks completed for 1 package.
     - registry pacing estimate generated from the crates-io profile.
   Proof gaps:
-    - ownership was not verified for 1 of 1 package: demo@0.1.0.
+    - publish authority was not established for 1 of 1 package; a public owners query does not prove credential scope.
     - no registry token or Trusted Publishing context was detected.
   Failed checks:
     - none.

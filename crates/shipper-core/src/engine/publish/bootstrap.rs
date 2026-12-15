@@ -56,7 +56,7 @@ pub(in crate::engine) fn prepare_publish_run(
     // is configured; opt-in until rehearsal phase-2 is stable.
     rehearsal::enforce_gate(ws, opts, &state_dir, reporter)?;
 
-    let (reservation, retained) =
+    let (reservation, retained, prior_evidence) =
         super::admission::reserve_and_admit(ws, opts, &state_dir, require_existing_state)?;
     let lock = reservation
         .claim(Some(&ws.plan.plan_id))
@@ -82,7 +82,7 @@ pub(in crate::engine) fn prepare_publish_run(
     let run_started = Utc::now();
     record_execution_start(
         ws,
-        opts,
+        prior_evidence,
         &events_path,
         &mut event_log,
         run_started,
@@ -114,7 +114,7 @@ fn load_or_initialize_state(
 ) -> Result<ExecutionState> {
     match retained {
         Some(existing) => {
-            if validate_existing_plan_id(&existing, ws, opts)? {
+            if validate_retained_plan(&existing, ws, opts)? {
                 reporter.warn("forcing resume with mismatched plan_id (unsafe)");
             }
             Ok(existing)
@@ -123,11 +123,12 @@ fn load_or_initialize_state(
     }
 }
 
-pub(in crate::engine) fn validate_existing_plan_id(
+pub(in crate::engine) fn validate_retained_plan(
     existing: &ExecutionState,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
 ) -> Result<bool> {
+    validate_same_registry(&existing.registry, &ws.plan.registry, opts)?;
     let mismatched = existing.plan_id != ws.plan.plan_id;
     if mismatched && !opts.force_resume {
         bail!(
@@ -139,15 +140,45 @@ pub(in crate::engine) fn validate_existing_plan_id(
     Ok(mismatched)
 }
 
+pub(super) fn validate_same_registry(
+    previous_registry: &crate::types::Registry,
+    current_registry: &crate::types::Registry,
+    opts: &RuntimeOptions,
+) -> Result<()> {
+    // The historical plan hash omits the Cargo name and index. A plan
+    // override must never redirect an existing attempt to another registry.
+    // CLI and library callers may represent the same default crates.io
+    // index implicitly or explicitly. Compare the policy-validated URLs
+    // when their spellings differ, without resolving either host.
+    let same_index = || -> Result<bool> {
+        let previous = crate::engine::validated_registry_identity(previous_registry.clone(), opts)?;
+        let current = crate::engine::validated_registry_identity(current_registry.clone(), opts)?;
+        Ok(previous.index_base() == current.index_base())
+    };
+    if previous_registry.name != current_registry.name
+        || previous_registry.api_base != current_registry.api_base
+        || (previous_registry.index_base != current_registry.index_base
+            && !same_index().unwrap_or(false))
+    {
+        bail!(
+            "retained registry does not match the current target. Preserve the evidence and restore the original registry name, API and index before retrying"
+        );
+    }
+    Ok(())
+}
+
 pub(in crate::engine) fn record_execution_start(
     ws: &PlannedWorkspace,
-    _opts: &RuntimeOptions,
+    prior_evidence: super::admission::PriorEvidence,
     events_path: &Path,
     event_log: &mut events::EventLog,
     run_started: DateTime<Utc>,
     auth_evidence: &AuthEvidence,
     registry_policy_evidence: &crate::types::RegistryPolicyEvidence,
 ) -> Result<()> {
+    let omitted = prior_evidence
+        .prepare()
+        .context(crate::engine::PublishAdmissionError)?;
     event_log.record(PublishEvent {
         timestamp: run_started,
         event_type: EventType::ExecutionStarted,
@@ -176,12 +207,22 @@ pub(in crate::engine) fn record_execution_start(
         },
         package: "all".to_string(),
     });
+    for (key, progress) in omitted {
+        event_log.record(super::resume::terminal_resume_skip_event(&progress, &key));
+    }
     event_log.write_to_file(events_path)?;
     event_log.clear();
     Ok(())
 }
 
-fn ensure_plan_package_entries(
+pub(in crate::engine) fn changes_projection_identity(
+    ws: &PlannedWorkspace,
+    state: &ExecutionState,
+) -> bool {
+    state.plan_id != ws.plan.plan_id || state.registry.index_base != ws.plan.registry.index_base
+}
+
+pub(in crate::engine) fn ensure_plan_package_entries(
     ws: &PlannedWorkspace,
     state_dir: &Path,
     state: &mut ExecutionState,
@@ -199,6 +240,23 @@ fn ensure_plan_package_entries(
                 last_updated_at: Utc::now(),
             });
     }
+    // The journal now records the admitted plan. Use the same plan ID and
+    // registry spelling as the report writer before any worker starts.
+    // Historical attempts are cumulative across this transition.
+    let changed = changes_projection_identity(ws, state);
+    if changed {
+        state.plan_id.clone_from(&ws.plan.plan_id);
+        state.registry.clone_from(&ws.plan.registry);
+    }
     state.updated_at = Utc::now();
-    state::save_state(state_dir, state)
+    state::save_state(state_dir, state)?;
+    if changed && state::reconciliation_path(state_dir).try_exists()? {
+        crate::state::reconciliation::write_report_from_events(
+            state_dir,
+            &ws.plan.plan_id,
+            &ws.plan.registry,
+            &events::events_path(state_dir),
+        )?;
+    }
+    Ok(())
 }

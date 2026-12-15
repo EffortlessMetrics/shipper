@@ -1,8 +1,8 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
-expression: normalized
+expression: stdout
 ---
-Created configuration file: <CONFIG_PATH>
+Created configuration file: .shipper.toml
 
 Edit the file to customize shipper settings for your workspace.
 Run `shipper config validate` to check the configuration.

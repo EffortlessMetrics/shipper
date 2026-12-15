@@ -6,19 +6,21 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Utc;
 
 use crate::engine::{
     Reporter, init_registry_client, policy_effects, require_strict_ownership_token,
 };
 use crate::git;
+use crate::lock::LockReservation;
 use crate::ops::auth;
 use crate::plan::PlannedWorkspace;
 use crate::runtime::execution::resolve_state_dir;
-use crate::state::events;
+use crate::state::{events, execution_state};
 use crate::types::{
-    AuthType, EventType, Finishability, PreflightReport, PublishEvent, RuntimeOptions,
+    AuthType, EventType, Finishability, PreflightCheckStatus, PreflightReport, PublishEvent,
+    RuntimeOptions,
 };
 
 pub(in crate::engine) mod dry_run;
@@ -29,9 +31,8 @@ pub(in crate::engine) mod package_check;
 ///
 /// Kept separate from [`RuntimeOptions`] so that CLI-level "just this
 /// invocation" toggles (e.g. `--preflight-only`) don't need to thread
-/// through every other engine entry point. A `Default` instance
-/// preserves historical behavior: reads and appends the authoritative
-/// `events.jsonl` log.
+/// through every other engine entry point. The default appends to
+/// `events.jsonl` only in the absence of retained execution evidence.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreflightRunOptions {
     /// If `true`, the preflight run is session-isolated (#100 /
@@ -46,8 +47,8 @@ pub struct PreflightRunOptions {
     ///   or resume state.
     /// - Never writes `state.json`.
     ///
-    /// `false` (the default) preserves the original behavior: the
-    /// authoritative append-only `events.jsonl` is extended.
+    /// `false` (the default) reserves the shared writer and routes
+    /// the audit to a sidecar when execution evidence is present.
     pub fresh_audit: bool,
 }
 
@@ -61,7 +62,18 @@ pub(in crate::engine) fn run(
     let effects = policy_effects(opts);
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
 
-    let events_path = resolve_events_path(&state_dir, run_opts);
+    // The default sink is shared with publication. Reserve the writer for
+    // the whole assessment without replacing any publisher's lock metadata.
+    // A standalone audit never consults or locks the retained run.
+    let _reservation = if run_opts.fresh_audit {
+        None
+    } else {
+        Some(
+            LockReservation::acquire(&state_dir, Some(workspace_root), opts.lock_timeout, false)
+                .context("cannot reserve the event journal for preflight; use --preflight-only for an isolated assessment")?,
+        )
+    };
+    let events_path = resolve_events_path(&state_dir, run_opts)?;
 
     let mut event_log = events::EventLog::new();
 
@@ -78,6 +90,26 @@ pub(in crate::engine) fn run(
         git::ensure_git_clean(workspace_root)?;
     }
 
+    // Strict ownership has a local prerequisite. A resolver or registry
+    // failure must not mask missing credentials or imply policy was applied.
+    let token = match auth::resolve_token(&ws.plan.registry.name).and_then(|token| {
+        require_strict_ownership_token(&effects, token.as_deref())?;
+        Ok(token)
+    }) {
+        Ok(token) => token,
+        Err(error) => {
+            event_log.record(PublishEvent {
+                timestamp: Utc::now(),
+                event_type: EventType::PreflightComplete {
+                    finishability: Finishability::Failed,
+                },
+                package: "all".to_string(),
+            });
+            flush_events(&event_log, &events_path)?;
+            return Err(error);
+        }
+    };
+
     reporter.info("initializing registry client...");
     let reg = init_registry_client(ws.plan.registry.clone(), &state_dir, opts)?;
     event_log.record(PublishEvent {
@@ -90,31 +122,17 @@ pub(in crate::engine) fn run(
     flush_events(&event_log, &events_path)?;
     event_log.clear();
 
-    let token = auth::resolve_token(&ws.plan.registry.name)?;
-    match require_strict_ownership_token(&effects, token.as_deref()) {
-        Ok(()) => {}
-        Err(error) => {
-            event_log.record(PublishEvent {
-                timestamp: Utc::now(),
-                event_type: EventType::PreflightComplete {
-                    finishability: Finishability::Failed,
-                },
-                package: "all".to_string(),
-            });
-            flush_events(&event_log, &events_path)?;
-            return Err(error);
-        }
-    }
     let token_detected = token.as_ref().map(|s| !s.is_empty()).unwrap_or(false);
     let auth_type = auth::detect_auth_type_from_token(token.as_deref());
     warn_if_token_auth_overrides_oidc(&ws.plan.registry.name, &auth_type, reporter);
 
-    let dry_run_outcome = dry_run::execute(ws, opts, &effects, &state_dir, reporter);
+    let dry_run_outcome = dry_run::execute(ws, opts, &effects, &state_dir, &events_path, reporter);
 
     event_log.record(PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PreflightWorkspaceVerify {
-            passed: dry_run_outcome.workspace_passed,
+            status: dry_run_outcome.workspace_status,
+            passed: dry_run_outcome.workspace_status.is_passed(),
             output: dry_run_outcome.workspace_output.clone(),
         },
         package: "all".to_string(),
@@ -133,10 +151,19 @@ pub(in crate::engine) fn run(
         reporter,
     )?;
 
-    let all_dry_run_passed = check_outcome.packages.iter().all(|p| p.dry_run_passed);
-    let finishability = if !all_dry_run_passed {
+    let all_dry_run_passed = !check_outcome.packages.is_empty()
+        && check_outcome
+            .packages
+            .iter()
+            .all(|p| p.dry_run_status.is_passed());
+    let any_dry_run_failed = dry_run_outcome.workspace_status == PreflightCheckStatus::Failed
+        || check_outcome
+            .packages
+            .iter()
+            .any(|p| p.dry_run_status == PreflightCheckStatus::Failed);
+    let finishability = if any_dry_run_failed {
         Finishability::Failed
-    } else if check_outcome.any_ownership_unverified {
+    } else if !all_dry_run_passed || check_outcome.any_ownership_unverified {
         Finishability::NotProven
     } else {
         Finishability::Proven
@@ -192,20 +219,41 @@ fn warn_if_token_auth_overrides_oidc(
     }
 }
 
-/// Resolve the event sink. In `fresh_audit` mode we never touch the
-/// authoritative `events.jsonl`; events land in a session-scoped sidecar
-/// instead. See [`PreflightRunOptions::fresh_audit`].
-fn resolve_events_path(state_dir: &Path, run_opts: PreflightRunOptions) -> std::path::PathBuf {
-    if run_opts.fresh_audit {
-        let session_id = format!(
-            "{}-pid{}",
-            Utc::now().format("%Y%m%dT%H%M%S%fZ"),
-            std::process::id()
-        );
-        events::preflight_only_events_path(state_dir, &session_id)
-    } else {
-        events::events_path(state_dir)
+/// The explicit standalone mode never reads prior evidence. Otherwise
+/// inspect the destination while holding its reservation. A journal can
+/// outlive an interrupted state write, so also check for execution events.
+fn resolve_events_path(
+    state_dir: &Path,
+    run_opts: PreflightRunOptions,
+) -> Result<std::path::PathBuf> {
+    if !run_opts.fresh_audit
+        && !execution_state::state_path(state_dir).try_exists()?
+        && !execution_state::receipt_path(state_dir).try_exists()?
+        && !execution_state::reconciliation_path(state_dir).try_exists()?
+    {
+        let path = events::events_path(state_dir);
+        let log = events::EventLog::read_from_file(&path).map_err(|_| {
+            anyhow::anyhow!(
+                "cannot inspect the event journal; preserve it and use --preflight-only"
+            )
+        })?;
+        if !super::publish::admission::has_execution_evidence(&log) {
+            return Ok(path);
+        }
     }
+    let path = session_events_path(state_dir);
+    std::fs::create_dir_all(state_dir)?;
+    std::fs::File::create_new(&path).context("cannot reserve a new preflight audit")?;
+    Ok(path)
+}
+
+fn session_events_path(state_dir: &Path) -> std::path::PathBuf {
+    let session_id = format!(
+        "{}-pid{}",
+        Utc::now().format("%Y%m%dT%H%M%S%fZ"),
+        std::process::id()
+    );
+    events::preflight_only_events_path(state_dir, &session_id)
 }
 
 fn flush_events(log: &events::EventLog, path: &Path) -> Result<()> {

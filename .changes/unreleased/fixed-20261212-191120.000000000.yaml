@@ -1,0 +1,6 @@
+kind: fixed
+body: Stop before the first upload when the registry API gives no HTTP response. Keep the package pending without spending an attempt.
+time: 2026-12-12T19:11:20Z
+custom:
+  Audience: Operators
+  Importance: Detailed

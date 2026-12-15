@@ -1,0 +1,6 @@
+kind: fixed
+body: Retain the complete sanitized workspace dry-run transcript even when the configured output tail is short.
+time: 2026-12-14T17:04:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

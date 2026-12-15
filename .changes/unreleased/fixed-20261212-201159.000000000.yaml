@@ -1,0 +1,6 @@
+kind: fixed
+body: Reject conflicting, zero or repeated upload attempt numbers before retrying or accepting a completed release. A later invocation cannot reset the retry count. Durable status reports evidence disagreement when the recorded counts drift.
+time: 2026-12-12T20:11:59Z
+custom:
+  Audience: Operators
+  Importance: Detailed

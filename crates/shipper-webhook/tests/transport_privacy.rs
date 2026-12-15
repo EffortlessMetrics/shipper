@@ -1,5 +1,7 @@
 //! Exercise real local transport failures, including every public error format.
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -191,35 +193,23 @@ async fn async_redirect_failure_does_not_disclose_location() {
     assert_private(&error, "redirect failure");
 }
 
-fn stalled_server() -> (WebhookConfig, thread::JoinHandle<()>) {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let cfg = config(private_url(server.server_addr()));
-    let worker = thread::spawn(move || {
-        let request = server
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .expect("webhook request");
-        thread::sleep(Duration::from_millis(1200));
-        drop(request);
-    });
-    (cfg, worker)
-}
-
 #[test]
 fn sync_timeout_keeps_classification_without_url() {
-    let (cfg, worker) = stalled_server();
+    let (addr, finish) = support::stalled_server();
+    let cfg = config(private_url(addr));
     let error = send_webhook(&cfg, &WebhookPayload::default()).unwrap_err();
-    worker.join().unwrap();
+    finish();
     assert_private(&error, "timeout");
 }
 
 #[tokio::test]
 async fn async_timeout_keeps_classification_without_url() {
-    let (cfg, worker) = stalled_server();
+    let (addr, finish) = support::stalled_server();
+    let cfg = config(private_url(addr));
     let error = send_webhook_async(&cfg, &WebhookPayload::default())
         .await
         .unwrap_err();
-    worker.join().unwrap();
+    finish();
     assert_private(&error, "timeout");
 }
 

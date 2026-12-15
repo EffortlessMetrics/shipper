@@ -1,0 +1,6 @@
+kind: fixed
+body: Recompute the release plan ID and verify the original preflight against a fresh checkout plan before requesting a new publishing token on resume.
+time: 2026-12-12T21:19:25Z
+custom:
+  Audience: Mixed
+  Importance: Headline

@@ -1,0 +1,6 @@
+kind: fixed
+body: Check both the API and the index before restarting an indexed upload after a permanent failure or an index-only reconciliation. Preserve numbered retry history across repairs.
+time: 2026-12-12T18:34:23Z
+custom:
+  Audience: Mixed
+  Importance: Headline

@@ -2,6 +2,21 @@
 
 One-page cheat sheet. For the full contract see [INVARIANTS.md](../INVARIANTS.md); for triage recipes see [inspect-a-stalled-run.md](../how-to/inspect-a-stalled-run.md).
 
+## Before the first run
+
+Keep release evidence out of Git. At the workspace root, add `/.shipper/` to
+`.gitignore` and commit the rule before preflight. If you use a custom
+directory inside the checkout, ignore that directory instead. In CI the
+rule must travel with the checkout. For the default path, check it with
+`git check-ignore -v .shipper/plan.txt` and confirm that
+`git status --porcelain` is empty. Review and commit the intended configuration
+in `.shipper.toml` without credentials.
+
+Preflight writes an event before it checks Git cleanliness. Even an
+untracked event file can make that check fail. Keep the checks enabled.
+Preserve ignored evidence outside the checkout before replacing a runner
+or cleaning a workspace.
+
 ## Authority order
 
 **`events.jsonl` > `state.json` > `receipt.json`**
@@ -23,6 +38,15 @@ sync remains best effort, and neither host/power-loss durability nor the separat
 encrypted helper path is covered by this replacement claim. See the precise
 [persistence boundary](../INVARIANTS.md#persistence-boundary-and-failure-model).
 
+## Encryption scope
+
+Ordinary execution writes plaintext evidence. When `--encrypt` or
+configuration enables encryption, `publish`, `resume`, `preflight`,
+`rehearse`, `yank`, and `remediate` refuse before changing execution
+evidence. `status --durable` can inspect encrypted state and receipts using
+the SDK loaders; this does not establish encrypted journal or resume support.
+An older run's encryption setting alone does not identify its artifact format.
+
 ## Per-file summary
 
 | File | Authority | Purpose | When written | Format |
@@ -30,7 +54,42 @@ encrypted helper path is covered by this replacement claim. See the precise
 | `events.jsonl` | **Truth** (append-only) | Every state transition with timestamp | Per event | JSONL (one event per line) |
 | `state.json` | Projection | Serialized `ExecutionState` for fast resume | Per package state change | JSON |
 | `receipt.json` | Summary | End-of-run audit artifact with evidence | Once, at run completion | JSON |
-| `lock` | — | Concurrent-publish guard and optional process-identity evidence | Held during the run | JSON-compatible `LockInfo` metadata plus optional process identity on supported Linux hosts; legacy text remains readable but cannot prove liveness |
+| `receipt.prior.<sha256>.json` | History | Exact bytes of a superseded receipt for audit | Before starting unfinished work or changing plans | JSON |
+| `lock` or `lock_<workspace hash>` | Owner metadata | Identify the current writer | On claim, removed only by the matching owner | JSON with an ownership identifier and optional Linux process identity. Legacy text cannot prove liveness. |
+| `lock.guard` | Directory OS lock | Serialize writers to the shared evidence directory, including different workspaces | Created on first use, retained after release | The handle holds the lock. The file can exist with no active publisher. |
+| `lock_<workspace hash>.guard` | Compatibility OS lock | Exclude older writers using an existing workspace key | Created for the selected workspace; existing guards are acquired together | Persistent sidecars are never removed, replaced or truncated. |
+
+Writers acquire `lock.guard` before claiming shared execution evidence.
+The workspace key only selects advisory JSON; it cannot create a
+second owner of the shared evidence. Relative, absolute and alias paths that
+reach the same guard inode share ownership. No absolute workspace path is
+persisted as a binding, so checkpoint transfer can use another checkout path.
+Use separate state directories for unrelated release evidence: serialization
+does not make another plan's retained evidence valid for the current plan.
+
+When predecessor liveness matters, recovery and durable observation inspect
+canonical owner records across all workspace keys in the directory. A single
+retained predecessor remains evidence after a checkpoint moves to another
+checkout; a missing current-key record does
+not erase it. Multiple retained records refuse as ambiguous. Guard files,
+temporary files and alternate registry directories named `lock` or
+`lock_<16 hex>` are not owner records. Directory aliases follow the same rule.
+A directory occupying the selected metadata target still refuses acquisition;
+metadata inspection and read errors also refuse. Existing legacy guards remain
+reserved even when their corresponding name is a child directory.
+Only after retained-state admission does
+the new owner write its selected-key record and retire the unchanged predecessor
+at the old key. A transfer failure stops before external effects; preserve any
+remaining records for inspection. Existing unknown-liveness and retry-history
+requirements still apply.
+
+Before upgrading a shared state directory, stop all older writers. Acquisition
+also reserves the selected workspace guard and every existing workspace guard,
+so an already held legacy guard refuses even `--force`. Those guards stay held
+until release. An older binary can still create a previously unused workspace
+key after discovery; concurrent mixed-version writing is unsupported. Leave all
+guard files in place. A timeout alone cannot authorize replacing an old lock.
+See [recovery and liveness](../release/0.5.0-migration.md#recovery-and-liveness).
 
 Additional evidence artifacts may appear when the related command or workflow
 runs:
@@ -160,6 +219,18 @@ evidence) remains fail-closed. The public raw-event API therefore includes the
 `ExecutionStopped` event variant and its `ControlledStopReason`; exhaustive
 consumers must handle that compatibility surface.
 
+The stop marker must remain the last authoritative event. Ordinary
+preflight takes the writer guard and puts its diagnostics in a separate
+`preflight-only-<session>.events.jsonl` file when publication evidence
+exists, including a rehearsal cleanup hold recorded only in the journal.
+This applies to the CLI and the default library entry points.
+Explicit `preflight --preflight-only` always uses a separate audit.
+Rehearsal refuses to replace the lock record of a stopped or unfinished
+execution. It also refuses if state, reconciliation or a receipt remains
+without execution history. Use a separate state directory for rehearsal
+and inspect the retained run before continuing. Never trim events
+to turn a refusal into a resumable stop.
+
 `package_cleanup_incomplete` carries a `message` and a package key. It is an
 absorbing local hold for this state directory, independent of plan membership,
 registry reconciliation, attempt ceiling, or lock-holder liveness. It can also
@@ -176,7 +247,11 @@ clean retains its ordinary corrupt-artifact recovery behavior.
 
 For a multi-registry `clean`, Shipper acquires ownership and checks the base
 state directory and every selected registry directory before deleting state,
-events, receipts, reconciliation reports or caches anywhere in that selection.
+events, receipts or reconciliation reports anywhere in that selection.
+This includes a registry named `cache`. Clean preserves sparse-index data,
+unrelated files and guard files. It reserves each directory without replacing
+the prior publisher record. A successful forced cleanup retires the original
+record only if its bytes still match after the deletion pass.
 A recognized cleanup hold or an unavailable ownership key in any selected
 directory refuses the whole deletion pass, including with `--force` or
 `--keep-receipt`. All acquired owners remain held through the deletion pass.
@@ -238,9 +313,12 @@ persistence fallback can retain the observed attempt end instead. These
 wall-clock fields need not increase, and rebuilt `updated_at` can precede
 `created_at`.
 
-`plan_id` binds the registry API base and ordered package names/versions. It
-does not bind source bytes, workspace path, or a unique execution. Resume uses
-it as one guard, not as provenance for the checkout restored by an operator.
+`plan_id` binds the registry API base and ordered package names/versions.
+Publish and resume also compare the retained Cargo registry name, API base
+and effective index before reusing state. Even `--force-resume` cannot
+redirect a retry. Restore the original registry settings and preserve the
+evidence if this check fails. Neither check establishes source bytes,
+workspace path or execution identity for a restored checkout.
 
 Affirmative lock-holder liveness currently depends on Linux `/proc` process
 identity. Unsupported platforms, legacy locks, missing/corrupt locks, and
@@ -262,6 +340,26 @@ Per-attempt recovery fields are under `.attempt_history[]`, keyed by:
 - `attempt`, `max_attempts`
 - `started_at`, `ended_at`
 - `error_class`, `next_attempt_at`, `redacted_message`
+
+### Receipt history
+
+When the previous run ended in partial failure, a new publish or resume
+preserves the previous `receipt.json` as `receipt.prior.<sha256>.json`.
+The lowercase digest covers the original bytes. Shipper also preserves a
+success receipt this way when an admitted plan changes, even if all
+packages in the new plan are complete. Replaying the same fully completed
+plan leaves its success receipt in place until a new receipt is ready.
+
+Use these files for audit only. A controlled stop has no active receipt.
+History never authorizes another upload. Keep it with the protected state
+directory when collecting evidence. `shipper clean` leaves history in place,
+including when it removes the active receipt.
+
+This transition requires a local filesystem with hard links in the state
+directory. An occupied history path or a failed link stops the invocation
+before an upload. If both names remain after an interruption, preserve them
+and inspect the journal before recovery. Never promote a historical receipt
+to `receipt.json` to manufacture completion.
 
 ### `receipt.json`
 

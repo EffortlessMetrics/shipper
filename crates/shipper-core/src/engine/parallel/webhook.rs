@@ -77,7 +77,7 @@ impl WebhookClient {
 }
 
 /// Send a webhook event if webhooks are configured.
-pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent) {
+pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent, suppress_warnings: bool) {
     if config.url.trim().is_empty() {
         return;
     }
@@ -85,7 +85,9 @@ pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent) {
     let client = match WebhookClient::new(config) {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("[warn] failed to build webhook client: {:#}", e);
+            if !suppress_warnings {
+                eprintln!("[warn] failed to build webhook client: {:#}", e);
+            }
             return;
         }
     };
@@ -100,7 +102,9 @@ pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent) {
             event,
         };
 
-        if let Err(e) = shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload)) {
+        if let Err(e) = shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload))
+            && !suppress_warnings
+        {
             eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
         }
     });
@@ -307,13 +311,13 @@ mod tests {
     #[test]
     fn maybe_send_event_returns_early_on_empty_url() {
         let cfg = sample_config("");
-        maybe_send_event(&cfg, started_event());
+        maybe_send_event(&cfg, started_event(), false);
     }
 
     #[test]
     fn maybe_send_event_returns_early_on_whitespace_url() {
         let cfg = sample_config("  \t");
-        maybe_send_event(&cfg, failed_event());
+        maybe_send_event(&cfg, failed_event(), false);
     }
 
     #[test]

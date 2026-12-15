@@ -1,13 +1,16 @@
 //! Owned file locking for cooperating Shipper processes.
 //!
-//! A persistent sidecar holds the operating-system lock; the separate JSON
-//! record retains compatible PID, hostname, timestamp, and plan metadata.
+//! The persistent `lock.guard` sidecar owns the entire state directory, even
+//! for different workspaces. Existing workspace sidecars remain locked for
+//! compatibility; the separate JSON record retains compatible PID, hostname,
+//! timestamp, and plan metadata.
 //! Neither age nor removing the JSON record transfers ownership. The guard
 //! sidecar must never be removed while this state directory is in use.
 //!
 //! This is a local filesystem coordination primitive exposed as
 //! `shipper_core::lock`. It does not provide distributed locking or protect
-//! against old binaries that do not participate in the sidecar protocol.
+//! against old binaries that create a new workspace key after acquisition.
+//! Quiesce all old writers before upgrading a shared state directory.
 //!
 //! # Example
 //!
@@ -39,6 +42,8 @@ use serde::{Deserialize, Serialize};
 
 mod ownership;
 
+#[doc(hidden)]
+pub use ownership::CleanupReservation;
 pub use ownership::LockFile;
 pub(crate) use ownership::LockReservation;
 
@@ -258,21 +263,7 @@ pub(crate) fn parse_process_start_ticks(stat: &str) -> Result<u64> {
 }
 
 pub(crate) fn read_lock_contents(path: &Path) -> Result<LockContents> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(LockContents::Missing);
-        }
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to read lock file {}", path.display()));
-        }
-    };
-
-    Ok(match serde_json::from_str(&content) {
-        Ok(info) => LockContents::Present(info),
-        Err(_) => LockContents::Corrupt,
-    })
+    ownership::read_directory_lock_contents(path)
 }
 
 /// Read lock info from a specific path
@@ -288,7 +279,8 @@ fn read_lock_record_from_path(path: &Path) -> Result<LockRecord> {
     Ok(record)
 }
 
-/// Get the lock file path for a state directory and optional workspace root
+/// Get the advisory JSON path for a state directory and optional workspace root.
+/// OS ownership covers the whole state directory regardless of this key.
 pub fn lock_path(state_dir: &Path, workspace_root: Option<&Path>) -> PathBuf {
     if let Some(root) = workspace_root {
         use std::collections::hash_map::DefaultHasher;
@@ -728,16 +720,17 @@ mod tests {
     }
 
     #[test]
-    fn multiple_locks_different_workspace_roots() {
+    fn different_workspaces_share_directory_ownership_but_keep_advisory_paths() {
         let td = tempdir().expect("tempdir");
         let root_a = td.path().join("a");
         let root_b = td.path().join("b");
         let lock_a = LockFile::acquire(td.path(), Some(&root_a)).expect("acquire a");
-        let lock_b = LockFile::acquire(td.path(), Some(&root_b)).expect("acquire b");
+        assert!(LockFile::acquire(td.path(), Some(&root_b)).is_err());
         assert!(LockFile::is_locked(td.path(), Some(&root_a)).expect("locked a"));
-        assert!(LockFile::is_locked(td.path(), Some(&root_b)).expect("locked b"));
+        assert!(!LockFile::is_locked(td.path(), Some(&root_b)).expect("no b metadata"));
         drop(lock_a);
         assert!(!LockFile::is_locked(td.path(), Some(&root_a)).expect("unlocked a"));
+        let lock_b = LockFile::acquire(td.path(), Some(&root_b)).expect("acquire b after a");
         assert!(LockFile::is_locked(td.path(), Some(&root_b)).expect("still locked b"));
         drop(lock_b);
     }
@@ -1274,23 +1267,25 @@ mod edge_case_tests {
 
     #[test]
     #[serial_test::serial]
-    fn workspace_keys_have_independent_owned_guards() {
+    fn workspace_keys_cannot_bypass_directory_ownership_when_metadata_is_missing() {
         let td = tempdir().expect("tempdir");
         let root_a = td.path().join("ws-a");
         let root_b = td.path().join("ws-b");
         let lock_a = LockFile::acquire(td.path(), Some(&root_a)).unwrap();
         fs::remove_file(lock_path(td.path(), Some(&root_a))).unwrap();
-        assert!(
-            LockFile::acquire_with_timeout_and_force(
-                td.path(),
-                Some(&root_a),
-                Duration::ZERO,
-                true
-            )
-            .is_err()
-        );
-        let lock_b = LockFile::acquire(td.path(), Some(&root_b)).unwrap();
+        for root in [&root_a, &root_b] {
+            assert!(
+                LockFile::acquire_with_timeout_and_force(
+                    td.path(),
+                    Some(root),
+                    Duration::ZERO,
+                    true
+                )
+                .is_err()
+            );
+        }
         lock_a.release().unwrap();
+        let lock_b = LockFile::acquire(td.path(), Some(&root_b)).unwrap();
         assert!(LockFile::acquire(td.path(), Some(&root_b)).is_err());
         drop(lock_b);
     }

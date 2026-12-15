@@ -141,7 +141,7 @@ impl HttpRegistryClient {
 
     /// Check if a crate exists in the registry
     pub fn crate_exists(&self, name: &str) -> Result<bool> {
-        let url = format!("{}/api/v1/crates/{}", self.base_url, name);
+        let url = crate_url(&self.base_url, name);
 
         let response = self
             .http_client()?
@@ -158,7 +158,7 @@ impl HttpRegistryClient {
 
     /// Check if a specific version of a crate exists
     pub fn version_exists(&self, name: &str, version: &str) -> Result<bool> {
-        let url = format!("{}/api/v1/crates/{}/{}", self.base_url, name, version);
+        let url = version_url(&self.base_url, name, version);
 
         let response = self
             .http_client()?
@@ -175,7 +175,7 @@ impl HttpRegistryClient {
 
     /// Get crate information
     pub fn get_crate_info(&self, name: &str) -> Result<Option<CrateInfo>> {
-        let url = format!("{}/api/v1/crates/{}", self.base_url, name);
+        let url = crate_url(&self.base_url, name);
 
         let response = self
             .http_client()?
@@ -210,7 +210,7 @@ impl HttpRegistryClient {
         name: &str,
         token: Option<&str>,
     ) -> Result<Option<OwnersResponse>> {
-        let url = format!("{}/api/v1/crates/{}/owners", self.base_url, name);
+        let url = owners_url(&self.base_url, name);
         let mut request = self.http_client()?.get(&url);
         if let Some(token) = token {
             request = request.header("Authorization", token);
@@ -367,6 +367,18 @@ impl HttpRegistryClient {
     }
 }
 
+fn crate_url(base: &str, name: &str) -> String {
+    format!("{base}/api/v1/crates/{name}")
+}
+
+fn version_url(base: &str, name: &str, version: &str) -> String {
+    format!("{base}/api/v1/crates/{name}/{version}")
+}
+
+fn owners_url(base: &str, name: &str) -> String {
+    format!("{base}/api/v1/crates/{name}/owners")
+}
+
 fn build_client(
     timeout: Duration,
     resolved_hosts: &[(&str, &[SocketAddr])],
@@ -391,7 +403,9 @@ fn redacted_base_url(value: &str) -> String {
     let _ = url.set_password(None);
     url.set_query(None);
     url.set_fragment(None);
-    url.to_string()
+    // Keep the same display convention as a validated client, including
+    // when a DNS failure prevented construction. Requests still fail closed.
+    url.as_str().trim_end_matches('/').to_owned()
 }
 
 /// Crate information from the registry
@@ -477,8 +491,10 @@ mod tests {
 
     #[test]
     fn invalid_destination_fails_before_any_credentialed_request() {
-        let client = HttpRegistryClient::new("https://user:fixture-secret@registry.example");
-        assert!(!client.base_url().contains("fixture-secret"));
+        let client = HttpRegistryClient::new(
+            "https://user:fixture-secret@registry.example///?token=hidden#fragment",
+        );
+        assert_eq!(client.base_url(), "https://registry.example");
         let error = client.list_owners("demo", "fixture-token").unwrap_err();
 
         assert!(!error.to_string().contains("fixture-secret"));
@@ -569,7 +585,7 @@ mod tests {
 
     #[test]
     fn client_with_timeout() {
-        let client = HttpRegistryClient::crates_io().with_timeout(Duration::from_mins(1));
+        let client = test_client("https://127.0.0.1").with_timeout(Duration::from_mins(1));
         assert_eq!(client.timeout, Duration::from_mins(1));
     }
 
@@ -725,26 +741,26 @@ mod tests {
 
     #[test]
     fn url_multiple_trailing_slashes_stripped() {
-        let client = test_client("https://example.com///");
-        assert_eq!(client.base_url(), "https://example.com");
+        let client = test_client("https://127.0.0.1///");
+        assert_eq!(client.base_url(), "https://127.0.0.1");
     }
 
     #[test]
     fn url_no_trailing_slash_unchanged() {
-        let client = test_client("https://example.com");
-        assert_eq!(client.base_url(), "https://example.com");
+        let client = test_client("https://127.0.0.1");
+        assert_eq!(client.base_url(), "https://127.0.0.1");
     }
 
     #[test]
     fn default_timeout_is_30s() {
-        let client = HttpRegistryClient::crates_io();
+        let client = test_client("https://127.0.0.1");
         assert_eq!(client.timeout, Duration::from_secs(DEFAULT_TIMEOUT_SECS));
     }
 
     #[test]
     fn with_cache_dir_sets_cache() {
         let td = tempfile::tempdir().expect("tempdir");
-        let client = HttpRegistryClient::crates_io().with_cache_dir(td.path().to_path_buf());
+        let client = test_client("https://127.0.0.1").with_cache_dir(td.path().to_path_buf());
         assert_eq!(client.cache_dir, Some(td.path().to_path_buf()));
     }
 
@@ -1115,17 +1131,16 @@ mod tests {
 
     #[test]
     fn timeout_triggers_on_slow_server() {
-        let (server, base) = mock_server();
-        let handle = std::thread::spawn(move || {
-            let req = server.recv().expect("req");
-            // Sleep longer than the client timeout
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = req.respond(tiny_http::Response::from_string("{}"));
-        });
+        let (base, finish) = crate::test_server::stalled_server("/api/v1/crates/slow");
         let client = test_client(&base).with_timeout(Duration::from_millis(200));
-        let result = client.crate_exists("slow");
-        assert!(result.is_err());
-        handle.join().expect("join");
+        let error = client.crate_exists("slow").expect_err("expected timeout");
+        finish();
+        assert!(
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout),
+            "{error:#}"
+        );
     }
 
     // ── connection error ─────────────────────────────────────────────
@@ -1316,34 +1331,26 @@ mod tests {
 
     #[test]
     fn snapshot_url_construction_crate() {
-        let client = test_client("https://crates.io");
-        let url = format!("{}/api/v1/crates/{}", client.base_url(), "my-crate");
+        let url = crate_url(CRATES_IO_API, "my-crate");
         insta::assert_snapshot!("url_crate", url);
     }
 
     #[test]
     fn snapshot_url_construction_version() {
-        let client = test_client("https://crates.io");
-        let url = format!(
-            "{}/api/v1/crates/{}/{}",
-            client.base_url(),
-            "my-crate",
-            "1.2.3"
-        );
+        let url = version_url(CRATES_IO_API, "my-crate", "1.2.3");
         insta::assert_snapshot!("url_version", url);
     }
 
     #[test]
     fn snapshot_url_construction_owners() {
-        let client = test_client("https://crates.io");
-        let url = format!("{}/api/v1/crates/{}/owners", client.base_url(), "my-crate");
+        let url = owners_url(CRATES_IO_API, "my-crate");
         insta::assert_snapshot!("url_owners", url);
     }
 
     #[test]
     fn snapshot_url_construction_custom_registry() {
         let client = test_client("https://127.0.0.1/");
-        let url = format!("{}/api/v1/crates/{}", client.base_url(), "private-lib");
+        let url = crate_url(client.base_url(), "private-lib");
         insta::assert_snapshot!("url_custom_registry", url);
     }
 
@@ -1476,9 +1483,8 @@ mod tests {
             fn version_string_in_url_construction(
                 version in version_strategy(),
             ) {
-                let client = test_client("https://example.com");
                 let expected = format!("https://example.com/api/v1/crates/test-crate/{version}");
-                let url = format!("{}/api/v1/crates/{}/{}", client.base_url(), "test-crate", version);
+                let url = version_url("https://example.com", "test-crate", &version);
                 prop_assert_eq!(url, expected);
             }
 

@@ -1,0 +1,6 @@
+kind: fixed
+body: Reject incomplete or extended tagged approval records before resuming a release, matching the finalization checks.
+time: 2026-12-14T17:06:10Z
+custom:
+  Audience: Operators
+  Importance: Detailed

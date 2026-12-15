@@ -59,6 +59,49 @@ fn unknown() -> EventType {
     }
 }
 
+#[test]
+fn prior_state_absence_requires_paired_probe_and_later_numbered_failure() {
+    let key = "a@1.0.0";
+    let probe = |package| {
+        event(
+            package,
+            EventType::PublishReconciling {
+                method: ReadinessMethod::Index,
+            },
+        )
+    };
+    let supersedes = |events: Vec<PublishEvent>| {
+        let mut log = EventLog::new();
+        for event in events {
+            log.record(event);
+        }
+        newer_retry_failed(&log, key, 2)
+    };
+    let call = event(key, attempted());
+    let failure = retryable(key);
+    assert!(supersedes(vec![
+        probe(key),
+        probe("b@1.0.0"),
+        absent(key),
+        call.clone(),
+        failure.clone()
+    ]));
+    for prefix in [
+        vec![absent(key)],
+        vec![probe("b@1.0.0"), absent(key)],
+        vec![probe(key), event(key, unknown()), absent(key)],
+        vec![probe(key), event(key, unknown())],
+        vec![probe(key), absent(key), probe(key)],
+    ] {
+        let mut events = prefix;
+        events.extend([call.clone(), failure.clone()]);
+        assert!(!supersedes(events));
+    }
+    assert!(!supersedes(vec![probe(key), absent(key), failure.clone()]));
+    assert!(!supersedes(vec![probe(key), absent(key), call.clone()]));
+    assert!(!supersedes(vec![probe(key), call, absent(key), failure]));
+}
+
 fn detects(events: Vec<PublishEvent>) -> Result<bool> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("events.jsonl");

@@ -510,6 +510,7 @@ fn event_emission_full_lifecycle_with_preflight() {
     log.record(PublishEvent {
         timestamp: Utc::now(),
         event_type: EventType::PreflightWorkspaceVerify {
+            status: shipper::types::PreflightCheckStatus::Passed,
             passed: true,
             output: "3 publishable crates found".to_string(),
         },
@@ -2576,7 +2577,7 @@ fn registry_multi_crate_ownership_check_mock() {
     let addr = server.server_addr().to_ip().expect("addr");
     let api_base = format!("http://{}:{}", addr.ip(), addr.port());
 
-    // Handler responds: first crate owned, second crate forbidden (not owned)
+    // A public owners response and a forbidden response both leave authority unknown.
     let handler = std::thread::spawn(move || {
         // First request: owned crate
         if let Ok(req) = server.recv() {
@@ -2598,11 +2599,11 @@ fn registry_multi_crate_ownership_check_mock() {
     };
     let client = rehearsal_registry_client(reg).expect("client");
 
-    // First crate: ownership verified
+    // First crate: enumeration does not establish token authority.
     let owned = client
         .verify_ownership("my-crate", "valid-token")
         .expect("verify first");
-    assert!(owned, "first crate should be owned");
+    assert!(!owned, "public owners must not prove credential authority");
 
     // Second crate: ownership denied
     let not_owned = client

@@ -49,7 +49,9 @@ mod tests {
             is_new_crate,
             auth_type: None,
             ownership_verified: false,
+            owners_query_status: crate::types::PreflightCheckStatus::Unknown,
             dry_run_passed: true,
+            dry_run_status: crate::types::PreflightCheckStatus::Passed,
             dry_run_output: None,
         }
     }

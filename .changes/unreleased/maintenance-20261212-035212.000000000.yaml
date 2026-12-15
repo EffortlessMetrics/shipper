@@ -1,0 +1,7 @@
+kind: maintenance
+body: Add a manual swarm check that runs each candidate archive on its native host, exercises Cargo pipe cleanup and verifies all four receipts together.
+time: 2026-12-12T03:52:12Z
+custom:
+  Audience: Maintainers
+  Importance: Maintenance
+  PR: 501

@@ -1,6 +1,6 @@
 # ripr — advisory PR-time exposure lane (#182).
 #
-# ripr is static mutation-exposure analysis: it reads a PR diff and reports
+# ripr is static mutation-exposure analysis: it inspects the checkout and reports
 # whether existing tests appear to observe the changed behavior through a
 # meaningful oracle. It does not run mutants; mutation testing remains the
 # runtime backstop and lives in mutation.yml (nightly + label-gated).
@@ -38,17 +38,18 @@ permissions:
 jobs:
   ripr-pilot:
     name: ripr pilot (advisory)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.repository != 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on:
       group: em-ci-small
       labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]
     # Belt-and-braces: even if ripr exits non-zero, the workflow itself
     # succeeds. Findings live in the uploaded artifact, not the status.
     continue-on-error: true
-    steps:
+    timeout-minutes: 30
+    steps: &ripr_steps
       - uses: actions/checkout@v7.0.1
         with:
-          # Full history so ripr can compute the diff against the PR base.
+          # Keep the PR base available. The pinned pilot analyzes the checkout.
           fetch-depth: 0
 
       - name: Install Rust
@@ -60,9 +61,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-ripr-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-ripr-
+          key: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-
 
       - name: Install ripr (pinned)
         # Pinned to the current release at PR time; bump deliberately when
@@ -71,7 +71,23 @@ jobs:
         run: cargo install ripr --locked --version 0.5.0
 
       - name: cargo xtask ripr-pr (advisory)
-        run: cargo xtask ripr-pr --base origin/main
+        run: cargo xtask ripr-pr --base origin/main --timeout-ms 450000
+
+      - name: Verify complete repository analysis
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("target/ripr/pilot")
+          summary = json.loads((root / "pilot-summary.json").read_text())
+          if (summary.get("tool"), summary.get("scope"), summary.get("status")) != ("ripr", "repo", "complete"):
+              raise SystemExit("Missing or partial repository analysis. Inspect the advisory artifact.")
+          for ext in ("json", "md"):
+              native = (root / f"pilot-summary.{ext}").read_bytes()
+              if not native or native != Path(f"target/policy/ripr-report.{ext}").read_bytes():
+                  raise SystemExit(f"Pilot summary and projection disagree for {ext}")
+          print("Verified complete ripr repository report and both projections")
+          PY
 
       - name: Upload ripr artifacts
         if: always()
@@ -82,7 +98,15 @@ jobs:
           # under `target/policy/ripr-report.*` so the artifact carries the
           # same shape `cargo xtask policy-report` expects.
           path: |
-            target/ripr/
+            target/ripr/pilot/
             target/policy/ripr-report.*
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 30
+
+  ripr-pilot-hosted:
+    name: ripr pilot (advisory) (GitHub-hosted)
+    if: github.repository == 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    timeout-minutes: 30
+    steps: *ripr_steps

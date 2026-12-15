@@ -671,6 +671,7 @@ fn event_types_serialize_correctly() {
         PublishEvent {
             timestamp: Utc::now(),
             event_type: EventType::PreflightWorkspaceVerify {
+                status: crate::types::PreflightCheckStatus::Passed,
                 passed: true,
                 output: "dry-run output".to_string(),
             },
@@ -810,6 +811,7 @@ fn index_readiness_events_roundtrip() {
 fn preflight_ownership_check_roundtrip() {
     let event = make_event(
         EventType::PreflightOwnershipCheck {
+            owners_query_status: crate::types::PreflightCheckStatus::Passed,
             crate_name: "my-crate".to_string(),
             verified: true,
         },
@@ -1162,6 +1164,7 @@ fn snapshot_readiness_started_event_yaml() {
 fn snapshot_preflight_ownership_check_yaml() {
     let event = fixed_event(
         EventType::PreflightOwnershipCheck {
+            owners_query_status: crate::types::PreflightCheckStatus::Passed,
             crate_name: "my-crate".to_string(),
             verified: true,
         },
@@ -1798,6 +1801,7 @@ fn roundtrip_preflight_started_preserves_all_fields() {
 fn roundtrip_preflight_workspace_verify_preserves_all_fields() {
     let event = fixed_event(
         EventType::PreflightWorkspaceVerify {
+            status: crate::types::PreflightCheckStatus::Failed,
             passed: false,
             output: "error[E0433]: failed to resolve".to_string(),
         },
@@ -1806,7 +1810,7 @@ fn roundtrip_preflight_workspace_verify_preserves_all_fields() {
     let json = serde_json::to_string(&event).expect("serialize");
     let parsed: PublishEvent = serde_json::from_str(&json).expect("deserialize");
     match &parsed.event_type {
-        EventType::PreflightWorkspaceVerify { passed, output } => {
+        EventType::PreflightWorkspaceVerify { passed, output, .. } => {
             assert!(!passed);
             assert_eq!(output, "error[E0433]: failed to resolve");
         }
@@ -2028,6 +2032,7 @@ fn snapshot_preflight_started_debug() {
 fn snapshot_preflight_workspace_verify_debug() {
     let event = fixed_event(
         EventType::PreflightWorkspaceVerify {
+            status: crate::types::PreflightCheckStatus::Passed,
             passed: true,
             output: "dry-run successful".to_string(),
         },
@@ -2146,6 +2151,7 @@ fn snapshot_full_publish_lifecycle_debug() {
         fixed_event(EventType::PreflightStarted, "workspace"),
         fixed_event(
             EventType::PreflightWorkspaceVerify {
+                status: crate::types::PreflightCheckStatus::Passed,
                 passed: true,
                 output: "ok".to_string(),
             },

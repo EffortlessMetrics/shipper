@@ -3,14 +3,16 @@
 //! These tests describe the expected behavior of `shipper doctor` in various
 //! scenarios using Given-When-Then style documentation.
 
+#[path = "support/registry.rs"]
+mod registry;
+
+use registry::TestRegistry;
 use std::fs;
 use std::path::Path;
-use std::thread;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::tempdir;
-use tiny_http::{Header, Response, Server, StatusCode};
 
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -51,35 +53,8 @@ fn loopback_shipper_cmd() -> Command {
     command
 }
 
-struct TestRegistry {
-    base_url: String,
-    handle: thread::JoinHandle<()>,
-}
-
-impl TestRegistry {
-    fn join(self) {
-        self.handle.join().expect("join server");
-    }
-}
-
 fn spawn_registry(expected_requests: usize) -> TestRegistry {
-    let server = Server::http("127.0.0.1:0").expect("server");
-    let base_url = format!("http://{}", server.server_addr());
-    let handle = thread::spawn(move || {
-        for _ in 0..expected_requests {
-            let req = match server.recv_timeout(std::time::Duration::from_secs(30)) {
-                Ok(Some(r)) => r,
-                _ => break,
-            };
-            let resp = Response::from_string(r#"{"crate":{"id":"serde"}}"#)
-                .with_status_code(StatusCode(200))
-                .with_header(
-                    Header::from_bytes("Content-Type", "application/json").expect("header"),
-                );
-            req.respond(resp).expect("respond");
-        }
-    });
-    TestRegistry { base_url, handle }
+    TestRegistry::new(vec![200], expected_requests, r#"{"crate":{"id":"serde"}}"#)
 }
 
 // ============================================================================
@@ -368,11 +343,17 @@ mod without_workspace {
     // consumer counting blockers must not see it multiplied by N.
     #[test]
     fn given_multiple_registries_when_running_doctor_json_then_workspace_finding_is_not_repeated() {
+        // Only explicit selection opts both named targets into loopback.
+        check_workspace_finding(&["--all-registries"], false);
+        check_workspace_finding(&["--registries", "alpha,beta"], true);
+    }
+
+    fn check_workspace_finding(selection: &[&str], reachable: bool) {
         // Given: A directory with no workspace manifest and two registries
         let td = tempdir().expect("tempdir");
         fs::create_dir_all(td.path().join("cargo-home")).expect("mkdir");
 
-        let registry = spawn_registry(2);
+        let registry = spawn_registry(if reachable { 2 } else { 0 });
         write_file(
             &td.path().join(".shipper.toml"),
             &format!(
@@ -395,7 +376,7 @@ index_base = "{base}"
         let mut cmd = loopback_shipper_cmd();
         cmd.arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
-            .arg("--all-registries")
+            .args(selection)
             .arg("--format")
             .arg("json")
             .arg("doctor")
@@ -430,6 +411,8 @@ index_base = "{base}"
                 .iter()
                 .filter_map(|finding| finding["id"].as_str())
                 .collect();
+            assert_eq!(report["connectivity"]["registry_reachable"], reachable);
+            assert_eq!(ids.contains(&"registry-unreachable"), !reachable);
             assert!(
                 !ids.contains(&"workspace-plan-unavailable"),
                 "workspace finding leaked into a registry report: {ids:?}"
@@ -449,7 +432,10 @@ index_base = "{base}"
         let td = tempdir().expect("tempdir");
         fs::create_dir_all(td.path().join("cargo-home")).expect("mkdir");
 
-        let registry = spawn_registry(2);
+        // A wildcard selection does not grant loopback access to every
+        // configured registry. Keep those diagnostics separate from the
+        // single run-level workspace finding.
+        let registry = spawn_registry(0);
         write_file(
             &td.path().join(".shipper.toml"),
             &format!(
@@ -480,6 +466,14 @@ index_base = "{base}"
 
         let output = cmd.assert().success().get_output().stdout.clone();
         let stdout = String::from_utf8_lossy(&output);
+        assert_eq!(
+            stdout
+                .lines()
+                .filter(|line| *line == "registry_reachable: false")
+                .count(),
+            2,
+            "{stdout}"
+        );
 
         // Then: Two diagnostic blocks, each noting the missing plan in its
         // header, but exactly one `workspace-plan-unavailable` finding.
