@@ -1093,53 +1093,69 @@ fn clean_no_state_dir_snapshot() {
 // 8. Completion command
 // ===========================================================================
 
-#[test]
-fn completion_bash_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "bash"])
-        .output()
-        .expect("failed to run");
+const COMPLETION_SHELLS: [(&str, &str); 5] = [
+    ("bash", "_shipper()"),
+    ("elvish", "arg-completer[shipper]"),
+    ("fish", "complete -c shipper"),
+    (
+        "powershell",
+        "Register-ArgumentCompleter -Native -CommandName 'shipper'",
+    ),
+    ("zsh", "#compdef shipper"),
+];
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "bash completion should produce non-empty output"
-    );
-    assert!(
-        stdout.contains("shipper"),
-        "bash completion should reference 'shipper'"
-    );
+#[test]
+fn completion_closed_output_reports_a_write_error_without_panicking() {
+    for (shell, _) in COMPLETION_SHELLS {
+        // Close the reader before spawning so even a small script fails
+        // deterministically. This also works without a Unix /dev/full.
+        let (reader, writer) = std::io::pipe().expect("output pipe");
+        drop(reader);
+        let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+            .args(["completion", shell, "--quiet"])
+            .stdout(writer)
+            .output()
+            .expect("run completion with a closed consumer");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{shell}: {stderr}");
+        assert!(
+            stderr.contains("failed to write shell completion"),
+            "{shell}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{shell}: {stderr}");
+    }
 }
 
 #[test]
-fn completion_powershell_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "powershell"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "powershell completion should produce non-empty output"
-    );
-}
-
-#[test]
-fn completion_zsh_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "zsh"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "zsh completion should produce non-empty output"
-    );
+#[serial_test::serial]
+fn completion_scripts_are_workspace_free_and_machine_clean_even_in_quiet_mode() {
+    let td = tempdir().expect("tempdir");
+    for (shell, registration) in COMPLETION_SHELLS {
+        let generate = |flags: &[&str]| {
+            let output = shipper_cmd()
+                .current_dir(td.path())
+                .env("CARGO_REGISTRY_TOKEN", "completion-sentinel")
+                .args(["completion", shell])
+                .args(flags)
+                .output()
+                .expect("generate completion");
+            assert!(output.status.success(), "{shell}");
+            assert!(output.stderr.is_empty(), "{shell}");
+            String::from_utf8(output.stdout).expect("script")
+        };
+        let script = generate(&[]);
+        assert!(script.contains(registration), "{shell} registration");
+        assert!(
+            script.contains("remediate") && script.contains("azure-devops"),
+            "{shell}"
+        );
+        assert!(!script.contains("completion-sentinel"));
+        assert!(
+            script == generate(&["--quiet", "--format", "json"]),
+            "{shell} output changed"
+        );
+    }
+    assert_eq!(fs::read_dir(td.path()).unwrap().count(), 0);
 }
 
 // ===========================================================================
@@ -1647,44 +1663,6 @@ fn inspect_events_empty_snapshot() {
 
     let stdout = String::from_utf8(output).expect("utf8");
     assert_snapshot!("inspect_events_empty", normalize_output(&stdout));
-}
-
-// ===========================================================================
-// 19. Completion — fish and elvish shells
-// ===========================================================================
-
-#[test]
-fn completion_fish_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "fish"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "fish completion should produce non-empty output"
-    );
-    assert!(
-        stdout.contains("shipper"),
-        "fish completion should reference 'shipper'"
-    );
-}
-
-#[test]
-fn completion_elvish_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "elvish"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "elvish completion should produce non-empty output"
-    );
 }
 
 // ===========================================================================

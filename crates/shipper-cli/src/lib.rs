@@ -1167,16 +1167,14 @@ EXAMPLES:
     #[command(long_about = "\
 Generate a shell completion script on stdout.
 
-Supported shells: bash, elvish, fish, powershell, zsh. The script is
-printed, never installed — redirect it to wherever your shell loads
-completions from.
+Choose bash, elvish, fish, powershell or zsh. No workspace is needed.
+Shipper writes the script to stdout. Use a new file and check the exit
+status before installing it. A failed write can leave a partial script.
 
 EXAMPLES:
-    # Bash, for the current user:
-    shipper completion bash > ~/.local/share/bash-completion/completions/shipper
-
-    # Zsh, into a directory already on $fpath:
-    shipper completion zsh > \"${fpath[1]}/_shipper\"
+    # Run in an empty directory with the matching shell installed.
+    shipper completion bash > shipper.bash && bash -n shipper.bash
+    shipper completion zsh > _shipper && zsh -n _shipper
 ")]
     Completion {
         /// Shell to generate completions for.
@@ -7051,13 +7049,16 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
 }
 
 fn run_completion(shell: &Shell) -> Result<()> {
-    clap_complete::generate(
-        *shell,
-        &mut Cli::command(),
-        "shipper",
-        &mut std::io::stdout(),
-    );
-    Ok(())
+    // The script is bounded by the CLI definition. Even try_generate in
+    // clap_complete 4.6.12 can panic on a failed Fish helper write, so only
+    // give the generator an in-memory writer and own the fallible I/O here.
+    let mut script = Vec::new();
+    clap_complete::generate(*shell, &mut Cli::command(), "shipper", &mut script);
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(&script)
+        .and_then(|()| output.flush())
+        .context("failed to write shell completion script")
 }
 
 #[cfg(test)]
