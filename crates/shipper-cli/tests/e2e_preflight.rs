@@ -427,6 +427,78 @@ fn preflight_strict_ownership_fails_without_token() {
         .stderr(contains("must use https"));
 }
 
+#[test]
+fn preflight_failure_points_to_selected_workspace_and_audit_kind() {
+    for (isolated, retained) in [(false, false), (false, true), (true, false)] {
+        let td = tempdir().expect("tempdir");
+        let root = td.path().join("release workspace");
+        create_simple_workspace(&root);
+        let state = root.join("release evidence");
+        fs::create_dir_all(&state).unwrap();
+        let journal = state.join("events.jsonl");
+        if retained {
+            fs::write(state.join("receipt.json"), b"prior receipt").unwrap();
+            fs::write(&journal, b"prior publication").unwrap();
+        }
+        let mut cli = shipper_cmd();
+        cli.current_dir(td.path())
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"))
+            .args([
+                "--state-dir",
+                "release evidence",
+                "--quiet",
+                "--format",
+                "json",
+            ])
+            .args(["--allow-dirty", "--strict-ownership", "preflight"])
+            .env("CARGO_HOME", td.path().join("empty-cargo-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN");
+        if isolated {
+            cli.arg("--preflight-only");
+        }
+        let output = cli.output().expect("failed preflight");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap().replace('\\', "/");
+        assert!(stderr.contains("strict ownership requested"), "{stderr}");
+        assert!(
+            stderr.contains("release workspace/release evidence"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("cargo owner --list"), "{stderr}");
+        assert!(
+            stderr.contains("Listing owners cannot prove publish permission"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("preflight-only-*.events.jsonl"), "{stderr}");
+        assert_eq!(stderr.contains("`events.jsonl`"), !isolated, "{stderr}");
+        assert!(!td.path().join("release evidence").exists());
+
+        let audits = shipper_core::state::events::preflight_only_events_paths(&state).unwrap();
+        let log = if retained || isolated {
+            assert_eq!(audits.len(), 1);
+            if retained {
+                assert_eq!(fs::read(&journal).unwrap(), b"prior publication");
+                assert_eq!(
+                    fs::read(state.join("receipt.json")).unwrap(),
+                    b"prior receipt"
+                );
+            } else {
+                assert!(!journal.exists());
+            }
+            &audits[0]
+        } else {
+            assert!(audits.is_empty());
+            &journal
+        };
+        let events = fs::read_to_string(log).unwrap();
+        assert!(events.contains("preflight_complete") && events.contains("failed"));
+        assert!(!events.contains("registry_policy_applied"));
+    }
+}
+
 // ── preflight with custom manifest path ─────────────────────────────
 
 #[test]

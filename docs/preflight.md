@@ -194,8 +194,8 @@ All flags are global (work with any subcommand, including `preflight` and `publi
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--allow-dirty` | Allow publishing from a dirty git working tree | `false` |
-| `--skip-ownership-check` | Skip the owners/permissions preflight check | `false` |
-| `--strict-ownership` | Fail preflight if ownership checks fail or no token is available | `false` |
+| `--skip-ownership-check` | Skip the public owners query. Under `safe`, `--strict-ownership` still requires a token. | `false` |
+| `--strict-ownership` | Under `safe`, require a registry token and fail on errors from applicable owners queries. | `false` |
 | `--no-verify` | Pass `--no-verify` to `cargo publish` (skips dry-run) | `false` |
 | `--verify-mode <MODE>` | Dry-run scope: `workspace` (default), `package`, or `none` | `workspace` |
 | `--policy <POLICY>` | Publish policy preset (see below) | `safe` |
@@ -228,10 +228,10 @@ Controls git-cleanliness and ownership behavior:
 # Allow publishing from a dirty git working tree (default: false)
 allow_dirty = false
 
-# Skip owners/permissions preflight (default: false)
+# Skip the public owners query (default: false)
 skip_ownership_check = false
 
-# Fail preflight if ownership checks fail (default: false)
+# Under safe, require a token and fail on owners query errors (default: false)
 strict_ownership = false
 ```
 
@@ -481,10 +481,11 @@ successful dry run can still yield `not_proven`. Inspect the actual error.
 Neither a failed query nor a public owners response establishes the
 credential's scopes.
 
-**Solutions:**
-1. Verify you're listed as an owner: `cargo owner --list <crate-name>`
-2. Check your token has the correct scopes
-3. Contact the crate owner to add you
+For an existing crate, use
+`cargo owner --list --registry <registry> <crate-name>` to inspect the
+owner list on the selected registry. Confirm the publishing account and
+the token's package and operation scopes separately. If the account
+lacks access, contact a crate owner.
 
 ### Preflight shows "FAILED" for dry run
 

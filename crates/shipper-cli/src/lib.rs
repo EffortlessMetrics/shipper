@@ -2703,17 +2703,24 @@ pub fn run() -> Result<std::process::ExitCode> {
             print_plan(primary_plan()?, cli.verbose, &cli.format);
         }
         Commands::Preflight { preflight_only } => {
+            let planned = planned_workspaces
+                .first_mut()
+                .context("preflight requires a release plan")?;
             let rep = engine::run_preflight_in_place_with_options(
-                planned_workspaces
-                    .first_mut()
-                    .context("preflight requires a release plan")?,
+                planned,
                 &opts,
                 &mut reporter,
                 engine::PreflightRunOptions {
                     fresh_audit: preflight_only,
                 },
             )
-            .with_context(|| preflight_failure_hint(&opts.state_dir))?;
+            .with_context(|| {
+                let state_dir = shipper_core::runtime::execution::resolve_state_dir(
+                    &planned.workspace_root,
+                    &opts.state_dir,
+                );
+                preflight_failure_hint(&state_dir, preflight_only)
+            })?;
             print_preflight(&rep, &cli.format);
         }
         Commands::Publish => {
@@ -3511,28 +3518,29 @@ fn worst_result(current: Option<ExecutionResult>, next: &ExecutionResult) -> Exe
     }
 }
 
-/// Operator-facing hint attached to a failed `preflight` run.
-///
-/// Preflight errors are almost always "something about your environment
-/// isn't ready yet" — missing token, dirty git, registry unreachable —
-/// and the answer is almost always `shipper doctor`. Point operators
-/// there so they don't have to guess.
-fn preflight_failure_hint(state_dir: &Path) -> String {
+/// An assessment can fail before recording anything. An isolated assessment
+/// never appends to the publisher's journal, even on an early failure.
+fn preflight_failure_hint(state_dir: &Path, preflight_only: bool) -> String {
+    let audit = if preflight_only {
+        "--preflight-only uses a separate `preflight-only-*.events.jsonl` file"
+    } else {
+        "check `events.jsonl` for a new run, or `preflight-only-*.events.jsonl` alongside retained execution evidence"
+    };
     let hint = format!(
-        "preflight failed — next steps:\n  \
-         * run `shipper doctor` to diagnose auth / git / registry\n  \
-         * inspect {}/events.jsonl for the authoritative event log\n  \
-         * `shipper preflight --format json` for machine-readable detail",
+        "preflight failed — check the cause below\n  \
+         * look in {} for this assessment's audit, if written\n  \
+         * {audit}\n  \
+         * use the same manifest, packages, config, registry and state directory",
         state_dir.display()
     );
     with_common_blockers(
         hint,
         &[
-            "missing token/auth: run `shipper doctor` for guidance scoped to the selected registry before changing credentials",
-            "dirty git: commit or stash changes, or pass `--allow-dirty` only for intentional rehearsal",
-            "version already exists: run `shipper status`, then bump or skip the crate version",
-            "ownership failure: confirm the token can publish with `cargo owner --list <crate>`",
-            "registry unreachable: verify `--registry`, `--api-base`, and network access",
+            "missing token/auth — run `shipper doctor` for the selected registry",
+            "dirty git — commit intended changes or stash local edits before a release",
+            "version already exists — compare `shipper status` with the selected plan",
+            "ownership failure — check the account and token scope. Listing owners cannot prove publish permission",
+            "registry unreachable — check `--registry`, `--api-base` and network access",
         ],
     )
 }
@@ -8291,7 +8299,7 @@ mod tests {
 
     #[test]
     fn preflight_failure_hint_names_common_release_blockers() {
-        let hint = preflight_failure_hint(Path::new(".shipper"));
+        let hint = preflight_failure_hint(Path::new(".shipper"), false);
 
         for expected in [
             "missing token/auth",

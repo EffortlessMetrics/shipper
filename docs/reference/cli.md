@@ -337,8 +337,16 @@ workspace discovery.
   check before a fresh run. The generated GitHub Actions publish step
   stops if it finds an existing `events.jsonl`.
 - `--allow-dirty` — permit a dirty git working tree
-- `--skip-ownership-check` — skip the owners preflight
-- `--strict-ownership` — fail preflight on any ownership ambiguity
+- `--skip-ownership-check` — skip the public owners query. If you also
+  select `--strict-ownership` under `safe`, you still need a registry token.
+- `--strict-ownership` — under `safe`, require a registry token and fail
+  preflight if an applicable owners query fails. The `balanced` and `fast`
+  policies disable both checks.
+
+A successful owners query can leave `ownership_verified` false and
+`finishability` at `not_proven`, even when the command exits 0. Check the
+[preflight report](../preflight.md#7-ownership-verification) and confirm
+publish permission separately.
 
 ### Resume
 
