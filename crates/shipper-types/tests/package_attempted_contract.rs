@@ -15,6 +15,21 @@ fn attempted_event(max_attempts: u32) -> PublishEvent {
 }
 
 #[test]
+fn event_time_preserves_fractional_seconds_and_normalizes_offsets_to_utc() {
+    let mut wire = serde_json::to_value(attempted_event(1)).expect("serialize event");
+    wire["timestamp"] = json!("2026-10-30T00:15:00.123456789+05:30");
+    let event: PublishEvent = serde_json::from_value(wire.clone()).expect("read offset timestamp");
+    assert_eq!(
+        serde_json::to_value(event).unwrap()["timestamp"],
+        "2026-10-29T18:45:00.123456789Z"
+    );
+
+    // A missing offset must never pick up the local machine's time zone.
+    wire["timestamp"] = json!("2026-10-30T00:15:00.123456789");
+    assert!(serde_json::from_value::<PublishEvent>(wire).is_err());
+}
+
+#[test]
 fn package_attempted_omits_zero_max_attempts_on_the_wire() {
     let wire = serde_json::to_value(attempted_event(0)).expect("serialize event");
     assert_eq!(

@@ -668,6 +668,13 @@ mod tests {
     // ── Core encrypt/decrypt roundtrip ──────────────────────────────────
 
     #[test]
+    fn aes256_gcm_implements_zeroize_on_drop() {
+        // A successful round trip alone cannot detect a missing zeroize feature.
+        fn require_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        require_zeroize_on_drop::<Aes256Gcm>();
+    }
+
+    #[test]
     fn reads_state_written_before_rustcrypto_upgrade() {
         // Written by the production encrypt() at c8e3ab1 with aes-gcm 0.10 and pbkdf2 0.12.
         let saved = "U0hQUkVOQwIBAAknwB6O19+zFSCgjQV5RnKHNcNlraPUnGxXNTFdKcRObZmTcaZzdGS3/Pkw5TBSwp3OC/OF+oA4x/o=";

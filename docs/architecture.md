@@ -254,7 +254,7 @@ See [INVARIANTS.md](INVARIANTS.md) for the truth/projection/summary contract.
 
 ## Dependency Graph
 
-Arrows read as "depends on"; only `shipper-*` edges are shown.
+Arrows show direct dependencies between Shipper crates in normal builds.
 
 ```text
 shipper -> shipper-cli (optional, default feature)
@@ -264,26 +264,25 @@ shipper-cli -> shipper-core
 shipper-cli -> shipper-types
 shipper-cli -> shipper-config
 shipper-cli -> shipper-duration
-shipper-cli -> shipper-retry
+shipper-cli -> shipper-output-sanitizer
 
 shipper-core -> shipper-types
 shipper-core -> shipper-config
 shipper-core -> shipper-registry
 shipper-core -> shipper-retry
-shipper-core -> shipper-duration
 shipper-core -> shipper-encrypt
 shipper-core -> shipper-webhook
 shipper-core -> shipper-cargo-failure
 shipper-core -> shipper-output-sanitizer
-shipper-core -> shipper-sparse-index
 
 shipper-config -> shipper-types
 shipper-config -> shipper-encrypt
 shipper-config -> shipper-webhook
 shipper-config -> shipper-retry
+shipper-config -> shipper-registry
 
 shipper-registry -> shipper-sparse-index
-shipper-registry -> shipper-output-sanitizer
+shipper-registry -> shipper-types
 
 shipper-types -> shipper-encrypt
 shipper-types -> shipper-duration

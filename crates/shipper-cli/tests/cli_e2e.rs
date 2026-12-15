@@ -1460,7 +1460,7 @@ fn ci_github_actions_retains_hidden_evidence_without_restoring_state() {
         .clone();
 
     let stdout = String::from_utf8(out).expect("utf8");
-    let steps: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("step YAML");
+    let steps: yaml_serde::Value = yaml_serde::from_str(&stdout).expect("step YAML");
     let steps = steps.as_sequence().expect("step sequence");
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0]["env"]["SHIPPER_STATE_DIR"], "./.shipper");

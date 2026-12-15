@@ -2,8 +2,8 @@
 //! Artifact actions are structurally checked; no hosted transfer is simulated.
 
 use super::*;
-use serde_yaml::Value;
 use serial_test::serial;
+use yaml_serde::Value;
 
 const SECRET: &str = "ci-recipe-secret-sentinel";
 const GUIDE: &str = include_str!("../../../../docs/how-to/run-in-github-actions.md");
@@ -24,7 +24,7 @@ fn documented_yaml_after(heading: &str) -> Result<Value> {
         .split_once("\n```")
         .context("workflow closing fence")?
         .0;
-    Ok(serde_yaml::from_str(yaml)?)
+    Ok(yaml_serde::from_str(yaml)?)
 }
 
 fn documented_auth_steps() -> Result<Vec<Value>> {
@@ -193,7 +193,7 @@ fn generate(root: &Path, state_dir: &str) -> Result<(String, Vec<Value>)> {
     );
     let text = String::from_utf8(output.stdout)?;
     ensure!(!text.contains(SECRET), "generator exposed a credential");
-    let parsed: Value = serde_yaml::from_str(&text)?;
+    let parsed: Value = yaml_serde::from_str(&text)?;
     let steps = parsed.as_sequence().context("generated steps sequence")?;
     Ok((text, steps.clone()))
 }
@@ -275,7 +275,7 @@ fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Re
         assembled_steps.truncate(assembled_steps.len() - 2);
         assembled_steps.extend(steps);
         assembled["jobs"]["publish"]["env"]["SHIPPER_STATE_DIR"] = Value::String(normalized);
-        let roundtrip: Value = serde_yaml::from_str(&serde_yaml::to_string(&assembled)?)?;
+        let roundtrip: Value = yaml_serde::from_str(&yaml_serde::to_string(&assembled)?)?;
         ensure!(roundtrip == assembled, "assembled workflow roundtrip");
     }
     Ok(())

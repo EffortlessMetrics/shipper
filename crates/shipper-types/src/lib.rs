@@ -27,7 +27,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_with::{DurationMilliSeconds, serde_as};
 
 use crate::webhook::WebhookConfig;
 pub use shipper_duration::{deserialize_duration, serialize_duration};
@@ -370,7 +369,6 @@ pub enum ReadinessMethod {
 /// - `max_total_wait`: 300 seconds (5 minutes)
 /// - `poll_interval`: 2 seconds
 /// - `jitter_factor`: 0.5 (±50%)
-#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadinessConfig {
@@ -1405,6 +1403,9 @@ pub struct PackageEvidence {
     pub readiness_checks: Vec<ReadinessEvidence>,
 }
 
+// Evidence stores integer milliseconds. Use the adapter directly without the serde_as macro.
+type EvidenceMillis = serde_with::As<serde_with::DurationMilliSeconds<u64>>;
+
 /// Evidence for a single publish attempt.
 ///
 /// Contains the command that was run, its output, and timing information.
@@ -1427,7 +1428,6 @@ pub struct PackageEvidence {
 ///     duration: Duration::from_secs(5),
 /// };
 /// ```
-#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttemptEvidence {
     pub attempt_number: u32,
@@ -1436,7 +1436,7 @@ pub struct AttemptEvidence {
     pub stdout_tail: String,
     pub stderr_tail: String,
     pub timestamp: DateTime<Utc>,
-    #[serde_as(as = "DurationMilliSeconds<u64>")]
+    #[serde(with = "EvidenceMillis")]
     pub duration: Duration,
 }
 
@@ -1458,13 +1458,12 @@ pub struct AttemptEvidence {
 ///     delay_before: Duration::from_secs(2),
 /// };
 /// ```
-#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadinessEvidence {
     pub attempt: u32,
     pub visible: bool,
     pub timestamp: DateTime<Utc>,
-    #[serde_as(as = "DurationMilliSeconds<u64>")]
+    #[serde(with = "EvidenceMillis")]
     pub delay_before: Duration,
 }
 
@@ -3485,10 +3484,15 @@ mod tests {
             stdout_tail: String::new(),
             stderr_tail: String::new(),
             timestamp: Utc::now(),
-            duration: Duration::from_secs(5),
+            duration: Duration::from_micros(5_000_600),
         };
-        let json = serde_json::to_string(&evidence).unwrap();
-        assert!(json.contains("5000"));
+        let mut wire = serde_json::to_value(evidence).unwrap();
+        // The historical adapter rounds sub-millisecond values to the nearest millisecond.
+        assert_eq!(wire["duration"], 5001);
+        let restored: AttemptEvidence = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(restored.duration, Duration::from_millis(5001));
+        wire["duration"] = serde_json::json!("5001");
+        assert!(serde_json::from_value::<AttemptEvidence>(wire).is_err());
     }
 
     #[test]
@@ -3499,8 +3503,12 @@ mod tests {
             timestamp: Utc::now(),
             delay_before: Duration::from_millis(2500),
         };
-        let json = serde_json::to_string(&evidence).unwrap();
-        assert!(json.contains("2500"));
+        let mut wire = serde_json::to_value(evidence).unwrap();
+        assert_eq!(wire["delay_before"], 2500);
+        let restored: ReadinessEvidence = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(restored.delay_before, Duration::from_millis(2500));
+        wire["delay_before"] = serde_json::json!(-1);
+        assert!(serde_json::from_value::<ReadinessEvidence>(wire).is_err());
     }
 
     // ===== ReadinessConfig serde =====

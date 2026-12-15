@@ -14,8 +14,8 @@ categories = ["development-tools"]
 [dependencies]
 serde.workspace = true
 anyhow = "1.0"
-chrono = { version = "0.4.44", features = ["serde"] }
-serde_with = "3.20.0"
+chrono = { workspace = true, features = ["serde"] }
+serde_with = { version = "3.22.0", default-features = false }
 humantime-serde = "1.1"
 shipper-encrypt.workspace = true
 shipper-duration.workspace = true

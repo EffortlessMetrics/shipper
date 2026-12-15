@@ -181,6 +181,19 @@ mod tests {
     }
 
     #[test]
+    fn retry_delays_keep_their_string_units_on_the_wire() {
+        let config: RetryStrategyConfig =
+            serde_json::from_str(r#"{"base_delay":"1250ms","max_delay":"90s"}"#)
+                .expect("read retry delays");
+        assert_eq!(config.base_delay, Duration::from_millis(1250));
+        assert_eq!(config.max_delay, Duration::from_secs(90));
+        let wire = serde_json::to_value(config).expect("serialize retry delays");
+        assert_eq!(wire["base_delay"], "1s 250ms");
+        assert_eq!(wire["max_delay"], "1m 30s");
+        assert!(serde_json::from_str::<RetryStrategyConfig>(r#"{"base_delay":"1250"}"#).is_err());
+    }
+
+    #[test]
     fn per_error_config_defaults_every_class_to_none() {
         let config = PerErrorConfig::default();
         assert!(config.retryable.is_none());

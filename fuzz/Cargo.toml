@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-shipper = { path = "../crates/shipper" }
+shipper = { path = "../crates/shipper", default-features = false }
 # Engine internals (auth, encryption, runtime) aren't re-exported from
 # the `shipper` façade after #95 PR 3. Fuzz targets that exercise them
 # depend on `shipper-core` directly.
@@ -21,15 +21,15 @@ shipper-cargo-failure = { path = "../crates/shipper-cargo-failure" }
 shipper-retry = { path = "../crates/shipper-retry" }
 shipper-sparse-index = { path = "../crates/shipper-sparse-index" }
 shipper-webhook = { path = "../crates/shipper-webhook" }
-chrono = "0.4.44"
+chrono = { version = "0.4.44", default-features = false, features = ["now"] }
 hmac = "0.13"
-sha2 = "0.11"
-url = "2"
+sha2 = { version = "0.11", default-features = false }
+url = "2.5.9"
 shipper-types = { path = "../crates/shipper-types" }
 tempfile = "3"
 temp-env = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 toml = "1.0"
 humantime = "2"
 

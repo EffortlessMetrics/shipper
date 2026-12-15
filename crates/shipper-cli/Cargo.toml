@@ -33,11 +33,10 @@ clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 indicatif = "0.18.4"
 anyhow = "1"
-serde = { version = "1.0.228", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
-toml = "1.1.2"
-chrono = { version = "0.4.44", features = ["serde"] }
-humantime = "2.3.0"
+chrono = { workspace = true, features = ["serde"] }
+humantime.workspace = true
 
 # Shared domain types and typed config (used by CLI arg parsing +
 # surfacing engine types to operators).
@@ -65,7 +64,7 @@ serial_test = { workspace = true }
 tempfile = "3"
 tiny_http = "0.12"
 temp-env = "0.3"
-serde_yaml = "0.9"
+yaml_serde = "0.10.7"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-spawn = "=0.1.0"

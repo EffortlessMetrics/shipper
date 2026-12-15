@@ -17,7 +17,8 @@
 | `clap_complete` | 4.x | Shell completion generation |
 | `anyhow` | 1.x | Error handling across library and CLI |
 | `thiserror` | 2.x | Typed error definitions |
-| `serde` / `serde_json` / `serde_with` | 1.x / 1.x / 3.x | All structured I/O (config, state, receipts, events) |
+| `serde` / `serde_json` | 1.x / 1.x | Structured I/O for config, state, receipts and events |
+| `serde_with` | 3.x | Integer milliseconds in attempt and readiness evidence |
 | `cargo_metadata` | 0.23.x | Reading workspace manifests |
 | `reqwest` | 0.13.x (blocking + json + rustls) | Registry HTTP API + webhook delivery |
 | `chrono` | 0.4.x | Timestamps in events and receipts |
@@ -25,8 +26,9 @@
 | `tokio` | 1.x | Async primitives (limited use; most logic is sync) |
 | `toml` | 1.x | `.shipper.toml` parsing |
 | `console` / `indicatif` | 0.16.x / 0.18.x | TTY output + progress bars |
-| `sha2` | 0.10.x | Plan ID computation |
-| `aes-gcm` / `hmac` | 0.10 / 0.13 | State encryption (optional) |
+| `sha2` | 0.11.x | Plan and receipt digests, key derivation and signatures |
+| `aes-gcm` / `pbkdf2` | 0.11 / 0.13 | State encryption and key derivation |
+| `hmac` | 0.13 | Webhook signatures |
 | `which` | 8.x | Tool discovery (`cargo`, `git`) |
 | `dirs` / `gethostname` / `hex` / `rand` | misc | Standard utilities |
 
@@ -35,6 +37,7 @@
 | Crate | Purpose |
 |---|---|
 | `insta` (with `yaml` feature) | Snapshot tests |
+| `yaml_serde` | Validation of generated CI snippets |
 | `proptest` | Property-based tests |
 | `serial_test` | Serializing tests that mutate env or global state |
 | `tiny_http` | Mock registry servers for tests (real registries are never hit) |

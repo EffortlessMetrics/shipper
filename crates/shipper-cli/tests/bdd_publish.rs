@@ -1134,106 +1134,58 @@ mod error_handling {
 
 mod ci_templates {
     use super::*;
+    use yaml_serde::Value;
 
-    // Scenario: GitHub Actions template is valid YAML
+    fn template(provider: &str) -> Value {
+        let td = tempdir().expect("tempdir");
+        create_workspace(td.path());
+
+        let output = loopback_shipper_cmd()
+            .arg("--manifest-path")
+            .arg(td.path().join("Cargo.toml"))
+            .arg("ci")
+            .arg(provider)
+            .assert()
+            .success();
+        yaml_serde::from_slice(&output.get_output().stdout).expect("valid CI template YAML")
+    }
+
     #[test]
     fn given_github_actions_template_then_is_valid_yaml() {
-        let td = tempdir().expect("tempdir");
-        create_workspace(td.path());
-
-        let mut cmd = loopback_shipper_cmd();
-        let out = cmd
-            .arg("--manifest-path")
-            .arg(td.path().join("Cargo.toml"))
-            .arg("ci")
-            .arg("github-actions")
-            .assert()
-            .success()
-            .get_output()
-            .stdout
-            .clone();
-
-        let stdout = String::from_utf8(out).expect("utf8");
-        // Basic YAML validation - should parse without error
-        let _: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("should be valid YAML");
+        let yaml = template("github-actions");
+        let steps = yaml.as_sequence().expect("GitHub Actions steps");
+        assert!(steps.iter().any(|step| step["run"].is_string()));
+        assert!(steps.iter().any(|step| step["uses"].is_string()));
     }
 
-    // Scenario: GitLab CI template is valid YAML
     #[test]
     fn given_gitlab_template_then_is_valid_yaml() {
-        let td = tempdir().expect("tempdir");
-        create_workspace(td.path());
-
-        let mut cmd = loopback_shipper_cmd();
-        let out = cmd
-            .arg("--manifest-path")
-            .arg(td.path().join("Cargo.toml"))
-            .arg("ci")
-            .arg("gitlab")
-            .assert()
-            .success()
-            .get_output()
-            .stdout
-            .clone();
-
-        let stdout = String::from_utf8(out).expect("utf8");
-        let _: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("should be valid YAML");
+        let yaml = template("gitlab");
+        let script = yaml["publish"]["script"]
+            .as_sequence()
+            .expect("publish script");
+        assert!(script.iter().any(|line| line == "shipper publish --quiet"));
     }
 
-    // Scenario: CircleCI template is valid YAML
     #[test]
     fn given_circleci_template_then_is_valid_yaml() {
-        let td = tempdir().expect("tempdir");
-        create_workspace(td.path());
-
-        let mut cmd = loopback_shipper_cmd();
-        let out = cmd
-            .arg("--manifest-path")
-            .arg(td.path().join("Cargo.toml"))
-            .arg("ci")
-            .arg("circleci")
-            .assert()
-            .success()
-            .get_output()
-            .stdout
-            .clone();
-
-        let stdout = String::from_utf8(out).expect("utf8");
-        let _: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("should be valid YAML");
-        assert!(
-            stdout.contains("restore_cache"),
-            "CircleCI template should include restore_cache"
-        );
-        assert!(
-            stdout.contains("save_cache"),
-            "CircleCI template should include save_cache"
-        );
+        let yaml = template("circleci");
+        let steps = yaml["jobs"]["publish"]["steps"]
+            .as_sequence()
+            .expect("publish steps");
+        for action in ["restore_cache", "save_cache"] {
+            assert!(
+                steps.iter().any(|step| step[action].is_mapping()),
+                "missing {action}"
+            );
+        }
     }
 
-    // Scenario: Azure DevOps template is valid YAML
     #[test]
     fn given_azure_devops_template_then_is_valid_yaml() {
-        let td = tempdir().expect("tempdir");
-        create_workspace(td.path());
-
-        let mut cmd = loopback_shipper_cmd();
-        let out = cmd
-            .arg("--manifest-path")
-            .arg(td.path().join("Cargo.toml"))
-            .arg("ci")
-            .arg("azure-devops")
-            .assert()
-            .success()
-            .get_output()
-            .stdout
-            .clone();
-
-        let stdout = String::from_utf8(out).expect("utf8");
-        let _: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("should be valid YAML");
-        assert!(
-            stdout.contains("Cache@2"),
-            "Azure DevOps template should include Cache task"
-        );
+        let yaml = template("azure-devops");
+        let steps = yaml["steps"].as_sequence().expect("Azure pipeline steps");
+        assert!(steps.iter().any(|step| step["task"] == "Cache@2"));
     }
 }
 

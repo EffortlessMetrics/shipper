@@ -236,7 +236,7 @@ Results are written to `mutants.out/`.
 | `proptest` | 1.11 | Property-based / generative testing |
 | `serial_test` | 4.x | `#[serial]` attribute for test isolation |
 | `temp-env` | 0.3 | Safe scoped environment variable manipulation |
-| `serde_yaml` | 0.9 | YAML (de)serialization in BDD tests |
+| `yaml_serde` | 0.10.7 | Parse generated CI snippets and round-trip GitHub Actions steps |
 
 ### Nextest profiles
 
