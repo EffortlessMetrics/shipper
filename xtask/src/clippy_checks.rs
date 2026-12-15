@@ -1,23 +1,9 @@
-//! `cargo xtask check-lint-policy` + `cargo xtask check-clippy-exceptions`.
-//!
-//! Two checkers for the Clippy ledger surface added in PR for #179:
-//!
-//! - **`check-lint-policy`** validates that MSRV agrees across
-//!   `Cargo.toml` `[workspace.package] rust-version`, `clippy.toml`
-//!   `msrv`, and `policy/clippy-lints.toml` `msrv`, and that every lint
-//!   in `[workspace.lints.clippy]` has a ledger entry. Reverse direction
-//!   (ledger entries not in `[workspace.lints.clippy]`) is intentionally
-//!   not enforced — `[[active]]` entries may be aspirational until PR 7
-//!   activates them.
-//!
-//! - **`check-clippy-exceptions`** validates the schema of every
-//!   `policy/clippy-exceptions.toml` entry (lint, path, owner, reason,
-//!   expires), fails on expired entries, and runs a shallow regex scan
-//!   for bare `#[allow(clippy::...)]` attributes — reported as
-//!   *informational* findings only in this PR (PR for #179 is ledger
-//!   only). Code-ledger correspondence enforcement is a future PR.
+//! The repository's Rust and Clippy policy commands.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod policy;
+
+pub use policy::check_lint_policy;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,141 +13,7 @@ use chrono::NaiveDate;
 use regex::Regex;
 use serde::Deserialize;
 
-const CARGO_TOML: &str = "Cargo.toml";
-const CLIPPY_TOML: &str = "clippy.toml";
-const LINTS_LEDGER: &str = "policy/clippy-lints.toml";
 const EXCEPTIONS_LEDGER: &str = "policy/clippy-exceptions.toml";
-
-// ─── check-lint-policy ──────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-struct CargoToml {
-    #[serde(default)]
-    workspace: Option<Workspace>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Workspace {
-    #[serde(default)]
-    package: Option<WorkspacePackage>,
-    #[serde(default)]
-    lints: Option<Lints>,
-}
-
-#[derive(Debug, Deserialize)]
-struct WorkspacePackage {
-    #[serde(rename = "rust-version")]
-    rust_version: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct Lints {
-    #[serde(default)]
-    clippy: BTreeMap<String, toml::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ClippyTomlConfig {
-    msrv: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LintsLedger {
-    msrv: Option<String>,
-    #[serde(default)]
-    active: Vec<ActiveLint>,
-    #[serde(default)]
-    planned: Vec<PlannedLint>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct ActiveLint {
-    name: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct PlannedLint {
-    name: String,
-    #[allow(dead_code)]
-    min_msrv: Option<String>,
-}
-
-pub fn check_lint_policy() -> Result<()> {
-    let workspace_root = workspace_root()?;
-
-    // Read MSRV from three sources.
-    let cargo: CargoToml = read_toml(&workspace_root.join(CARGO_TOML))?;
-    let cargo_msrv = cargo
-        .workspace
-        .as_ref()
-        .and_then(|w| w.package.as_ref())
-        .and_then(|p| p.rust_version.clone());
-
-    let clippy: ClippyTomlConfig = read_toml(&workspace_root.join(CLIPPY_TOML))?;
-    let clippy_msrv = clippy.msrv.clone();
-
-    let ledger: LintsLedger = read_toml(&workspace_root.join(LINTS_LEDGER))?;
-    let ledger_msrv = ledger.msrv.clone();
-
-    let mut errors: Vec<String> = Vec::new();
-
-    match (&cargo_msrv, &clippy_msrv, &ledger_msrv) {
-        (Some(c), Some(cl), Some(l)) if c == cl && cl == l => {
-            println!("msrv aligned across all three: {c}");
-        }
-        _ => {
-            errors.push(format!(
-                "MSRV disagreement: Cargo.toml workspace.package.rust-version={:?}, \
-                 clippy.toml msrv={:?}, {} msrv={:?}",
-                cargo_msrv, clippy_msrv, LINTS_LEDGER, ledger_msrv
-            ));
-        }
-    }
-
-    // Cross-check: every `[workspace.lints.clippy]` entry has a ledger entry.
-    let workspace_lints: BTreeSet<String> = cargo
-        .workspace
-        .as_ref()
-        .and_then(|w| w.lints.as_ref())
-        .map(|l| {
-            l.clippy
-                .keys()
-                .map(|k| format!("clippy::{k}"))
-                .collect::<BTreeSet<_>>()
-        })
-        .unwrap_or_default();
-
-    let ledger_names: BTreeSet<String> = ledger
-        .active
-        .iter()
-        .map(|a| a.name.clone())
-        .chain(ledger.planned.iter().map(|p| p.name.clone()))
-        .collect();
-
-    let workspace_lint_count = workspace_lints.len();
-    for lint in &workspace_lints {
-        if !ledger_names.contains(lint) {
-            errors.push(format!(
-                "lint `{lint}` is in [workspace.lints.clippy] but has no ledger entry in {LINTS_LEDGER}"
-            ));
-        }
-    }
-
-    println!(
-        "check-lint-policy: workspace.lints.clippy={} active_in_ledger={} planned_in_ledger={}",
-        workspace_lint_count,
-        ledger.active.len(),
-        ledger.planned.len(),
-    );
-
-    if !errors.is_empty() {
-        for e in &errors {
-            eprintln!("error: {e}");
-        }
-        bail!("check-lint-policy: {} error(s)", errors.len());
-    }
-    Ok(())
-}
 
 // ─── check-clippy-exceptions ────────────────────────────────────────────────
 

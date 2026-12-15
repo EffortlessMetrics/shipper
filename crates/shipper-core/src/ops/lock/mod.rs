@@ -944,7 +944,6 @@ mod snapshot_tests {
         let lp = lock_path(td.path(), None);
         let info = fixed_lock_info(Some("on-disk-plan"));
         let json = serde_json::to_string_pretty(&info).expect("serialize");
-        fs::create_dir_all(td.path()).ok();
         fs::write(&lp, &json).expect("write");
 
         let content = fs::read_to_string(&lp).expect("read");
@@ -958,7 +957,6 @@ mod snapshot_tests {
         let td = tempdir().expect("tempdir");
         let lp = lock_path(td.path(), None);
         let info = fixed_lock_info(None);
-        fs::create_dir_all(td.path()).ok();
         fs::write(&lp, serde_json::to_string(&info).expect("ser")).expect("write");
 
         let err = LockFile::acquire(td.path(), None).unwrap_err();
@@ -970,7 +968,6 @@ mod snapshot_tests {
         let td = tempdir().expect("tempdir");
         let lp = lock_path(td.path(), None);
         let info = fixed_lock_info(Some("active-plan"));
-        fs::create_dir_all(td.path()).ok();
         fs::write(&lp, serde_json::to_string(&info).expect("ser")).expect("write");
 
         let err = LockFile::acquire(td.path(), None).unwrap_err();
@@ -1029,7 +1026,6 @@ mod snapshot_tests {
     fn error_corrupt_lock_file() {
         let td = tempdir().expect("tempdir");
         let lp = lock_path(td.path(), None);
-        fs::create_dir_all(td.path()).ok();
         fs::write(&lp, "<<<not json>>>").expect("write");
 
         let err = LockFile::acquire(td.path(), None).unwrap_err();

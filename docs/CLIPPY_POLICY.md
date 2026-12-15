@@ -1,42 +1,68 @@
-# Clippy Policy
+# Rust and Clippy policy
 
-This document describes the workspace lint policy for `shipper`. The authoritative Clippy ledger is `policy/clippy-lints.toml`; this document explains the rationale and operating rules. `[workspace.lints]` in `Cargo.toml` is the executable configuration.
+Shipper targets Rust 1.95. The [workspace manifest](../Cargo.toml) sets the
+lint levels. The [ledger](../policy/clippy-lints.toml) records the reason,
+class and activation version for each explicit Rust and Clippy rule. Both
+lists must agree. Rust and Clippy also run their normal default checks.
 
-## Goals
+## Verify the policy
 
-1. Keep the codebase warning-free under CI (`cargo clippy -- -D warnings`).
-2. Activate new lints deliberately, with a policy record, not opportunistically.
-3. Track planned lints against the MSRV that enables them.
-4. Reject fabricated or unavailable lint names before they can become policy.
-5. Never use broad category allows or test carveouts.
+```sh
+cargo xtask check-lint-policy
+cargo test --locked -p xtask --test lint_contract
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+```
 
-## Active Lints
+The first command checks the MSRV in Cargo, Clippy and the ledger. It
+compares active names and levels in both directions, rejects duplicate
+entries and verifies that every package reported by Cargo inherits the
+workspace lints. This includes `xtask`. The separate fuzz workspace is out
+of scope.
 
-The following entries are active in the policy ledger and workspace lint configuration:
+The compiler test creates a temporary, dependency-free package with the
+workspace lint tables, edition and MSRV. It runs Clippy offline on a bad
+example and a clean control for every active rule. It checks the diagnostic
+code, line and severity. Rust reports `unsafe_op_in_unsafe_fn` as `E0133`.
+The snippets never run. These tests run in the workspace test suite, including
+the required Rust PR check. The final command verifies all targets and
+features with warnings promoted to errors, including tests.
 
-| Lint | Level | Class | Reason |
-|---|---|---|---|
-| `rust::unsafe_code` | forbid | unsafe-memory | Shipper has no unsafe code |
-| `clippy::dbg_macro` | deny | hygiene | Debug macros are not a reviewable diagnostics path |
-| `clippy::todo` | deny | panic | TODO execution paths are not allowed |
-| `clippy::unimplemented` | deny | panic | Unimplemented execution paths are not allowed |
-| `clippy::same_length_and_capacity` | deny | correctness | Catch raw-parts reconstruction mistakes |
-| `clippy::manual_ilog2` | warn | style | Prefer the standard integer logarithm helper |
-| `clippy::decimal_bitwise_operands` | warn | correctness | Make bit masks visually inspectable |
-| `clippy::needless_type_cast` | warn | style | Avoid stale numeric type drift |
-| `clippy::manual_checked_ops` | warn | correctness | Prefer checked arithmetic over manual guards |
-| `clippy::manual_take` | warn | style | Use the standard ownership helper |
-| `clippy::unnecessary_trailing_comma` | warn | style | Keep format-macro calls clean |
-| `clippy::disallowed_fields` | deny | boundary | Reject access to any fields configured as protected seams |
-| `clippy::duration_suboptimal_units` | warn | style | Express durations using the largest available unit |
+## What the rules cover
 
-Warn-level entries are still blocking in CI because Clippy runs with `-D warnings`.
+- Rust forbids unsafe code. It also catches ignored results, ineffective
+  constant writes, function-to-integer casts and ineffective visibility.
+  Checks for unexpected configuration, unknown or retired lint names and
+  stale expectations keep the policy effective as code changes.
+- Clippy rejects debug macros, executable placeholders, fallible `From`
+  conversions and mutations hidden in debug assertions. Tests must explain
+  why they are ignored.
+- I/O and arithmetic checks cover empty read buffers, accidental path
+  replacement, discarded errors, unchecked time subtraction, misleading
+  bit operations and overflow-prone midpoints. Prefer standard library
+  helpers for checked division, elapsed time and ownership transfer.
+- `clippy.toml` configures the argument and type complexity thresholds.
+  The cognitive complexity threshold only applies when that lint is
+  enabled. A threshold by itself does not turn the lint on.
 
-## Planned and Rejected Lints
+## Add a rule
 
-There are currently no `[[planned]]` entries in `policy/clippy-lints.toml`. A future planned lint must name its minimum MSRV, expected fallout, owner, and activation condition before it is added.
+1. Check the pinned toolchain with `rustc -W help` or
+   `cargo clippy --explain <name>`. Measure the individual rule with
+   `cargo clippy --workspace --locked --all-targets --all-features -- -W clippy::<name>`.
+   Review each diagnostic and fix the underlying cause.
+2. Add the rule to the appropriate workspace table and to `[[active]]`
+   in the ledger. Use a qualified name such as `rust::unused_must_use` or
+   `clippy::dbg_macro`. Active levels are `warn`, `deny` or `forbid`.
+   Keep `rust::unsafe_code` at `forbid`.
+3. Add a rejecting example and a clean control to
+   [the compiler tests](../xtask/tests/lint_contract.rs). Run the three
+   commands above. Do not add group-wide allowances or test exemptions.
 
-`clippy::manual_pop_if` appeared in the original Rust 1.95 planning issue but is not a Clippy lint in Rust 1.95. It is deliberately absent. `rust::unknown_lints = "deny"` makes an unavailable or fabricated lint fail the activation change rather than becoming decorative policy.
+A future rule belongs only in `[[planned]]` with `name`, `min_msrv`,
+`owner`, `expected_fallout` and `activation`. Move it to active after
+measurement. For example, `clippy::manual_pop_if` is unavailable on 1.95.
+Both `rust::function_casts_as_integer` and `rust::unused_visibilities`
+are available and have compiler tests.
 
 ## `disallowed_fields` Protected Seams
 
@@ -53,7 +79,7 @@ Candidate seams remain:
 - encrypted state internals
 - output sanitizer internals
 
-Adding a protected field is a separate reviewed policy change. It must identify the owning abstraction, migrate legitimate callers first, add a negative fixture proving direct access is rejected, and update both `clippy.toml` and the ledger. The lint being active is not evidence that any particular seam is already protected.
+Adding a protected field is a separate reviewed policy change. It must identify the owning abstraction, migrate legitimate callers first, add a negative fixture proving direct access is rejected, and update both `clippy.toml` and the ledger. The compiler fixture uses `std::ops::Range::start` only in its temporary package.
 
 ## Suppression Policy
 
@@ -62,15 +88,3 @@ All suppressions must use `#[expect(clippy::lint_name, reason = "...")]`, not ba
 Debt suppressions are receipted in `policy/clippy-debt.toml` with owner and expiry. Exceptions with business justification are receipted in `policy/clippy-exceptions.toml`.
 
 The `cargo xtask check-clippy-exceptions` command enforces that exceptions have owner, reason, and expiry fields, and that no exception has expired.
-
-## MSRV Alignment
-
-The `clippy.toml` file carries `msrv = "<current MSRV>"`. The `policy/clippy-lints.toml` file carries the same value. Both must agree with `[workspace.package] rust-version` in `Cargo.toml`. The `cargo xtask check-lint-policy` command verifies alignment and checks configured workspace Clippy lints against the ledger.
-
-## CI Behavior
-
-CI runs `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`. Any active warn- or deny-level lint that fires therefore breaks the required Rust lane. Planned lints must not be placed in `[workspace.lints.clippy]` until their activation PR has measured and resolved the fallout. There are no per-PR test carveouts.
-
-## Cognitive Complexity
-
-The `clippy.toml` file carries `cognitive-complexity-threshold = 40`. Functions that exceed this threshold must be refactored rather than hidden behind a broad lint allow.

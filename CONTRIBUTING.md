@@ -444,20 +444,20 @@ cargo test --workspace --lib --all-features --locked
    cargo precommit
    ```
 
-2. **Format your code:**
+2. **Format the workspace**
    ```bash
-   cargo fmt
+   cargo fmt --all
    ```
 
-3. **Run clippy:**
+3. **Check the [lint policy](docs/CLIPPY_POLICY.md) and run Clippy**
    ```bash
-   cargo clippy --workspace -- -D warnings
+   cargo xtask check-lint-policy
+   cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
    ```
-   All warnings must be resolved.
 
-4. **Run all tests:**
+4. **Run all tests**, including the compiler fixtures in `xtask`
    ```bash
-   cargo test --workspace
+   cargo test --workspace --all-features --locked
    ```
 
 5. **Update documentation** if your changes affect user-facing behavior.

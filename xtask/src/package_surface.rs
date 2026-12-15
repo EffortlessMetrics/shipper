@@ -486,6 +486,22 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
+/// Resolve actual members (including globs and implicit path members) via Cargo.
+pub(crate) fn workspace_manifests(root: &Path) -> Result<Vec<PathBuf>> {
+    let metadata = load_metadata(root)?;
+    let mut members: BTreeSet<_> = metadata.workspace_members.into_iter().collect();
+    let paths: Vec<_> = metadata
+        .packages
+        .into_iter()
+        .filter(|package| members.remove(&package.id))
+        .map(|package| PathBuf::from(package.manifest_path))
+        .collect();
+    if paths.is_empty() || !members.is_empty() {
+        bail!("cargo metadata did not resolve all workspace manifests: {members:?}");
+    }
+    Ok(paths)
+}
+
 fn load_metadata(workspace_root: &Path) -> Result<Metadata> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])

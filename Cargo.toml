@@ -30,40 +30,49 @@ homepage = "https://github.com/EffortlessMetrics/shipper"
 repository = "https://github.com/EffortlessMetrics/shipper"
 
 [workspace.lints.rust]
-# Rust 1.95 compiler-side lint floor. Zero current fallout per the audit in
-# #198. Sources of truth: docs/CLIPPY_POLICY.md and policy/clippy-lints.toml.
-#
-# Issue #198 listed two lint names that turned out not to be real rustc lints
-# in 1.95 (`function_casts_as_integer` and `unused_visibilities`). They are
-# omitted here. `const_item_interior_mutations` from the issue maps to the
-# real `const_item_mutation`.
+# Keep levels aligned with policy/clippy-lints.toml. The xtask tests exercise
+# every rule through Cargo on both offending and corrected examples.
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 unexpected_cfgs = "warn"
 const_item_mutation = "deny"
-# Surface clippy's `unknown_lints` warnings as errors — same posture #198 took
-# for rustc lints. Catches fabricated names before they go live.
+function_casts_as_integer = "deny"
+unused_visibilities = "deny"
 unknown_lints = "deny"
+renamed_and_removed_lints = "deny"
+unfulfilled_lint_expectations = "deny"
 
 [workspace.lints.clippy]
-# Clippy 1.94/1.95 ratchet activation (#191). Names were verified via clippy
-# round-trip with `unknown_lints = "deny"` in [workspace.lints.rust], which
-# rejected one fabricated name from the original #191 plan
-# (`clippy::manual_pop_if`). Fallout per real lint was measured against the
-# workspace at activation time; the eight here had zero fallout.
-# `duration_suboptimal_units` was the ninth planned lint (deferred from #191
-# with 204 sites); activated after a focused `cargo clippy --fix` cleanup
-# reduced all sites to optimal units.
+# Diagnostics, failure paths and test discipline.
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+debug_assert_with_mut_call = "deny"
+fallible_impl_from = "deny"
+ignore_without_reason = "warn"
+unused_result_ok = "warn"
+
+# Arithmetic, time, buffers and paths.
 same_length_and_capacity = "deny"
+read_zero_byte_vec = "deny"
+path_buf_push_overwrite = "deny"
+suspicious_xor_used_as_pow = "deny"
+unchecked_time_subtraction = "warn"
+manual_midpoint = "warn"
+manual_instant_elapsed = "warn"
 manual_ilog2 = "warn"
 decimal_bitwise_operands = "warn"
 needless_type_cast = "warn"
 manual_checked_ops = "warn"
 manual_take = "warn"
 unnecessary_trailing_comma = "warn"
-disallowed_fields = "deny"
 duration_suboptimal_units = "warn"
+
+# Limits and field lists are configured in clippy.toml.
+too_many_arguments = "warn"
+type_complexity = "warn"
+disallowed_fields = "deny"
 
 [workspace.dependencies]
 # Intra-workspace crates (path + version for publish-readiness).

@@ -640,7 +640,6 @@ fn file_store_load_state_corrupt_json_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let state_file = crate::state::execution_state::state_path(td.path());
-    std::fs::create_dir_all(state_file.parent().unwrap_or(td.path())).ok();
     std::fs::write(&state_file, "{ not valid json !!!").expect("write corrupt");
 
     let result = store.load_state();
@@ -653,7 +652,6 @@ fn file_store_load_receipt_corrupt_json_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let receipt_file = crate::state::execution_state::receipt_path(td.path());
-    std::fs::create_dir_all(receipt_file.parent().unwrap_or(td.path())).ok();
     std::fs::write(&receipt_file, "<<<garbage>>>").expect("write corrupt");
 
     let result = store.load_receipt();
@@ -666,7 +664,6 @@ fn file_store_load_events_corrupt_jsonl_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let events_file = crate::state::events::events_path(td.path());
-    std::fs::create_dir_all(events_file.parent().unwrap_or(td.path())).ok();
     std::fs::write(&events_file, "not-json-at-all\n").expect("write corrupt");
 
     let result = store.load_events();
@@ -679,7 +676,6 @@ fn file_store_load_state_empty_file_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let state_file = crate::state::execution_state::state_path(td.path());
-    std::fs::create_dir_all(state_file.parent().unwrap_or(td.path())).ok();
     std::fs::write(&state_file, "").expect("write empty");
 
     let result = store.load_state();
@@ -1017,7 +1013,6 @@ fn file_store_load_state_truncated_json_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let state_file = crate::state::execution_state::state_path(td.path());
-    std::fs::create_dir_all(state_file.parent().unwrap_or(td.path())).ok();
     let truncated = r#"{"state_version":"shipper.state.v1","plan_id":"tr"#;
     std::fs::write(&state_file, truncated).expect("write truncated");
 
@@ -1031,7 +1026,6 @@ fn file_store_load_receipt_truncated_json_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let receipt_file = crate::state::execution_state::receipt_path(td.path());
-    std::fs::create_dir_all(receipt_file.parent().unwrap_or(td.path())).ok();
     let truncated = r#"{"receipt_version":"shipper.receipt.v2","plan_id":"#;
     std::fs::write(&receipt_file, truncated).expect("write truncated");
 
@@ -1606,7 +1600,6 @@ fn file_store_load_state_wrong_json_shape_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let state_file = crate::state::execution_state::state_path(td.path());
-    std::fs::create_dir_all(state_file.parent().unwrap_or(td.path())).ok();
     // Valid JSON, but wrong schema
     std::fs::write(&state_file, r#"{"name":"not-a-state"}"#).expect("write");
 
@@ -1623,7 +1616,6 @@ fn file_store_load_receipt_wrong_json_shape_returns_error() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let receipt_file = crate::state::execution_state::receipt_path(td.path());
-    std::fs::create_dir_all(receipt_file.parent().unwrap_or(td.path())).ok();
     // Valid JSON but completely wrong shape â€” no receipt_version, no packages, etc.
     std::fs::write(&receipt_file, r#"{"unexpected_key": true, "number": 42}"#).expect("write");
 
@@ -1701,7 +1693,6 @@ mod proptests_hardened {
             let store = FileStore::new(td.path().to_path_buf());
 
             let state_file = crate::state::execution_state::state_path(td.path());
-            std::fs::create_dir_all(state_file.parent().unwrap_or(td.path())).ok();
             std::fs::write(&state_file, &data).expect("write");
 
             // Must not panic â€” may return Ok(None) or Err, both acceptable
@@ -1714,7 +1705,6 @@ mod proptests_hardened {
             let store = FileStore::new(td.path().to_path_buf());
 
             let receipt_file = crate::state::execution_state::receipt_path(td.path());
-            std::fs::create_dir_all(receipt_file.parent().unwrap_or(td.path())).ok();
             std::fs::write(&receipt_file, &data).expect("write");
 
             // Must not panic â€” may return Ok(None) or Err, both acceptable

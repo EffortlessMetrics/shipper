@@ -104,7 +104,7 @@ enum Command {
         recovery_dir: Option<std::path::PathBuf>,
     },
 
-    /// Validate Clippy lint policy: MSRV alignment + workspace.lints coverage.
+    /// Check Rust and Clippy levels, MSRV alignment and member inheritance.
     #[command(name = "check-lint-policy")]
     CheckLintPolicy,
 

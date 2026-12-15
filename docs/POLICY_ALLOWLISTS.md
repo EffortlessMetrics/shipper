@@ -9,7 +9,7 @@ dense machine-maintained data.
 
 | File | Purpose | Commands |
 |---|---|---|
-| `policy/clippy-lints.toml` | Active and planned Clippy lint ledger | `cargo xtask check-lint-policy` |
+| `policy/clippy-lints.toml` | Active and planned Rust and Clippy lint ledger | `cargo xtask check-lint-policy` |
 | `policy/clippy-debt.toml` | Receipted Clippy suppression debt with owner + expiry | `cargo xtask check-clippy-exceptions` |
 | `policy/clippy-exceptions.toml` | Permanent Clippy exceptions with business justification | `cargo xtask check-clippy-exceptions` |
 | `policy/no-panic-baseline.json` | Debt snapshot of existing panic-family calls (generated) | `cargo xtask no-panic check --mode blocking` |
@@ -30,20 +30,23 @@ dense machine-maintained data.
 
 All allowlist files use TOML with `schema_version = "1.0"` at the top level.
 
-### Clippy Lint Entry
+### Rust and Clippy Lint Entries
 
 ```toml
 [[active]]
 name = "clippy::dbg_macro"
 level = "deny"
 class = "hygiene"
-reason = "Debug macros are not a reviewable diagnostics path."
+reason = "Debug macros are not a reviewable diagnostics path"
+since = "1.95"
 
+# Example proposal only
 [[planned]]
-name = "clippy::manual_checked_ops"
-level = "warn"
-activate_when_msrv = "1.95"
-reason = "Prefer checked arithmetic over manual guards."
+name = "clippy::manual_string_new"
+min_msrv = "1.95"
+owner = "rust/lints"
+expected_fallout = "Empty string construction in test fixtures"
+activation = "After reviewing and updating the affected tests"
 ```
 
 ### Clippy Debt Entry

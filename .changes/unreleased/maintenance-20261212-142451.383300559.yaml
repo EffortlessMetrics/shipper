@@ -1,0 +1,6 @@
+kind: maintenance
+body: Test the workspace lint rules with real compiler diagnostics, check that every member inherits the policy, and flag discarded errors and other failure-prone patterns on Rust 1.95.
+time: 2026-12-12T14:24:51.383300559-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

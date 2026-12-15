@@ -390,7 +390,8 @@ mod edge_case_tests {
     fn parsed_durations_support_subtraction() {
         let a = parse_duration("2m").unwrap();
         let b = parse_duration("30s").unwrap();
-        assert_eq!(a - b, Duration::from_secs(90));
+        assert_eq!(a.checked_sub(b), Some(Duration::from_secs(90)));
+        assert_eq!(b.checked_sub(a), None);
     }
 
     #[test]

@@ -174,10 +174,7 @@ pub(crate) fn run_sequential_scheduler(
                     .map_err(|_| anyhow::anyhow!("sequential publish worker join failed for {key}"))
             })?;
 
-            match result.result {
-                Ok(receipt) => receipts.push(receipt),
-                Err(error) => return Err(error),
-            }
+            receipts.push(result.result?);
         }
 
         crate::engine::parallel::replay_buffered_messages_to_host(reporter, &send_reporter);

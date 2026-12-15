@@ -287,7 +287,7 @@ approved source and archives before publication.
 
 ## Policy Gates (xtask-Enforced, Inside `ci.yml`'s `policy` Job)
 
-The `policy` job runs each check in blocking-allowlist mode and uploads `target/policy/` as an artifact regardless of outcome.
+The `policy` job runs the seven file and workflow checks in blocking-allowlist mode and uploads `target/policy/` regardless of outcome. Workspace tests exercise the lint policy. Release gates also invoke the lint and no-panic commands directly.
 
 | Check | What it proves | Introduced |
 |---|---|---|
@@ -298,7 +298,7 @@ The `policy` job runs each check in blocking-allowlist mode and uploads `target/
 | `cargo xtask check-workflow-surfaces` | `.github/workflows/*.yml` files match `policy/workflow-allowlist.toml`. | #210 |
 | `cargo xtask check-process-policy` | Workflow `run:` commands stay inside their declared process profile. | #211 |
 | `cargo xtask check-network-policy` | Workflow endpoints stay inside their declared network profile. | #211 |
-| `cargo xtask check-lint-policy` | MSRV agrees across `Cargo.toml`, `clippy.toml`, `policy/clippy-lints.toml`; every `[workspace.lints.clippy]` entry has a ledger entry. | #179 / #191 |
+| `cargo xtask check-lint-policy` | Checks MSRV alignment, Rust and Clippy names and levels in both directions, and lint inheritance for every workspace member. The `xtask` compiler test verifies diagnostics and clean controls. | #179 / #191 |
 | `cargo xtask no-panic check --mode blocking` | No new panic-family debt since `policy/no-panic-baseline.json`. Runs in `release.yml` policy-gate today (see Release Proof). | #187 |
 
 ## Advisory / Routed (PRs only)
