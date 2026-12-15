@@ -583,6 +583,7 @@ workspace publishing and recovery.
 | `shipper publish` | Ambiguous cargo result remains `StillUnknown` before receipt finalization | `1` |
 | `shipper resume` | All packages already terminal | `0` |
 | `shipper resume` | Plan/state mismatch | `1` unless the mismatch permits an explicit override |
+| `shipper publish`, `resume`, `rehearse` | Failed to deliver a final report, including after a successful upload | `1` |
 | `shipper status` | Mixed registry state read succeeds | `0` |
 | `shipper status` | Registry/query failure | `1` |
 | `shipper status --durable` | Valid local evidence posture, including fail-closed classified outcomes | `0` |
@@ -613,8 +614,8 @@ Read the exit code together with the current invocation's output.
 | Code | Meaning | What CI should do |
 |---:|---|---|
 | `0` | All targeted packages were published or skipped | Check that the intended plan and targets ran |
-| `1` | Operational error, including a controlled stop | Inspect the error, state and events before choosing any recovery action |
-| `2` | Finalized `partial_failure` or a usage error | Distinguish the two from current output and follow the evidence for each target |
+| `1` | Operational error, including a controlled stop or a lost report after finalization | Inspect the error, state and events before choosing any recovery action |
+| `2` | Reported `partial_failure` or a usage error | Distinguish the two from current output and follow the evidence for each target |
 
 A finalized plan with any unfinished package reports `partial_failure`,
 even if every package failed. The current finalizer never emits
@@ -676,6 +677,27 @@ different location. With multiple registries, inspect each
 code reflects the worst result. Shipper emits each registry's output as it
 finishes. A later error can exit `1` after an earlier registry has already
 produced stdout and a receipt. Check each registry before resuming.
+
+### If the final report cannot be written
+
+A closed pipe or full destination can cause exit 1 **after uploads**. Keep
+the state directory, discard incomplete output and check the registry.
+A reporting failure changes neither a saved receipt nor the upload history.
+If stderr was redirected to the same broken pipe, there may be no diagnostic.
+
+- When execution returns a receipt but writing the report fails,
+  `publish --format json` and `resume --format json` send an error envelope
+  to stderr with category `report_failed`. The safety flag is false. The
+  diagnostic identifies the registry, recorded result and evidence paths.
+  Treat `status: failed` as the command status. Compare the receipt with
+  the registry to determine which packages are visible.
+- With multiple targets, earlier documents can be complete and the last
+  one truncated. Shipper stops before starting the next target. In text
+  mode a failed registry heading stops *before* that target runs.
+- For `rehearse`, check `rehearsal.json`, `events.jsonl` and staging.
+  A skipped rehearsal produces no new receipt.
+
+See [recover from a lost report](../failure-modes.md#recover-from-a-lost-report).
 
 ## See also
 

@@ -1826,3 +1826,6 @@ fn rehearsal_gate_command_line_name_completes_a_partial_config_without_a_live_se
 
 #[path = "e2e_rehearse/batch.rs"]
 mod batch;
+
+#[path = "e2e_rehearse/output.rs"]
+mod output;

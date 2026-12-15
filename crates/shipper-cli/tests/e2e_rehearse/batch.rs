@@ -303,3 +303,70 @@ fn rehearsal_refusal_never_opens_a_delivery_run() {
         }
     }
 }
+
+#[test]
+#[serial]
+fn closed_report_stops_the_batch_at_the_first_incomplete_document() {
+    for action in ["publish", "resume"] {
+        let batch = Batch::new();
+        let first = batch.prepare("live");
+        let second = batch.prepare("other");
+        if action == "resume" {
+            batch.command("publish", "live,other").assert().success();
+        }
+        let finishes = || {
+            count_events_matching(&read_events(&first.join("events.jsonl")), |event| {
+                event_type_matches(event, "ExecutionFinished")
+            })
+        };
+        let before_first = finishes();
+        let ledger = fs::read(&batch.fixture.calls).unwrap();
+        let before = fs::read(second.join("events.jsonl")).unwrap();
+        let other_hits = batch.requests.load(Ordering::SeqCst);
+        let error = super::output::closed_output(&batch.command(action, "live,other"), false);
+        let report: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(report["category"], "report_failed", "{report}");
+        assert_eq!(report["command"], action);
+        assert!(
+            report["detail"].as_str().unwrap().contains("live"),
+            "{report}"
+        );
+        assert!(first.join("receipt.json").is_file());
+        assert_eq!(finishes(), before_first + 1);
+        assert_eq!(fs::read(&batch.fixture.calls).unwrap(), ledger);
+        assert_eq!(before, fs::read(second.join("events.jsonl")).unwrap());
+        assert_eq!(other_hits, batch.requests.load(Ordering::SeqCst));
+    }
+}
+
+#[test]
+#[serial]
+fn closed_report_heading_stops_before_the_first_human_target() {
+    let batch = Batch::new();
+    let first = batch.prepare("live");
+    let second = batch.prepare("other");
+    let mut cmd = loopback_shipper_cmd();
+    cmd.current_dir(batch.fixture.workspace.path())
+        .args([
+            "publish",
+            "--allow-dirty",
+            "--skip-ownership-check",
+            "--no-readiness",
+            "--verify-mode",
+            "none",
+            "--registries",
+            "live,other",
+        ])
+        .arg("--state-dir")
+        .arg(&batch.fixture.state)
+        .env("SHIPPER_CARGO_BIN", &batch.fixture.cargo)
+        .env("SHIPPER_FAKE_CARGO_LOG", &batch.fixture.calls);
+    let calls = fs::read(&batch.fixture.calls).unwrap();
+    let error = super::output::closed_output(&cmd, false);
+    assert!(error.contains("before starting 'live'"), "{error}");
+    assert!(!first.join("receipt.json").exists());
+    assert!(!second.join("receipt.json").exists());
+    assert_eq!(batch.fixture.live_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(batch.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(calls, fs::read(&batch.fixture.calls).unwrap());
+}

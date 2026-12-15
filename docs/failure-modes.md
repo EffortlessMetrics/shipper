@@ -554,6 +554,25 @@ shipper publish --max-attempts 10 --base-delay 5s --max-delay 5m
 
 ---
 
+## Recover from a lost report
+
+If stdout breaks during `publish` or `resume`, exit 1 can mean that
+delivery of the report failed after the registry accepted packages.
+A JSON diagnostic on stderr with category `report_failed` identifies
+this case. A closed stderr can also hide that diagnostic.
+
+1. Preserve the state directory and any complete output documents. Use
+   the matching checkout, registry configuration and package selection.
+2. Inspect `receipt.json`, `events.jsonl`, `state.json` and any
+   reconciliation evidence. For a batch, check every target directory.
+3. Compare the retained results with the registry. Resolve any unknown
+   upload before considering another execution. A successful receipt
+   can be [inspected again](how-to/inspect-state-and-receipts.md) without
+   publishing anything.
+
+For a rehearsal, verify the alternate registry and `rehearsal.json`
+before deciding whether a fresh isolated staging environment is needed.
+
 ## Failure mode: CI cancellation
 
 **Scenario:** A GitHub Actions job is cancelled (timeout, manual cancel, or a
