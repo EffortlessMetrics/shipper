@@ -6,6 +6,9 @@ use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::tempdir;
 
+#[path = "support/checkout.rs"]
+mod checkout;
+
 fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
@@ -120,7 +123,7 @@ fn config_init_generated_file_is_valid() {
 
 #[test]
 #[serial_test::serial]
-fn configuration_examples_validate_and_apply() {
+fn config_init_generated_defaults_apply() {
     let td = tempdir().unwrap();
     let path = td.path().join("example.toml");
     shipper_cmd()
@@ -134,18 +137,15 @@ fn configuration_examples_validate_and_apply() {
     assert_eq!(defaults.max_attempts, 6);
     assert!(defaults.webhook.url.is_empty());
     assert!(defaults.rehearsal_registry.is_none());
+}
 
-    // Cargo archives contain only the crate. In a checkout, also require and
-    // exercise the workspace guide, including examples that change defaults.
-    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    if crate_dir.join("Cargo.toml.orig").is_file()
-        && crate_dir.join(".cargo_vcs_info.json").is_file()
-    {
-        return;
-    }
-    let guide = fs::read_to_string(crate_dir.join("../../docs/configuration.md"))
-        .expect("workspace configuration guide")
-        .replace("\r\n", "\n");
+#[cfg_attr(shipper_packaged, ignore = "needs repository configuration guide")]
+#[test]
+#[serial_test::serial]
+fn configuration_examples_validate_and_apply() {
+    let td = tempdir().unwrap();
+    let path = td.path().join("example.toml");
+    let guide = checkout::fixture("docs/configuration.md");
     let mut checked_retry = false;
     let mut checked_rehearsal = false;
     let mut checked_webhook = false;

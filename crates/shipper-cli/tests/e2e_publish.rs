@@ -4,6 +4,9 @@
 //! verification, --dry-run-like behavior, --package scoping, custom --state-dir,
 //! failed publishes, and re-running publish when everything is already published.
 
+#[path = "support/checkout.rs"]
+mod checkout;
+
 #[path = "e2e_publish/ci_github_actions.rs"]
 mod ci_github_actions;
 #[path = "e2e_publish/ci_providers.rs"]

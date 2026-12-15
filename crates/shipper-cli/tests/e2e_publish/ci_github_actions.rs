@@ -6,14 +6,14 @@ use serial_test::serial;
 use yaml_serde::Value;
 
 const SECRET: &str = "ci-recipe-secret-sentinel";
-const GUIDE: &str = include_str!("../../../../docs/how-to/run-in-github-actions.md");
 
 fn documented_workflow() -> Result<Value> {
     documented_yaml_after("## Minimal workflow\n")
 }
 
 fn documented_yaml_after(heading: &str) -> Result<Value> {
-    let section = GUIDE
+    let guide = checkout::fixture("docs/how-to/run-in-github-actions.md");
+    let section = guide
         .split_once(heading)
         .context("documented workflow section")?
         .1;
@@ -37,6 +37,7 @@ fn documented_auth_steps() -> Result<Vec<Value>> {
         .clone())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 fn ci_github_actions_auth_example_keeps_explicit_fallback_control() -> Result<()> {
     let steps = documented_auth_steps()?;
@@ -66,6 +67,7 @@ fn ci_github_actions_auth_example_keeps_explicit_fallback_control() -> Result<()
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -221,6 +223,7 @@ fn upload_step(steps: &[Value]) -> Result<&Value> {
         .context("generated upload step")
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[serial]
 fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Result<()> {
@@ -686,6 +689,7 @@ pub(super) fn assert_publication(
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -696,6 +700,7 @@ fn ci_github_actions_generated_default_success_and_failure_retain_evidence() -> 
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -762,6 +767,7 @@ fn ci_github_actions_fresh_guard_preserves_each_retained_evidence_path() -> Resu
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -805,6 +811,7 @@ fn ci_github_actions_ordinary_preflight_is_not_fresh_publication_authority() -> 
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -838,6 +845,7 @@ fn ci_github_actions_preflight_refuses_failed_or_inconclusive_reports() -> Resul
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -871,6 +879,7 @@ fn ci_github_actions_public_owners_gap_needs_explicit_approval() -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]

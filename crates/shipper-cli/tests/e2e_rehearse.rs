@@ -34,6 +34,9 @@
 //! documented in `docs/how-to/run-recover-rehearsal.md`. The real rehearsal
 //! exercises the same invariants against crates.io proper.
 
+#[path = "support/checkout.rs"]
+mod checkout;
+
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -1002,8 +1005,7 @@ fn transfer_release_artifact(source: &Path, destination: &Path) {
     }
 }
 
-fn release_artifact_step(job: &str, name: &str) -> &'static str {
-    let workflow = include_str!("../../../.github/workflows/release.yml");
+fn release_artifact_step<'a>(workflow: &'a str, job: &str, name: &str) -> &'a str {
     workflow
         .split(&format!("  {job}:\n"))
         .nth(1)
@@ -1016,25 +1018,30 @@ fn release_artifact_step(job: &str, name: &str) -> &'static str {
         .expect("release step body")
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository release workflow")]
 #[test]
 #[serial]
 fn release_artifact_supports_publish_then_two_resume_dispatches() {
+    let workflow = checkout::fixture(".github/workflows/release.yml");
     let upload_name = |job, step| {
-        release_artifact_step(job, step)
+        release_artifact_step(&workflow, job, step)
             .lines()
             .find_map(|line| line.strip_prefix("          name: "))
             .expect("literal artifact upload name")
     };
     let publish_name = upload_name("publish-crates-io", "Upload .shipper/ (final state)");
     let resume_name = upload_name("release-resume", "Upload .shipper/ (post-resume state)");
-    let selected_name =
-        release_artifact_step("release-resume", "Select prior .shipper/ state artifact")
-            .split("select(.name == \"")
-            .nth(1)
-            .expect("exact artifact name selector")
-            .split('"')
-            .next()
-            .expect("selected artifact name");
+    let selected_name = release_artifact_step(
+        &workflow,
+        "release-resume",
+        "Select prior .shipper/ state artifact",
+    )
+    .split("select(.name == \"")
+    .nth(1)
+    .expect("exact artifact name selector")
+    .split('"')
+    .next()
+    .expect("selected artifact name");
 
     let td = tempdir().expect("tempdir");
     let root = td.path();

@@ -24,6 +24,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     emit_git_rerun_hints();
 
+    // Only tests use this flag. Require both Cargo archive markers so a
+    // local backup or a missing checkout fixture cannot suppress a test.
+    println!("cargo::rustc-check-cfg=cfg(shipper_packaged)");
+    if std::path::Path::new("Cargo.toml.orig").is_file()
+        && std::path::Path::new(".cargo_vcs_info.json").is_file()
+    {
+        println!("cargo::rustc-cfg=shipper_packaged");
+    }
+
     let git_sha = Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
         .output()

@@ -91,23 +91,21 @@ fn recipe<'a>(provider: &str, yaml: &'a Value) -> Result<(&'a str, &'a str, &'a 
     ))
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository CI templates")]
 #[test]
 #[serial]
 fn ci_providers_checked_in_examples_match_the_generated_publication() -> Result<()> {
-    let gitlab: Value =
-        yaml_serde::from_str(include_str!("../../../../templates/gitlab-publish.yml"))?;
+    let gitlab: Value = yaml_serde::from_str(&checkout::fixture("templates/gitlab-publish.yml"))?;
     ensure!(gitlab == generate("gitlab", ".shipper")?);
 
-    let circle: Value =
-        yaml_serde::from_str(include_str!("../../../../templates/circleci-config.yml"))?;
+    let circle: Value = yaml_serde::from_str(&checkout::fixture("templates/circleci-config.yml"))?;
     let generated = generate("circleci", ".shipper")?;
     ensure!(circle["jobs"]["publish"] == generated["jobs"]["publish"]);
     let jobs = &circle["workflows"]["publish"]["jobs"];
     ensure!(jobs[1]["approve-release"]["requires"][0] == "check");
     ensure!(jobs[2] == generated["workflows"]["publish"]["jobs"][1]);
 
-    let azure: Value =
-        yaml_serde::from_str(include_str!("../../../../templates/azure-pipelines.yml"))?;
+    let azure: Value = yaml_serde::from_str(&checkout::fixture("templates/azure-pipelines.yml"))?;
     let generated = generate("azure-devops", ".shipper")?;
     ensure!(azure["jobs"][1]["dependsOn"] == "check");
     ensure!(azure["jobs"][1]["steps"] == generated["steps"]);
@@ -208,6 +206,7 @@ fn ci_providers_refuse_nonportable_paths_without_partial_yaml() -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
