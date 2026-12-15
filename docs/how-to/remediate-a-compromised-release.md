@@ -25,7 +25,12 @@ This guide uses Shipper's current proof-backed remediation boundary:
 
 - A `receipt.json` from the compromised release, usually
   `.shipper/receipt.json`.
-- The crate name and version where the compromise starts.
+- The exact release checkout and Cargo registry mapping. Select the same
+  `--registry` for planning and execution. Substitute its name for `crates-io`
+  throughout this example. An API URL does not redirect Cargo.
+- The crate name and version where the compromise starts. Use the complete
+  workspace without package filters. A filtered graph can miss dependents.
+  Execution visits every recorded step until completion or the first failure.
 - An incident reason from a CVE, audit report, security ticket, or operator
   note.
 - Registry credentials only if you choose to execute yanks. The dry-run plan
@@ -37,11 +42,11 @@ Start with a dry run. This is the safest default because it creates the
 evidence artifact before any irreversible registry action:
 
 ```bash
-shipper remediate --dry-run \
+shipper remediate --dry-run --registry crates-io \
   --from-receipt .shipper/receipt.json \
   --crate my-lib \
   --target-version 0.3.0 \
-  --reason "CVE-2026-0001: token leak via Debug impl"
+  --reason "CVE-2026-0001"
 ```
 
 This writes:
@@ -69,6 +74,8 @@ unless you deliberately record them elsewhere.
 
 Inspect `.shipper/remediation-plan.json` before execution. At minimum, confirm:
 
+- The incident record explains the reason. It is redacted in the artifact
+  and remediation events.
 - `source_receipt` points at the compromised release receipt.
 - `target.crate` and `target.version` match the bad crate version.
 - `affected_packages` covers the expected downstream crates.
@@ -85,7 +92,7 @@ which containment action was reviewed.
 After review, execute the recorded containment yanks:
 
 ```bash
-shipper remediate --execute-plan .shipper/remediation-plan.json
+shipper remediate --execute-plan .shipper/remediation-plan.json --registry crates-io
 ```
 
 This command consumes the reviewed artifact and runs only the recorded yank
@@ -123,13 +130,15 @@ resolved from the caller's directory unless absolute.
 For a one-off operator action you can still use the lower-level primitive:
 
 ```bash
-shipper yank \
+shipper yank --registry crates-io \
   --crate my-lib \
   --version 0.3.0 \
-  --reason "CVE-2026-0001: token leak via Debug impl" \
+  --reason "CVE-2026-0001" \
   --mark-compromised
 ```
 
+Direct yanks record reasons in plain text in the event log and any requested
+receipt annotation. Use a non-sensitive incident reference.
 Use this direct path only when you intentionally want to combine live yank
 execution with receipt annotation for a known crate version. Prefer the
 dry-run plan when the compromise may affect multiple workspace crates.
@@ -156,24 +165,14 @@ a direct `yank --mark-compromised`, you can also use the receipt-based
 shipper fix-forward --from-receipt .shipper/receipt.json
 ```
 
-This reads compromised receipt entries and prints a supersession plan:
+The plan lists published versions marked compromised in dependency order.
+For example, `my-lib: 0.3.0 -> 0.3.0-next` uses a placeholder. Choose a real
+successor version and check dependent requirements. The command makes no
+manifest edits, yanks or uploads. An empty plan is a reason to check the
+selected receipt and journal. Preserve both. Never repeat a yank to create a
+marker or hand-edit the receipt to force a suggestion.
 
-```text
-# fix-forward plan - registry=crates-io, plan_id=abc123
-# 1 package(s) marked compromised
-# Steps:
-#   1. For each crate below, bump the version in its Cargo.toml to the
-#      suggested successor (or your preferred bump).
-#   2. Commit the bumps; they're part of the fix-forward audit trail.
-#   3. Run `shipper publish` to ship the successors in topo order.
-#
-  1. my-lib: 0.3.0 -> 0.3.0-next
-```
-
-`fix-forward` is planning only. It does not edit `Cargo.toml` and does not
-invoke `shipper publish`.
-
-The operator steps are:
+Before publishing a successor, work through these steps.
 
 1. Bump the compromised crate to a clean successor version.
 2. Bump any workspace crate that should travel with it.
@@ -206,26 +205,42 @@ upgrade their lockfiles to the clean chain.
 
 ## Optional: Generate a Yank Plan Without `remediate`
 
-If you already marked receipt entries compromised with `shipper yank
---mark-compromised`, or if you want a text-only containment plan, use
-`plan-yank`:
+Use this alternative **before containment**, from the matching checkout.
+The graph comes from the selected workspace. The receipt supplies the
+published versions. This example starts with a broken `top-app` release.
 
 ```bash
-shipper plan-yank \
-  --from-receipt .shipper/receipt.json \
-  --compromised-only
+shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build
 ```
 
-Output is a copy-pasteable list of `shipper yank` commands:
+Read the numbered text as a checklist. It contains placeholders and can
+include arbitrary reason text. Never pass it to a shell. For a reviewable
+file, save JSON to a new path and check that the command succeeded.
 
-```text
-# yank plan (reverse topological) - registry=crates-io, plan_id=abc123, filter=compromised_only
-# 1 entries
-  1. shipper yank --crate my-lib --version 0.3.0 --reason <REASON>
+```bash
+shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build --format json > yank-plan.json
+jq '{registry,plan_id,entries}' yank-plan.json
 ```
 
-For multi-crate compromises, yank order is dependents-first: the opposite of
-publish order.
+Check the original plan, registry, every expected dependent, versions, reasons
+and order against release records. Use non-sensitive reasons. These appear in
+the plan and event log. Confirm each version still needs containment.
+The separate `--compromised-only` filter selects any marked receipt entry,
+even one with state `Skipped`. A marker can record a yank that already
+succeeded. It cannot tell you whether another
+yank is necessary.
+
+Only after explicit approval for this exact plan and target, run the
+following command. **It changes registry state without a confirmation
+prompt.** A mismatched registry is refused. If execution stops, compare
+the retained events with registry state before any further action.
+
+```bash
+shipper yank --registry crates-io --plan yank-plan.json
+```
+
+This plan belongs to `yank --plan`. For `remediate --execute-plan`, use
+the separate artifact generated in step 1.
 
 ## Worked Example
 
@@ -236,7 +251,7 @@ clean successor.
 
 ```bash
 # 1. Generate the reviewed plan.
-shipper remediate --dry-run \
+shipper remediate --dry-run --registry crates-io \
   --from-receipt .shipper/receipt.json \
   --crate core \
   --target-version 0.3.0 \
@@ -248,7 +263,7 @@ shipper remediate --dry-run \
 After explicit approval of the recorded containment steps, execute the plan.
 
 ```bash
-shipper remediate --execute-plan .shipper/remediation-plan.json
+shipper remediate --execute-plan .shipper/remediation-plan.json --registry crates-io
 ```
 
 Review the successor suggestions from that same plan.

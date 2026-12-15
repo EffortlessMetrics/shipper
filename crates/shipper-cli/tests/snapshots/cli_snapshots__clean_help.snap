@@ -2,28 +2,30 @@
 source: crates/shipper-cli/tests/cli_snapshots.rs
 expression: normalize_help_output(&stdout)
 ---
-Delete the run artifacts under `state_dir` (default `.shipper`).
-Keep sparse-index data and guard files, including in a registry named `cache`.
+Delete retained run evidence from the state directory and every immediate
+subdirectory, regardless of registry or package. Archive the files first.
+For a stopped publish, preserve the evidence and check
+`shipper status --durable` before acting.
 
-Removes `state.json`, `receipt.json`, `events.jsonl`, and any
-`preflight-only-*.events.jsonl` sidecars. This discards the authoritative
-event log for the run, so treat it as destructive: clean when you are
-deliberately starting a fresh plan, not to work around a failed publish
-(use `shipper resume` for that).
+Removes `state.json`, `events.jsonl`, regular preflight audit logs,
+`receipt.json` and `reconciliation.json`. Use `--keep-receipt` to retain
+the last two. Sparse-index data and persistent guard files stay in place.
+An active owner or incomplete process cleanup blocks deletion even with
+`--force`. Check for older or foreign writers before overriding a lock record.
 
 EXAMPLES:
-    # Start a fresh plan after an abandoned run:
-    shipper clean
-
-    # Clear resumable state but keep the audit receipt:
+    # After archiving an inactive run, retain the receipt and reconciliation:
     shipper clean --keep-receipt
+
+    # Remove the run evidence in a disposable state directory:
+    shipper clean --state-dir .shipper-test --format json
 
 
 Usage: shipper-cli clean [OPTIONS]
 
 Options:
       --keep-receipt
-          Keep receipt.json (remove state.json and all event logs only)
+          Keep receipt.json and reconciliation.json while removing the state and logs
 
       --config <CONFIG>
           Path to a custom configuration file (.shipper.toml)
@@ -33,32 +35,23 @@ Options:
           
           [default: Cargo.toml]
 
-      --registry <REGISTRY>
-          Cargo registry name (default: crates-io)
-
-      --api-base <API_BASE>
-          Registry API base URL (default: <https://crates.io>)
-
       --allow-loopback
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
-
-      --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
+      --force
+          Override unknown lock metadata; never an active OS guard
+
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
-      --verbose
-          Show detailed dependency analysis for plan command
-
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

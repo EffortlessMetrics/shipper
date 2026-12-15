@@ -4,10 +4,10 @@ expression: normalize_help_output(&stdout)
 ---
 Resume a previous publish run.
 
-Loads `.shipper/state.json`, validates it against the current plan, skips
-already-published packages, and continues from the first pending or failed
-package. Use this after a killed runner, network interruption, or manual
-stop.
+This can upload crates. Run `shipper status --durable` first from the matching
+checkout with the same registry, state directory and readiness settings. Resume
+only when the retained evidence permits it. Stop on an unknown disposition,
+a live owner, mismatched evidence or an unresolved registry response.
 
 EXAMPLES:
     # Continue the current workspace release from persisted state:
@@ -21,8 +21,8 @@ entries. In parallel mode, it selects the target's whole dependency level and
 later levels; an earlier same-level sibling can therefore block retry-budget
 admission.
 
-    # Force resume when the computed plan differs from saved state:
-    shipper resume --force-resume
+A changed plan can repeat uploads. Restore the original inputs and inspect
+the journal before considering an override.
 
 
 Usage: shipper-cli resume [OPTIONS]
@@ -46,7 +46,7 @@ Options:
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
 
       --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
+          Select workspace packages by name (repeatable). Defaults to all publishable members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
@@ -56,9 +56,6 @@ Options:
 
       --allow-dirty
           Allow publishing from a dirty git working tree
-
-      --skip-ownership-check
-          Skip the public owners query during preflight
 
       --strict-ownership
           Require a registry token during strict-ownership preflight and before publish execution. Preflight also fails on public owners query errors.
@@ -83,12 +80,6 @@ Options:
       --retry-jitter <RETRY_JITTER>
           Jitter factor for retry delays (0.0 = no jitter, 1.0 = full jitter; default: 0.5)
 
-      --verify-timeout <VERIFY_TIMEOUT>
-          How long to wait for registry visibility after a successful publish (default: 2m)
-
-      --verify-poll <VERIFY_POLL>
-          Poll interval for checking registry visibility (default: 5s)
-
       --readiness-method <READINESS_METHOD>
           Check visibility with api (default), index, or both. With both, either can confirm a version and both must confirm absence
 
@@ -102,7 +93,7 @@ Options:
           Disable readiness checks (for advanced users)
 
       --force-resume
-          Force resume even if the computed plan differs from the state file
+          Allow a changed plan ID on the same registry. Can repeat uploads. Check durable status first
 
       --force
           Override unknown lock metadata; never an active OS guard
@@ -111,10 +102,7 @@ Options:
           Minimum age for confirmed abandoned legacy locks (e.g. 1h, 30m; default: 1h)
 
       --policy <POLICY>
-          Publish policy: safe (verify+strict), balanced (verify when needed), fast (no verify; default: safe)
-
-      --verify-mode <VERIFY_MODE>
-          Verify mode: workspace (default), package (per-crate), none (no verify)
+          Select safe (default), balanced or fast. Balanced skips ownership checks. Fast also skips preflight dry runs and readiness checks
 
       --parallel
           Enable parallel publishing (packages at the same dependency level are published concurrently)
@@ -131,49 +119,29 @@ Options:
       --webhook-secret <WEBHOOK_SECRET>
           Optional secret for signing webhook payloads
 
-      --encrypt
-          Read encrypted state and receipt with status --durable; execution does not support encryption
-
-      --encrypt-passphrase <ENCRYPT_PASSPHRASE>
-          Passphrase for encrypted durable status (prefer the SHIPPER_ENCRYPT_KEY environment variable)
-
       --registries <REGISTRIES>
-          Target registries for multi-registry publishing (comma-separated list) Example: --registries crates-io,my-registry
+          Select registry names from the configured catalog (comma-separated)
 
       --all-registries
-          Publish to all configured registries
+          Select all configured registries
 
       --resume-from <RESUME_FROM>
           Select where resume begins: sequential uses the named package and later plan entries; parallel uses its whole dependency level and later levels
 
       --rehearsal-registry <REHEARSAL_REGISTRY>
-          Name of a registry (from `[[registries.registries]]` in `.shipper.toml`) to rehearse the publish against before live dispatch.
-          
-          Runs the rehearsal publish flow against the alternate registry and enables the live-publish rehearsal gate when configured.
+          Name the alternate registry for `rehearse`. On a live run, require a passing receipt for this registry and plan. Run the rehearsal separately
 
       --skip-rehearsal
-          Skip rehearsal even if `.shipper.toml` enables it.
-          
-          Use with caution — rehearsal is the proof boundary between "we built it" and "we verified it actually resolves from a registry." Bypassing it should be rare.
-
-      --smoke-install <CRATE>
-          Crate name to smoke-install after a successful rehearsal.
-          
-          Runs `cargo install --registry <rehearsal> <CRATE>` against the rehearsal registry to prove the crate actually resolves and installs end-to-end — the scenario that workspace-path dependencies defeat and that killed the rc.1 first-publish.
-          
-          The named crate must be in the plan AND have a `[[bin]]` target. Library-only crates cannot be smoke-installed directly; use a consumer-workspace build instead (follow-on).
+          Bypass the configured rehearsal requirement for a live run. This allows uploads without a passing rehearsal
 
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
-      --verbose
-          Show detailed dependency analysis for plan command
-
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

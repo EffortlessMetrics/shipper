@@ -37,19 +37,25 @@ Options:
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
 
       --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
+          Select workspace packages by name (repeatable). Defaults to all publishable members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
+      --registries <REGISTRIES>
+          Select registry names from the configured catalog (comma-separated)
+
+      --all-registries
+          Select all configured registries
+
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

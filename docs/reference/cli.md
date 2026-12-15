@@ -68,6 +68,12 @@ a mismatch stops before Cargo mutation calls or evidence writes.
 
 Every containment call passes `cargo yank --registry <name>` explicitly,
 including `crates-io`, so Cargo's configured default cannot change the target.
+Check Cargo's mapping for that name. `--api-base` does not redirect Cargo.
+Use the complete release checkout, matching registry and no package filters
+for graph planning. Verify every affected dependent against release records.
+Yank and remediation execution visit all recorded steps until a failure.
+Package selection cannot narrow a reviewed plan or the scope of `clean`.
+
 Cargo executes in the selected workspace root. Default and relative
 `--state-dir` paths resolve from that root, including when `--manifest-path`
 selects a workspace from another directory; absolute state paths retain their
@@ -115,10 +121,9 @@ effect; a receipt replaced for another registry is preserved and not amended.
 
 `yank` and `remediate --execute-plan` support `--format text` only. They reject
 `--format json` with usage exit `2` before workspace discovery, evidence writes,
-or Cargo. The existing remediation dry-run JSON output is unchanged. The broader
-secondary-command format contract is tracked in
-[#277](https://github.com/EffortlessMetrics/shipper-swarm/issues/277); containment
-execution does not define another JSON result envelope.
+or Cargo. Use [the containment guide](../how-to/remediate-a-compromised-release.md)
+to choose between the two JSON plans. The numbered text is review material.
+Neither execution command prompts for confirmation.
 
 ## Commands at a glance
 
@@ -134,8 +139,8 @@ execution does not define another JSON result envelope.
 | `shipper doctor` | Environment / auth / connectivity diagnostics | No retained state (disposable directory-access probe) |
 | `shipper inspect-events` | View the event log | No |
 | `shipper inspect-receipt` | View the end-of-run receipt | No |
-| `shipper clean` | Clean run evidence in the state directory and immediate registry directories. Retain sparse-index data and guard files. | Yes (destructive) |
-| `shipper yank` | Yank one `crate@version`, or execute a reviewed yank plan — containment, not undo | Yes (events; registry-mutating) |
+| `shipper clean` | Clean run evidence in the state directory and every immediate subdirectory. Retain sparse-index data and guard files. | Yes (destructive) |
+| `shipper yank` | Yank one version or execute a reviewed plan for one registry | Yes (events; registry-mutating) |
 | `shipper plan-yank` | Generate a reverse-topological yank plan from a receipt | No (prints the plan) |
 | `shipper fix-forward` | Generate a supersession plan from a receipt marked compromised | No (prints the plan) |
 | `shipper remediate` | Generate or execute a receipt-driven remediation plan | Yes (`remediation-plan.json`; `--execute-plan` yanks) |
@@ -165,6 +170,36 @@ port. Use `--registries rehearsal --rehearsal-registry rehearsal` to select an
 entry named `rehearsal`; declaring `[[registries.registries]]` alone does not
 change the command's selected registry. This is a configured-identity guard, not proof of
 DNS, resolved-address, account, namespace, or administrative isolation.
+
+### Output and side effects
+
+Requested reports and generated files printed to the terminal go to stdout.
+Diagnostics go to stderr. A successful read or diagnostic report can describe
+an unsuccessful release. Check the recorded outcome before acting. Workspace
+discovery can ask Cargo to resolve dependencies or update a lockfile even
+when Shipper leaves its own evidence unchanged.
+
+Successful `yank`, `yank --plan` and `remediate --execute-plan` use stderr
+for progress and completion. With `--quiet`, both streams can be empty on
+success. Check the exit status and the `PackageYanked` events in
+`events.jsonl`. After any failure, reconcile the registry before acting.
+
+| Command | Inputs and output | What to check next | Executable coverage in `shipper-cli` |
+|---|---|---|---|
+| `doctor` | Tools, configuration and registry probes. Text or JSON. | Resolve missing prerequisites. An owners lookup alone cannot prove publish authority. | `e2e_doctor` |
+| `rehearse` | A distinct configured target. Real uploads, a text result and `rehearsal.json`. | Check the selected endpoint, event and rehearsal result before any live run. | `e2e_rehearse` |
+| `inspect-events` | Plaintext journal and audit files. Text labels or JSON Lines. | Check the exit status for completeness and consult the journal for publish history. | `e2e_expanded retained_inspection` |
+| `inspect-receipt` | A plaintext receipt. Text or one JSON object. | Compare the result and package rows with the journal. A missing receipt cannot rule out an upload. | `e2e_expanded retained_inspection` |
+| `clean` | Inactive state directory and its immediate subdirectories. Prints the file actions in text or JSON. | Archive evidence first. `--keep-receipt` also keeps reconciliation. An active guard or incomplete cleanup blocks removal. | `e2e_resume clean_cleanup_incomplete` |
+| `config init`, `config validate` | A local path. Text confirmation, silent success with `-q`. | Use a new output path, then validate the same file. No checkout required. | `e2e_expanded config` |
+| `completion`, `ci` | A shell or CI provider. The script or YAML goes to stdout even in quiet mode. | Review the generated output before installing it. Redirect to a new file to avoid replacing an existing one. | `e2e_expanded completion`, `bdd_publish template` |
+| `plan-yank`, `fix-forward` | A receipt and workspace. Print review text or JSON without registry changes. | Compare the target, order and versions. A suggested `-next` version is a placeholder. | `e2e_expanded containment_help_examples` |
+| `remediate --dry-run` | A receipt, package, version and reason. Writes `remediation-plan.json` and prints text or JSON. | Review that exact file in the selected state directory. | `e2e_expanded remediate_dry_run` |
+| `yank`, `remediate --execute-plan` | One registry, exclusive state ownership and approval from the operator. Text only. | A nonzero exit can follow a registry change. Reconcile `events.jsonl` and remote facts before acting. | `e2e_expanded containment_context` |
+
+Run a table entry with `cargo test --locked -p shipper-cli --test <suite> <filter>`,
+omitting the filter for a whole suite. The [exit codes](#exit-codes) distinguish
+usage errors and partial execution.
 
 ### Offline evidence inspection
 
@@ -217,7 +252,6 @@ workspace discovery.
 ### Publish safety
 
 - `--policy <safe|balanced|fast>` — verification posture
-- `--verify-mode <workspace|package|none>` — dry-run granularity
 - `--readiness-method <api|index|both>` — [visibility checks](../readiness.md) after upload. With readiness enabled, `index` and `both` also check the index alongside the API before pending or retryable uploads.
 - `--max-attempts <N>` — cumulative retry ceiling per crate across the initial
   publish and later resume segments (default 6). A resume whose retained
@@ -226,10 +260,20 @@ workspace discovery.
   reports the minimum larger ceiling that can permit another attempt, or stops
   for investigation if the supported ceiling range is exhausted.
 - `--base-delay <duration>`, `--max-delay <duration>` — backoff envelope
-- `--verify-timeout <duration>`, `--readiness-timeout <duration>` — verification budgets
+- `--readiness-timeout <duration>` and `--readiness-poll <duration>` control
+  registry visibility waits. Legacy `--verify-timeout` and `--verify-poll`
+  still parse but have no effect on this wait.
+- `--rehearsal-registry <name>` normally requires a passing receipt for
+  that plan and registry. Run [the rehearsal](../how-to/rehearse-against-an-alt-registry.md)
+  separately. Only `rehearse` runs the optional `--smoke-install` check.
+- `--skip-rehearsal` explicitly bypasses the receipt check. It does not create
+  a passing receipt. The bypass warning goes to stderr in ordinary text mode.
+  `--quiet` and JSON execution suppress it. Check the invocation and retained
+  evidence before relying on a rehearsal.
 
 ### Preflight
 
+- `--verify-mode <workspace|package|none>` — dry-run granularity
 - `--preflight-only` — record the assessment in a separate
   `preflight-only-<session>.events.jsonl` file. Use this for a standalone
   check before a fresh run. The generated GitHub Actions publish step

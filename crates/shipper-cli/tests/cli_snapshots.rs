@@ -61,12 +61,21 @@ fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
+fn successful_stdout(output: &std::process::Output) -> std::borrow::Cow<'_, str> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+}
+
 // ── Help texts ───────────────────────────────────────────────────────
 
 #[test]
 fn help_text() {
     let output = shipper_cmd().arg("--help").output().expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("help_text", normalize_help_output(&stdout));
 }
 
@@ -76,7 +85,7 @@ fn plan_help() {
         .args(["plan", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("plan_help", normalize_help_output(&stdout));
 }
 
@@ -86,7 +95,7 @@ fn publish_help() {
         .args(["publish", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("publish_help", normalize_help_output(&stdout));
 }
 
@@ -96,7 +105,7 @@ fn resume_help() {
         .args(["resume", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("resume_help", normalize_help_output(&stdout));
 }
 
@@ -106,7 +115,7 @@ fn resume_help_explains_mode_specific_resume_selection() {
         .args(["resume", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     let normalized = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
 
     for required in [
@@ -129,7 +138,7 @@ fn preflight_help() {
         .args(["preflight", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("preflight_help", normalize_help_output(&stdout));
 }
 
@@ -139,7 +148,7 @@ fn status_help() {
         .args(["status", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("status_help", normalize_status_help_output(&stdout));
 }
 
@@ -149,7 +158,7 @@ fn doctor_help() {
         .args(["doctor", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("doctor_help", normalize_help_output(&stdout));
 }
 
@@ -165,7 +174,7 @@ fn first_run_help_omits_release_execution_controls() {
 
     for args in help_cases {
         let output = shipper_cmd().args(*args).output().expect("failed to run");
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = successful_stdout(&output);
 
         for hidden in [
             "--allow-dirty",
@@ -190,7 +199,7 @@ fn publish_help_keeps_release_execution_controls() {
         .args(["publish", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
 
     for visible in [
         "--allow-dirty",
@@ -212,7 +221,7 @@ fn publish_help_requires_evidence_before_resume_after_ambiguity() {
         .args(["publish", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     let normalized = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     let recovery = normalized
         .split_once("If a run stops")
@@ -292,7 +301,7 @@ fn config_help() {
         .args(["config", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("config_help", normalize_help_output(&stdout));
 }
 
@@ -302,7 +311,7 @@ fn ci_help() {
         .args(["ci", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("ci_help", normalize_help_output(&stdout));
 }
 
@@ -312,7 +321,7 @@ fn clean_help() {
         .args(["clean", "--help"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("clean_help", normalize_help_output(&stdout));
 }
 
@@ -324,7 +333,7 @@ fn version_flag() {
         .arg("--version")
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("version_flag", normalize_output(&stdout));
 }
 
@@ -334,7 +343,7 @@ fn version_flag_verbose() {
         .args(["--version", "--verbose"])
         .output()
         .expect("failed to run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = successful_stdout(&output);
     assert_snapshot!("version_flag_verbose", normalize_output(&stdout));
 }
 
@@ -395,4 +404,162 @@ fn completion_missing_shell_arg() {
         .expect("failed to run");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!("completion_missing_shell", normalize_output(&stderr));
+}
+
+#[test]
+fn secondary_help_scopes_options_even_below_nested_commands() {
+    for command in [
+        "ci github-actions",
+        "ci gitlab",
+        "ci azure-devops",
+        "ci circleci",
+        "completion",
+        "config init",
+        "config validate",
+        "yank",
+        "remediate",
+        "fix-forward",
+        "plan-yank",
+        "clean",
+    ] {
+        let out = shipper_cmd()
+            .args(command.split_whitespace())
+            .arg("--help")
+            .output()
+            .expect("render help");
+        assert!(out.status.success(), "{command}");
+        let help = String::from_utf8(out.stdout).unwrap();
+        for unrelated in [
+            "--package",
+            "--api-base",
+            "--webhook-secret",
+            "--max-attempts",
+            "--no-verify",
+            "--resume-from",
+        ] {
+            assert!(
+                !help.contains(unrelated),
+                "{command} advertises {unrelated}"
+            );
+        }
+        if command.starts_with("ci ") || command.starts_with("config ") || command == "completion" {
+            assert!(!help.contains("--format"), "{command} advertises JSON");
+        }
+        if command.starts_with("config ") {
+            assert!(!help.contains("--manifest-path"));
+            assert!(help.contains("--quiet"));
+        }
+        if command == "clean" {
+            assert!(!help.contains("--registry"));
+            for required in [
+                "--force",
+                "reconciliation.json",
+                "active",
+                "--keep-receipt",
+                "every immediate",
+            ] {
+                assert!(help.contains(required), "{required} missing from {command}");
+            }
+        }
+    }
+}
+
+#[test]
+fn help_keeps_planning_and_remote_changes_distinct() {
+    for (command, expected) in [
+        (
+            "plan-yank",
+            &[
+                "Planning only",
+                "review",
+                "yank --plan",
+                "--format json",
+                "even if its state is Skipped",
+                "every expected dependent",
+                "shipper plan-yank --registry",
+            ][..],
+        ),
+        (
+            "fix-forward",
+            &["Planning only", "shipper fix-forward --format json"][..],
+        ),
+        (
+            "yank",
+            &[
+                "no confirmation prompt",
+                "shipper yank --registry",
+                "visits every entry",
+                "cannot redirect Cargo",
+                "--plan",
+            ][..],
+        ),
+        (
+            "remediate",
+            &[
+                "--dry-run",
+                "--execute-plan",
+                "no confirmation prompt",
+                "Package selection cannot limit execution",
+                "Redacted in the artifact and events",
+                "--dry-run --registry",
+            ][..],
+        ),
+        (
+            "rehearse",
+            &["shipper rehearse --registries", "real uploads"][..],
+        ),
+        ("preflight", &["cannot guarantee", "--preflight-only"][..]),
+        ("resume", &["status --durable", "same registry"][..]),
+    ] {
+        let out = shipper_cmd().args([command, "--help"]).output().unwrap();
+        assert!(out.status.success());
+        let help = String::from_utf8(out.stdout).unwrap();
+        let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in expected {
+            assert!(text.contains(phrase), "{command} missing {phrase}");
+        }
+        for unsafe_advice in [
+            "Pipe the output",
+            "will wrap execution",
+            "Validates everything",
+            "shipper resume --force-resume",
+            "local rehearsal):",
+        ] {
+            assert!(
+                !text.contains(unsafe_advice),
+                "{command} suggests {unsafe_advice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn execution_help_distinguishes_checks_from_live_controls() {
+    for cmd in ["preflight", "rehearse", "publish", "resume"] {
+        let output = shipper_cmd().args([cmd, "--help"]).output().unwrap();
+        let stdout = successful_stdout(&output);
+        let options = stdout.split_once("Options:").expect("help options").1;
+        let live = matches!(cmd, "publish" | "resume");
+        for (flag, shown) in [
+            ("--verify-mode", cmd == "preflight"),
+            ("--smoke-install", cmd == "rehearse"),
+            ("--registries", true),
+            ("--readiness-timeout", live),
+            ("--webhook-url", live),
+            ("--resume-from", live),
+            ("--force-resume", live),
+            ("--parallel", live),
+            ("--skip-rehearsal", live),
+            ("--verify-timeout", false),
+            ("--verify-poll", false),
+            ("--encrypt", false),
+            ("--verbose", false),
+        ] {
+            assert_eq!(
+                options.contains(flag),
+                shown,
+                "{cmd} option {flag}: {options}"
+            );
+        }
+    }
 }
