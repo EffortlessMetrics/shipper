@@ -98,6 +98,16 @@ pub fn preflight_only_events_path(state_dir: &Path, session_id: &str) -> PathBuf
 
 /// Return all preflight-only event sidecars in lexical order.
 pub fn preflight_only_events_paths(state_dir: &Path) -> Result<Vec<PathBuf>> {
+    discover_preflight_only_events(state_dir, false)
+}
+
+/// List regular retained sidecars, reporting any matching link whose target
+/// cannot be resolved. Linked targets are never included as sidecar inputs.
+pub fn retained_preflight_only_events_paths(state_dir: &Path) -> Result<Vec<PathBuf>> {
+    discover_preflight_only_events(state_dir, true)
+}
+
+fn discover_preflight_only_events(state_dir: &Path, check_links: bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
 
     if !state_dir.exists() {
@@ -109,14 +119,9 @@ pub fn preflight_only_events_paths(state_dir: &Path) -> Result<Vec<PathBuf>> {
     {
         let entry =
             entry.with_context(|| format!("failed to read entry in {}", state_dir.display()))?;
-        let file_type = entry
+        let kind = entry
             .file_type()
             .with_context(|| format!("failed to stat {}", entry.path().display()))?;
-
-        if !file_type.is_file() {
-            continue;
-        }
-
         let Some(file_name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
@@ -124,7 +129,14 @@ pub fn preflight_only_events_paths(state_dir: &Path) -> Result<Vec<PathBuf>> {
         if file_name.starts_with(PREFLIGHT_ONLY_EVENTS_FILE_PREFIX)
             && file_name.ends_with(PREFLIGHT_ONLY_EVENTS_FILE_SUFFIX)
         {
-            paths.push(entry.path());
+            let path = entry.path();
+            if kind.is_file() {
+                paths.push(path);
+            } else if check_links && kind.is_symlink() {
+                fs::metadata(&path).with_context(|| {
+                    format!("failed to resolve retained sidecar {}", path.display())
+                })?;
+            }
         }
     }
 
@@ -293,18 +305,34 @@ impl EventLog {
             return Ok(Self::new());
         }
 
+        Self::read_existing_from_file(path)
+    }
+
+    /// Read a selected log, reporting an error if it has disappeared.
+    pub fn read_existing_from_file(path: &Path) -> Result<Self> {
         let file = File::open(path)
             .with_context(|| format!("failed to open events file {}", path.display()))?;
 
         let reader = BufReader::new(file);
         let mut events = Vec::new();
 
-        for line in reader.lines() {
+        for (idx, line) in reader.lines().enumerate() {
+            let line_number = idx + 1;
             let line = line.with_context(|| {
-                format!("failed to read line from events file {}", path.display())
+                format!(
+                    "failed to read line {line_number} from events file {}",
+                    path.display()
+                )
             })?;
-            let event: PublishEvent = serde_json::from_str(&line)
-                .with_context(|| format!("failed to parse event JSON from line: {}", line))?;
+            // Both the original record and a serde data error can contain
+            // values from the artifact. Locate the problem without echoing it.
+            let event: PublishEvent = serde_json::from_str(&line).map_err(|err| {
+                anyhow::anyhow!(
+                    "failed to parse event JSON in {} at line {line_number}, column {}",
+                    path.display(),
+                    err.column()
+                )
+            })?;
             events.push(event);
         }
 

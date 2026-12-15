@@ -9,6 +9,13 @@ use crate::types::{
     ReleasePlan, ReleaseSpec, RuntimeOptions,
 };
 
+/// Decode recorded fields with the same legacy execution-result rules as
+/// durable status. Archive inspection cannot synthesize missing environment
+/// fields from local tools or run the v1 migration.
+pub fn decode_retained_receipt(bytes: &[u8]) -> serde_json::Result<crate::types::Receipt> {
+    crate::state::execution_state::decode_receipt(bytes)
+}
+
 /// Workspace metadata captured before the CLI resolves workspace configuration.
 ///
 /// Registry-dependent filtering and plan identity are computed only after the

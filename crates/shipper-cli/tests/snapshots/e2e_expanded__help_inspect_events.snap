@@ -2,11 +2,16 @@
 source: crates/shipper-cli/tests/e2e_expanded.rs
 expression: normalize_stderr(&stdout)
 ---
-View the authoritative event log.
+Inspect publish history and standalone preflight audits.
 
-Reads `<state-dir>/events.jsonl`, which is the truth source for publish and
-resume state transitions. Use `--follow` while another terminal is running
-publish or resume.
+Reads `<state-dir>/events.jsonl` first, then preflight-only logs in filename
+order. Check the exit status even if there is output. A damaged log stops
+inspection after any earlier complete logs. With `--follow`, wait for the
+publish journal and stream only that file.
+
+With an absolute `--state-dir`, read retained evidence without loading Cargo
+or workspace configuration. Workspace correlation and rerun permission remain
+unverified.
 
 Events are printed in append order within each log, preserving their original
 wall-clock timestamps. Timestamps can move backward; they do not define replay
@@ -15,6 +20,9 @@ order.
 EXAMPLES:
     # Print the current event log:
     shipper inspect-events
+
+    # Read archived events as JSON Lines without a checkout:
+    shipper inspect-events --state-dir /archive/run --format json
 
     # Follow appended events during a release:
     shipper inspect-events --follow

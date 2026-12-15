@@ -7,12 +7,16 @@ View the end-of-run receipt with evidence.
 Reads `<state-dir>/receipt.json` and prints the completed release summary,
 package outcomes, git context, environment fingerprint, and captured evidence.
 
+With an absolute `--state-dir`, read retained evidence without loading Cargo
+or workspace configuration. Workspace correlation and rerun permission remain
+unverified.
+
 EXAMPLES:
     # Print the human-readable release receipt:
     shipper inspect-receipt
 
-    # Emit the receipt in JSON for CI or an internal developer portal:
-    shipper inspect-receipt --format json
+    # Read an archived receipt as one JSON document without a checkout:
+    shipper inspect-receipt --state-dir /archive/run --format json
 
 
 Usage: shipper-cli inspect-receipt [OPTIONS]

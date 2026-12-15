@@ -166,6 +166,16 @@ entry named `rehearsal`; declaring `[[registries.registries]]` alone does not
 change the command's selected registry. This is a configured-identity guard, not proof of
 DNS, resolved-address, account, namespace, or administrative isolation.
 
+### Offline evidence inspection
+
+With an explicit absolute `--state-dir`, `inspect-events` and
+`inspect-receipt` read plaintext files without loading Cargo metadata,
+configuration or registry state. They report unavailable workspace
+correlation on stderr. Relative and default paths still require a workspace.
+Use [the archive guide](../how-to/inspect-state-and-receipts.md#inspect-a-downloaded-archive)
+for file selection and handling partial output. Only the matching checkout
+can supply the plan for `status --durable`.
+
 ## Most-used flags
 
 ### Global
