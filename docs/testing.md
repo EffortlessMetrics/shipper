@@ -148,6 +148,11 @@ job for `bdd_publish`, `bdd_resume`, and `e2e_rehearse`. Its explicit manual
 hosted route reuses those steps. Earlier RCs ran a feature-flag matrix toggling
 `micro-*` backends; both the flags and that matrix were removed during decrating.
 
+On Linux, `e2e_rehearse` includes a [process interruption and recovery
+test](how-to/run-recover-rehearsal.md#stop-a-real-publisher-after-one-upload-on-linux).
+Run it when changing the CLI, admission, event replay, status or recovery.
+It uses a local Git checkout and loopback HTTP. All uploads are intercepted.
+
 ### Property tests
 
 Property tests use [proptest](https://proptest-rs.github.io/proptest/) and live

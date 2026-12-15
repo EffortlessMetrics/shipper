@@ -1,0 +1,6 @@
+kind: added
+body: Run a Linux recovery rehearsal that stops Shipper at the first accepted upload and verifies that a fresh checkout can continue without uploading it twice.
+time: 2026-12-15T15:48:12.678689208-05:00
+custom:
+    Audience: Maintainers
+    Importance: Detailed

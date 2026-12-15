@@ -1,9 +1,42 @@
 # How to rehearse recovery after an interruption
 
 Use the development rehearsals to check how Shipper resumes a partially
-published workspace. Both use a loopback registry and fake Cargo. They create
-no public versions. Repeat these checks after a change to release recovery,
+published workspace. They use a loopback registry and intercept Cargo uploads.
+They create no public versions. Repeat these checks after a change to release recovery,
 persistence, reconciliation or the Actions handoff.
+
+## Stop a real publisher after one upload on Linux
+
+Run the [three-crate journey](../../crates/shipper-cli/tests/recovery/journey.rs)
+from a checkout with the pinned Rust toolchain, Git and permission to bind
+loopback. Verify that the test runs once. On other platforms the Linux test
+is excluded because the positive process-identity check is Linux-specific.
+
+```bash
+cargo test --locked -p shipper-cli --test e2e_rehearse \
+  journey::recover_after_process_loss_at_first_uploaded_checkpoint -- --exact
+```
+
+The test creates local Git checkouts and real package archives. It runs
+doctor, planning and isolated preflight before attempting a simulated
+release. Preflight reports `NotProven` because the fixture deliberately
+skips dry runs and owner queries. Only the fake publisher proceeds.
+
+1. A local registry holds the first visibility request open. The test
+   confirms that the journal and state record an accepted upload and that
+   a second publisher cannot start. It then kills the original CLI process.
+2. `status --durable` changes from `live` to `interrupted`. The test
+   copies the full state directory to a new checkout of the same commit.
+   Separate copies exercise a changed plan, a corrupt attempt counter and
+   an unavailable registry. None may trigger another upload.
+3. `resume` checks visibility for the first crate, then uploads the other
+   two in order. The test checks the original journal prefix, rebuilt state,
+   receipt and exact registry versions against three calls in an external
+   fake Cargo log.
+
+This covers process loss on one Linux host. It cannot establish power-loss
+durability, artifact delivery after runner loss or permission to publish.
+For a real interruption, follow [the recovery steps below](#recover-an-actual-release).
 
 ## Check the local fixture
 
