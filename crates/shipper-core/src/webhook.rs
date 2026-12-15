@@ -140,6 +140,20 @@ pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent) {
 }
 
 pub(crate) fn dispatch_event(config: &WebhookConfig, event: WebhookEvent, suppress_warnings: bool) {
+    dispatch_event_with(
+        config,
+        event,
+        suppress_warnings,
+        shipper_webhook::send_webhook,
+    );
+}
+
+fn dispatch_event_with(
+    config: &WebhookConfig,
+    event: WebhookEvent,
+    suppress_warnings: bool,
+    notify: impl FnOnce(&WebhookConfig, &shipper_webhook::WebhookPayload) -> Result<()> + Send + 'static,
+) {
     if config.url.trim().is_empty() {
         return;
     }
@@ -164,7 +178,7 @@ pub(crate) fn dispatch_event(config: &WebhookConfig, event: WebhookEvent, suppre
             event,
         };
 
-        if let Err(e) = shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload))
+        if let Err(e) = notify(&client.config, &to_micro_payload(&payload))
             && !suppress_warnings
         {
             eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
@@ -456,6 +470,65 @@ mod tests {
     fn maybe_send_event_returns_early_on_whitespace_url() {
         let cfg = sample_config(" \t ");
         maybe_send_event(&cfg, succeeded_event());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn detached_completion_dispatch_reaches_fake_success() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // Hold the fake until dispatch returns, without involving a real transport.
+        let deadline = Duration::from_secs(5);
+        let (observed, observation) = mpsc::channel();
+        let (allow_success, success_gate) = mpsc::channel();
+        let (acknowledge, acknowledgment) = mpsc::channel();
+
+        dispatch_event_with(
+            &sample_config("fake notifier"),
+            completed_event(0),
+            false,
+            move |_, payload| {
+                observed
+                    .send((payload.success, payload.extra["legacy"].clone()))
+                    .expect("fixture receives the completion payload");
+                success_gate
+                    .recv_timeout(deadline)
+                    .expect("dispatch returns while the notifier is pending");
+                acknowledge
+                    .send(())
+                    .expect("fixture receives the acknowledgment");
+                Ok(())
+            },
+        );
+
+        let (success, event) = observation
+            .recv_timeout(deadline)
+            .expect("fake notifier received the terminal event");
+        assert!(success);
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "event": "publish_completed",
+                "plan_id": "plan-1",
+                "total_packages": 4,
+                "success_count": 4,
+                "failure_count": 0,
+                "skipped_count": 0,
+                "result": "success",
+            })
+        );
+        allow_success.send(()).expect("permit the fake to succeed");
+        acknowledgment
+            .recv_timeout(deadline)
+            .expect("fake notifier acknowledged success");
+        // Acknowledgment happens inside the callback. The guard drops
+        // later, and the next serial admission test expects no workers.
+        let until = std::time::Instant::now() + deadline;
+        while active_test_deliveries() != 0 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert_eq!(active_test_deliveries(), 0, "worker did not exit");
     }
 
     #[test]
