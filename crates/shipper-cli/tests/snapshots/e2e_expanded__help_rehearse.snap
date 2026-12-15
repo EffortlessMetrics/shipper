@@ -4,27 +4,24 @@ expression: trim_trailing_line_whitespace(&normalize_stderr(&stdout))
 ---
 Rehearse a release against an alternate registry.
 
-Publishes every crate in the plan to the registry named by
-`--rehearsal-registry` (or `[rehearsal] registry = "..."` in
-`.shipper.toml`), verifies visibility on that registry, and emits a
-`RehearsalComplete { passed, ... }` event to `events.jsonl` so the outcome is
-auditable.
+This makes real uploads, in plan order. Use a registry with a distinct configured API/index authority.
+Select a matching `[[registries.registries]]` entry with
+`--registries NAME --rehearsal-registry NAME`. Check Cargo's mapping first.
+Shipper rejects every crates.io-family host and overlap with the configured live
+target. This does not prove DNS or administrative isolation.
 
-The named registry must have a matching `[[registries.registries]]` entry and
-must be selected for the run with `--registries NAME --rehearsal-registry NAME`.
+Use `--smoke-install` for a binary package in the plan. After all packages
+are visible, Shipper installs it from staging into a temporary directory.
+An unknown package is refused before uploads. To require that proof on
+publish or resume, pass the same option and keep the journal.
 
-Rehearse must target a separately named registry. The target requires a
-distinct configured API/index authority. Shipper rejects name or authority
-overlap with the live target and rejects every crates.io-family host. This guard
-checks configured identity; it does not prove DNS or administrative isolation
-of a remote registry.
-
-When a rehearsal registry is configured, live publish later enforces the
-recorded `rehearsal.json` gate unless `--skip-rehearsal` is used.
+The result is text only. Check the exit status, `rehearsal.json` and the
+latest run in `events.jsonl`. Earlier receipts are history. A failure or
+interruption can follow real uploads. Check staging before acting again.
 
 EXAMPLES:
     # After verifying isolation, make real uploads to the staging registry:
-    shipper rehearse --registries staging --rehearsal-registry staging
+    shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
 
 
 Usage: shipper-cli rehearse [OPTIONS]

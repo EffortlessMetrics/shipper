@@ -423,9 +423,17 @@ fn cli_command() -> Command {
                 "verify_timeout",
                 "verify_poll",
                 "skip_ownership_check",
-                "rehearsal_smoke_install",
             ],
-        ),
+        )
+        .mut_args(|arg| match arg.get_id().as_str() {
+            "rehearsal_smoke_install" => arg.help(
+                "Require a successful install of this package and version in the latest rehearsal journal. Requires a rehearsal registry. No live install runs.",
+            ),
+            "skip_rehearsal" => arg.help(
+                "Bypass rehearsal for this invocation. Allows real uploads without a passing receipt. Conflicts with --smoke-install.",
+            ),
+            _ => arg,
+        }),
         _ => cmd,
     })
 }
@@ -620,6 +628,12 @@ fn validate_cli_combinations(cli: &Cli) -> std::result::Result<(), clap::Error> 
             "--format json is not supported for containment execution; use --format text. JSON remains available for remediate --dry-run",
         ));
     }
+    if matches!(cli.cmd, Some(Commands::Rehearse)) && cli.format == "json" {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "rehearse supports text only. After an approved rehearsal, inspect rehearsal.json and events.jsonl in the selected state directory",
+        ));
+    }
     let durable_status = matches!(&cli.cmd, Some(Commands::Status { durable: true, .. }));
     if durable_status && (cli.registries.is_some() || cli.all_registries) {
         let selector = if cli.registries.is_some() {
@@ -768,8 +782,9 @@ EXAMPLES:
 Run a live publish. This can upload crates to the selected registry.
 Use `shipper plan` and `shipper preflight --preflight-only` to review the
 release first. Allowing a dirty working tree still performs real uploads.
-Run `shipper rehearse --smoke-install <CRATE>` separately if you need an
-install check. Publish does not run one.
+Run a separate rehearsal for an install check. With rehearsal enabled,
+`--smoke-install <CRATE>` here requires matching proof in the latest
+rehearsal journal. Publish does not run an install.
 
 If a run stops (Ctrl-C, network drop, or ambiguous registry response),
 inspect retained evidence before another publish. For one registry, run
@@ -801,6 +816,8 @@ This can upload crates. Run `shipper status --durable` first from the matching
 checkout with the same registry, state directory and readiness settings. Resume
 only when the retained evidence permits it. Stop on an unknown disposition,
 a live owner, mismatched evidence or an unresolved registry response.
+Retain the rehearsal receipt and journal. Pass the same `--smoke-install`
+requirement if the original approval depended on that check.
 
 EXAMPLES:
     # Continue the current workspace release from persisted state:
@@ -822,27 +839,24 @@ the journal before considering an override.
     #[command(long_about = "\
 Rehearse a release against an alternate registry.
 
-Publishes every crate in the plan to the registry named by
-`--rehearsal-registry` (or `[rehearsal] registry = \"...\"` in
-`.shipper.toml`), verifies visibility on that registry, and emits a
-`RehearsalComplete { passed, ... }` event to `events.jsonl` so the outcome is
-auditable.
+This makes real uploads, in plan order. Use a registry with a distinct configured API/index authority.
+Select a matching `[[registries.registries]]` entry with
+`--registries NAME --rehearsal-registry NAME`. Check Cargo's mapping first.
+Shipper rejects every crates.io-family host and overlap with the configured live
+target. This does not prove DNS or administrative isolation.
 
-The named registry must have a matching `[[registries.registries]]` entry and
-must be selected for the run with `--registries NAME --rehearsal-registry NAME`.
+Use `--smoke-install` for a binary package in the plan. After all packages
+are visible, Shipper installs it from staging into a temporary directory.
+An unknown package is refused before uploads. To require that proof on
+publish or resume, pass the same option and keep the journal.
 
-Rehearse must target a separately named registry. The target requires a
-distinct configured API/index authority. Shipper rejects name or authority
-overlap with the live target and rejects every crates.io-family host. This guard
-checks configured identity; it does not prove DNS or administrative isolation
-of a remote registry.
-
-When a rehearsal registry is configured, live publish later enforces the
-recorded `rehearsal.json` gate unless `--skip-rehearsal` is used.
+The result is text only. Check the exit status, `rehearsal.json` and the
+latest run in `events.jsonl`. Earlier receipts are history. A failure or
+interruption can follow real uploads. Check staging before acting again.
 
 EXAMPLES:
     # After verifying isolation, make real uploads to the staging registry:
-    shipper rehearse --registries staging --rehearsal-registry staging
+    shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
 ")]
     Rehearse,
     /// Compare local workspace versions to the registry.
@@ -988,7 +1002,8 @@ For a stopped publish, preserve the evidence and check
 
 Removes `state.json`, `events.jsonl`, regular preflight audit logs,
 `receipt.json` and `reconciliation.json`. Use `--keep-receipt` to retain
-the last two. Sparse-index data and persistent guard files stay in place.
+the last two. Any `rehearsal.json` becomes history even with that option.
+Archive the journal first. Sparse-index data and guard files stay in place.
 An active owner or incomplete process cleanup blocks deletion even with
 `--force`. Check for older or foreign writers before overriding a lock record.
 
@@ -1405,29 +1420,32 @@ fn cleanup_incomplete_action() -> OperatorAction {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum CleanupCommand {
+enum ExecutionCommand {
     Publish,
     Resume,
 }
 
 #[derive(Debug)]
-struct CleanupIncompleteError {
+struct BlockedExecutionError {
+    category: &'static str,
+    summary: &'static str,
+    next_action: OperatorAction,
     format: String,
-    command: CleanupCommand,
+    command: ExecutionCommand,
     rendered_error: String,
     evidence: Vec<String>,
 }
 
-impl std::fmt::Display for CleanupIncompleteError {
+impl std::fmt::Display for BlockedExecutionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(CLEANUP_INCOMPLETE_REASON)
+        formatter.write_str(self.summary)
     }
 }
 
-impl std::error::Error for CleanupIncompleteError {}
+impl std::error::Error for BlockedExecutionError {}
 
 #[derive(Serialize)]
-struct CleanupIncompleteReport<'a> {
+struct BlockedExecutionReport<'a> {
     schema_version: &'static str,
     command: &'static str,
     status: &'static str,
@@ -1438,42 +1456,42 @@ struct CleanupIncompleteReport<'a> {
     safe_to_rerun: Option<PublishEarlySafeRerun>,
     #[serde(skip_serializing_if = "Option::is_none")]
     safe_to_resume: Option<ResumeSafeToResume>,
-    next_action: OperatorAction,
+    next_action: &'a OperatorAction,
     evidence: &'a [String],
 }
 
-impl CleanupIncompleteError {
-    fn report(&self) -> CleanupIncompleteReport<'_> {
+impl BlockedExecutionError {
+    fn report(&self) -> BlockedExecutionReport<'_> {
         let (schema_version, command, safe_to_rerun, safe_to_resume) = match self.command {
-            CleanupCommand::Publish => (
+            ExecutionCommand::Publish => (
                 "shipper.publish.error.v1",
                 "publish",
                 Some(PublishEarlySafeRerun {
                     value: Some(false),
-                    reason: CLEANUP_INCOMPLETE_REASON,
+                    reason: self.summary,
                 }),
                 None,
             ),
-            CleanupCommand::Resume => (
+            ExecutionCommand::Resume => (
                 "shipper.resume.error.v1",
                 "resume",
                 None,
                 Some(ResumeSafeToResume {
                     value: false,
-                    reason: CLEANUP_INCOMPLETE_REASON.to_string(),
+                    reason: self.summary.to_string(),
                 }),
             ),
         };
-        CleanupIncompleteReport {
+        BlockedExecutionReport {
             schema_version,
             command,
             status: "failed",
-            category: "cleanup_incomplete",
-            summary: CLEANUP_INCOMPLETE_REASON,
+            category: self.category,
+            summary: self.summary,
             detail: &self.rendered_error,
             safe_to_rerun,
             safe_to_resume,
-            next_action: cleanup_incomplete_action(),
+            next_action: &self.next_action,
             evidence: &self.evidence,
         }
     }
@@ -1482,16 +1500,108 @@ impl CleanupIncompleteError {
 fn mark_cleanup_incomplete_error(
     error: anyhow::Error,
     format: &str,
-    command: CleanupCommand,
+    command: ExecutionCommand,
     evidence_state_dir: &Path,
 ) -> anyhow::Error {
-    CleanupIncompleteError {
+    BlockedExecutionError {
+        category: "cleanup_incomplete",
+        summary: CLEANUP_INCOMPLETE_REASON,
+        next_action: cleanup_incomplete_action(),
         format: format.to_string(),
         command,
         rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
             .trim_end()
             .to_string(),
         evidence: still_unknown_evidence(evidence_state_dir, true),
+    }
+    .into()
+}
+
+fn check_batch_rehearsals(
+    targets: &[plan::PlannedWorkspace],
+    opts: &RuntimeOptions,
+    format: &str,
+    command: ExecutionCommand,
+) -> Result<()> {
+    let mut silent = CliReporter::new(true, true);
+    let mut first_error = None;
+    for target in targets {
+        let name = &target.plan.registry.name;
+        let state_dir = shipper_core::runtime::execution::resolve_state_dir(
+            &target.workspace_root,
+            &opts.state_dir.join(name),
+        );
+        let Err(error) = shipper_core::cli_bridge::precheck_rehearsal_target(
+            target,
+            opts,
+            &state_dir,
+            &mut silent,
+        ) else {
+            continue;
+        };
+        let error = error.context(format!("checking evidence for registry '{name}'"));
+        // A cleanup hold in any directory outranks ordinary proof failures
+        // regardless of the order in which the operator listed the targets.
+        if matches!(
+            engine::classify_publish_stop(&error),
+            Some(engine::PublishStopClassification::CleanupIncomplete)
+        ) {
+            return Err(mark_cleanup_incomplete_error(
+                error, format, command, &state_dir,
+            ));
+        }
+        first_error.get_or_insert((error, state_dir));
+    }
+    let Some((error, state_dir)) = first_error else {
+        return Ok(());
+    };
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return Err(mark_rehearsal_gate_error(
+            error, format, command, &state_dir,
+        ));
+    }
+    Err(BlockedExecutionError {
+        category: "state_conflict",
+        summary: "cannot inspect retained publication evidence for this target",
+        next_action: OperatorAction::posture(
+            ActionKind::StopAndInvestigate,
+            "preserve the target directory and check its state, journal and reconciliation evidence before continuing",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+            .trim_end().to_string(),
+        evidence: still_unknown_evidence(&state_dir, true),
+    }.into())
+}
+
+fn mark_rehearsal_gate_error(
+    error: anyhow::Error,
+    format: &str,
+    command: ExecutionCommand,
+    evidence_state_dir: &Path,
+) -> anyhow::Error {
+    let evidence = [
+        shipper_core::state::rehearsal::rehearsal_path(evidence_state_dir),
+        shipper_core::state::events::events_path(evidence_state_dir),
+    ]
+    .into_iter()
+    .filter(|path| path.is_file())
+    .map(|path| path.display().to_string())
+    .collect();
+    BlockedExecutionError {
+        category: "state_conflict",
+        summary: "the required rehearsal could not be verified for this target",
+        next_action: OperatorAction::posture(
+            ActionKind::InspectEvents,
+            "preserve rehearsal.json and events.jsonl. Check the plan, staging registry and recorded results before any further uploads",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+            .trim_end()
+            .to_string(),
+        evidence,
     }
     .into()
 }
@@ -1743,7 +1853,15 @@ fn mark_publish_engine_error(
         return mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Publish,
+            ExecutionCommand::Publish,
+            evidence_state_dir,
+        );
+    }
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return mark_rehearsal_gate_error(
+            error,
+            format,
+            ExecutionCommand::Publish,
             evidence_state_dir,
         );
     }
@@ -1862,7 +1980,7 @@ fn mark_publish_engine_error(
         engine::PublishStopClassification::CleanupIncomplete => mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Publish,
+            ExecutionCommand::Publish,
             evidence_state_dir,
         ),
     }
@@ -1874,6 +1992,14 @@ fn mark_resume_engine_error(
     evidence_state_dir: &Path,
     multi_target: Option<&str>,
 ) -> anyhow::Error {
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return mark_rehearsal_gate_error(
+            error,
+            format,
+            ExecutionCommand::Resume,
+            evidence_state_dir,
+        );
+    }
     if shipper_core::cli_bridge::is_empty_resume(&error) {
         if let Some(registry) = multi_target {
             return anyhow::anyhow!(
@@ -1899,7 +2025,7 @@ fn mark_resume_engine_error(
         return mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Resume,
+            ExecutionCommand::Resume,
             evidence_state_dir,
         );
     }
@@ -1995,23 +2121,23 @@ fn mark_publish_early_error_with_next_action(
 
 /// Render a top-level error to stderr via [`format_error`].
 pub fn report_error(error: &anyhow::Error) {
-    if let Some(cleanup_error) = error.downcast_ref::<CleanupIncompleteError>() {
-        let report = cleanup_error.report();
-        if cleanup_error.format == "json" {
+    if let Some(blocked) = error.downcast_ref::<BlockedExecutionError>() {
+        let report = blocked.report();
+        if blocked.format == "json" {
             match serde_json::to_string_pretty(&report) {
                 Ok(json) => eprintln!("{json}"),
-                Err(_) => eprintln!("{}", cleanup_error.rendered_error),
+                Err(_) => eprintln!("{}", blocked.rendered_error),
             }
             return;
         }
-        eprintln!("{}", cleanup_error.rendered_error);
+        eprintln!("{}", blocked.rendered_error);
         eprintln!();
         eprintln!("Result: failed — {}", report.summary);
-        let action = match cleanup_error.command {
-            CleanupCommand::Publish => "rerun",
-            CleanupCommand::Resume => "resume",
+        let action = match blocked.command {
+            ExecutionCommand::Publish => "rerun",
+            ExecutionCommand::Resume => "resume",
         };
-        eprintln!("Safe to {action}: no — {CLEANUP_INCOMPLETE_REASON}");
+        eprintln!("Safe to {action}: no — {}", report.summary);
         eprintln!("Next: {}", report.next_action.reason);
         if !report.evidence.is_empty() {
             eprintln!("Evidence: {}", report.evidence.join(", "));
@@ -2358,7 +2484,10 @@ pub fn run() -> Result<std::process::ExitCode> {
             .config
             .clone()
             .unwrap_or_else(|| workspace_root.join(".shipper.toml"));
-        let validation = cfg.validate_with_loopback(cli.allow_loopback);
+        let validation = cfg.validate_with_rehearsal_override(
+            cli.allow_loopback,
+            cli.rehearsal_registry.as_deref(),
+        );
         let validation = validation.or_else(|error| {
             if matches!(cli.cmd.as_ref(), Some(Commands::Doctor))
                 && is_registry_destination_validation_error(&error)
@@ -2536,6 +2665,16 @@ pub fn run() -> Result<std::process::ExitCode> {
                     error
                 });
             }
+        }
+        // Avoid partial publication when a later target already lacks
+        // required proof. Each target still checks again under ownership.
+        if multiple_targets && opts.rehearsal_registry.is_some() && !opts.rehearsal_skip {
+            let command = if matches!(cli.cmd.as_ref(), Some(Commands::Publish)) {
+                ExecutionCommand::Publish
+            } else {
+                ExecutionCommand::Resume
+            };
+            check_batch_rehearsals(&planned_workspaces, &opts, &cli.format, command)?;
         }
     }
     let primary_plan = || {
@@ -6909,6 +7048,9 @@ fn run_clean(
     for action in &actions {
         match action {
             CleanAction::Removed(path) => println!("Removed: {path}"),
+            CleanAction::Kept(path) if path.ends_with(".previous.json") => {
+                println!("Kept: {path} (rehearsal history)")
+            }
             CleanAction::Kept(path) => println!("Kept: {path} (--keep-receipt specified)"),
         }
     }
@@ -6955,6 +7097,31 @@ impl PreparedCleanDirectory {
             );
         }
 
+        // A link may hide the sole process-cleanup record. Check every
+        // selected directory before deleting anything, even with --force.
+        // Regular files with corrupt contents still follow the policy below.
+        for path in [
+            shipper_core::state::execution_state::state_path(&dir),
+            shipper_core::state::events::events_path(&dir),
+            shipper_core::state::execution_state::receipt_path(&dir),
+            shipper_core::state::execution_state::reconciliation_path(&dir),
+            shipper_core::state::rehearsal::rehearsal_path(&dir),
+        ] {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => bail!(
+                    "cannot clean: expected a regular file at {}. Preserve the evidence and inspect the path",
+                    path.display()
+                ),
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("cannot clean: failed to inspect {}", path.display())
+                    });
+                }
+            }
+        }
+
         // The absence of a live publisher owner does not prove that a prior
         // process's descendants were contained. Clean is not a hold-clearing
         // command, even with --force. Preserve ordinary corrupt-artifact cleanup
@@ -6986,6 +7153,14 @@ impl PreparedCleanDirectory {
         let receipt_path = dir.join(shipper_core::state::execution_state::RECEIPT_FILE);
         let reconciliation_path =
             dir.join(shipper_core::state::execution_state::RECONCILIATION_FILE);
+
+        // Deleting a later rehearsal start must never make an earlier
+        // receipt eligible as a standalone transfer. Retain it as history.
+        if let Some(archive) = shipper_core::state::rehearsal::archive_previous(dir)? {
+            let current = shipper_core::state::rehearsal::rehearsal_path(dir);
+            actions.push(CleanAction::Removed(current.display().to_string()));
+            actions.push(CleanAction::Kept(archive.display().to_string()));
+        }
 
         // Remove state file
         if state_path.exists() {

@@ -143,7 +143,7 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
     let mut log = EventLog::new();
     log.record(cleanup_event("retained-outside-plan@0.1.0"));
     log.write_to_file(&events_path(td.path()))?;
-    for command in [CleanupCommand::Publish, CleanupCommand::Resume] {
+    for command in [ExecutionCommand::Publish, ExecutionCommand::Resume] {
         let error = engine::validate_publish_cleanup_safety(td.path())
             .expect_err("event-only hold must refuse admission");
         assert!(engine::is_publish_admission_error(&error));
@@ -153,11 +153,11 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
                 "cleanup evidence could not be recorded reliably; no safe rerun is established",
             );
         let marked = match command {
-            CleanupCommand::Publish => mark_publish_engine_error(error, "json", td.path()),
-            CleanupCommand::Resume => mark_resume_engine_error(error, "json", td.path(), None),
+            ExecutionCommand::Publish => mark_publish_engine_error(error, "json", td.path()),
+            ExecutionCommand::Resume => mark_resume_engine_error(error, "json", td.path(), None),
         };
         let held = marked
-            .downcast_ref::<CleanupIncompleteError>()
+            .downcast_ref::<BlockedExecutionError>()
             .context("typed CLI cleanup stop")?;
         assert!(!held.rendered_error.contains("CLEANUP_ERROR_SECRET"));
         assert!(!held.rendered_error.contains("shipper publish"));
@@ -179,8 +179,8 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
         assert_eq!(json["next_action"]["kind"], "stop_and_investigate");
         assert!(json["next_action"].get("command").is_none());
         let (name, safety, absent_safety) = match command {
-            CleanupCommand::Publish => ("publish", "safe_to_rerun", "safe_to_resume"),
-            CleanupCommand::Resume => ("resume", "safe_to_resume", "safe_to_rerun"),
+            ExecutionCommand::Publish => ("publish", "safe_to_rerun", "safe_to_resume"),
+            ExecutionCommand::Resume => ("resume", "safe_to_resume", "safe_to_rerun"),
         };
         assert_eq!(json["command"], name);
         assert_eq!(json[safety]["value"], false);

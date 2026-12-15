@@ -32,8 +32,21 @@ pub(in crate::engine) fn precheck(
         .context(PublishAdmissionError)?;
     super::bootstrap::validate_resume_target(ws, opts)?;
     load_retained_state(ws, opts, state_dir, require_existing, None)
-        .map(|state| state.is_some())
+        .map(|(state, _)| state.is_some())
         .context(PublishAdmissionError)
+}
+
+/// Early refusal only. A batch must not start with a known gap at a later
+/// target. Each actual execution re-reads the evidence under its own lock.
+pub(crate) fn precheck_rehearsal_target(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state_dir: &Path,
+    reporter: &mut dyn crate::engine::Reporter,
+) -> Result<()> {
+    let (_, log) = load_cleanup_checked_evidence(state_dir).context(PublishAdmissionError)?;
+    crate::engine::rehearsal::enforce_gate(ws, opts, state_dir, &log, reporter)
+        .context(crate::engine::RehearsalGateError)
 }
 
 struct Retained {
@@ -90,6 +103,7 @@ pub(in crate::engine) fn reserve_and_admit(
     opts: &RuntimeOptions,
     state_dir: &Path,
     require_existing: bool,
+    reporter: &mut dyn crate::engine::Reporter,
 ) -> Result<(LockReservation, Option<ExecutionState>, PriorEvidence)> {
     (|| -> Result<_> {
         let reservation = LockReservation::acquire(
@@ -99,7 +113,7 @@ pub(in crate::engine) fn reserve_and_admit(
             opts.force,
         )
         .context("failed to reserve publish ownership")?;
-        let retained = load_retained_state(
+        let (retained, log) = load_retained_state(
             ws,
             opts,
             state_dir,
@@ -115,6 +129,10 @@ pub(in crate::engine) fn reserve_and_admit(
             None => Vec::new(),
         };
         let receipt = PriorReceipt::inspect(state_dir, state.as_ref(), &ws.plan, opts)?;
+        // All entry points, including direct parallel calls, use this
+        // reservation. Check the same journal snapshot before claiming it.
+        crate::engine::rehearsal::enforce_gate(ws, opts, state_dir, &log, reporter)
+            .context(crate::engine::RehearsalGateError)?;
         Ok((
             reservation,
             state,
@@ -161,7 +179,7 @@ fn load_retained_state(
     state_dir: &Path,
     require_existing: bool,
     prior: Option<&LockContents>,
-) -> Result<Option<Retained>> {
+) -> Result<(Option<Retained>, events::EventLog)> {
     let (existing, log) = load_cleanup_checked_evidence(state_dir)?;
     let Some(existing) = existing else {
         if require_existing && prior.is_some() {
@@ -175,7 +193,7 @@ fn load_retained_state(
         if require_existing {
             return Err(crate::engine::NoResumeEvidence(state_dir.to_owned()).into());
         }
-        return Ok(None);
+        return Ok((None, log));
     };
     super::bootstrap::validate_retained_plan(&existing, ws, opts)?;
     let observation = match prior {
@@ -278,10 +296,13 @@ fn load_retained_state(
         verify_resume_checkpoint(&ws.plan, &existing, &log)?;
         return Err(budget);
     }
-    Ok(Some(Retained {
-        state: existing,
-        projection: (changed || superseded).then_some(snapshot),
-    }))
+    Ok((
+        Some(Retained {
+            state: existing,
+            projection: (changed || superseded).then_some(snapshot),
+        }),
+        log,
+    ))
 }
 
 fn verify_resume_checkpoint(
@@ -544,10 +565,16 @@ fn load_cleanup_checked_evidence(
         ensure_no_cleanup_hold(state)?;
     }
     let events_path = events::events_path(state_dir);
-    let log = events_path
-        .try_exists()
-        .map_err(anyhow::Error::from)
-        .and_then(|_| events::EventLog::read_from_file(&events_path));
+    // Only a missing directory entry means there is no history. In
+    // particular a dangling link must never turn a retained receipt into
+    // standalone evidence or redirect the next append.
+    let log = match std::fs::symlink_metadata(&events_path) {
+        Ok(meta) if meta.is_file() => events::EventLog::read_existing_from_file(&events_path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(events::EventLog::new()),
+        _ => bail!(
+            "cannot inspect retained publication events; expected a regular journal file; preserve the evidence before retrying"
+        ),
+    };
     let held_package = match &log {
         Ok(log) => log
             .all_events()

@@ -684,6 +684,19 @@ impl ShipperConfig {
     /// `true` only when the operator explicitly supplied the loopback opt-in;
     /// private, link-local, and metadata destinations remain rejected.
     pub fn validate_with_loopback(&self, allow_loopback: bool) -> Result<()> {
+        self.validate_with_rehearsal_override(allow_loopback, None)
+    }
+
+    /// Validate with the same optional rehearsal name passed to
+    /// [`Self::build_runtime_options`]. A command-line name can complete an
+    /// enabled policy without changing the configured registry catalog or
+    /// granting any extra loopback permissions. The engine checks the
+    /// effective targets after selection.
+    pub fn validate_with_rehearsal_override(
+        &self,
+        allow_loopback: bool,
+        rehearsal_override: Option<&str>,
+    ) -> Result<()> {
         // Validate schema version format
         shipper_types::schema::parse_schema_version(&self.schema_version)
             .context("invalid schema_version format")?;
@@ -741,6 +754,18 @@ impl ShipperConfig {
             bail!("parallel.per_package_timeout must be greater than 0");
         }
 
+        if self.rehearsal.enabled
+            && self
+                .rehearsal
+                .registry
+                .as_deref()
+                .or(rehearsal_override)
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            bail!(
+                "rehearsal.registry is required when rehearsal.enabled is true. Name the separate staging registry"
+            );
+        }
         if let Some(rehearsal_name) = self.rehearsal.registry.as_deref() {
             let conflicts_with_live = if let Some(registry) = self.registry.as_ref() {
                 registry.name == rehearsal_name
@@ -820,7 +845,10 @@ impl ShipperConfig {
         Ok(())
     }
 
-    /// Build `RuntimeOptions` by merging CLI overrides with config file values.
+    /// Build `RuntimeOptions` by merging CLI overrides with validated config.
+    ///
+    /// Call [`Self::validate`] first when constructing or decoding a config
+    /// directly. This infallible merge does not check incomplete policies.
     ///
     /// For `Option` fields: CLI value takes precedence; falls back to config.
     /// For `bool` flags: `true` if either CLI or config enables it (OR).
@@ -1525,14 +1553,20 @@ registry = "kellnr-local"
 
     #[test]
     fn rehearsal_section_partial_parses_with_field_defaults() {
-        // Only specify enabled — registry stays None; still valid.
+        // Partial input can be decoded for diagnostics or a CLI override.
+        // It must never validate as an execution policy without a name.
         let toml = r#"
 [rehearsal]
 enabled = true
 "#;
-        let config: ShipperConfig = toml::from_str(toml).unwrap();
+        let mut config: ShipperConfig = toml::from_str(toml).unwrap();
         assert!(config.rehearsal.enabled);
         assert!(config.rehearsal.registry.is_none());
+        for name in [None, Some(""), Some("  ")] {
+            config.rehearsal.registry = name.map(str::to_owned);
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("rehearsal.registry"));
+        }
     }
 
     #[test]

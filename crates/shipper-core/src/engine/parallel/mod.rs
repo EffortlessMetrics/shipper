@@ -313,6 +313,7 @@ pub fn run_publish_parallel(
             &admission_opts,
             state_dir,
             require_existing,
+            reporter,
         )?;
     let fresh = retained.is_none();
     let admitted = retained.unwrap_or_else(|| st.clone());

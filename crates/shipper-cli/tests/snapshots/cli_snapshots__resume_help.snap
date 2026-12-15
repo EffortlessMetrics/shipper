@@ -8,6 +8,8 @@ This can upload crates. Run `shipper status --durable` first from the matching
 checkout with the same registry, state directory and readiness settings. Resume
 only when the retained evidence permits it. Stop on an unknown disposition,
 a live owner, mismatched evidence or an unresolved registry response.
+Retain the rehearsal receipt and journal. Pass the same `--smoke-install`
+requirement if the original approval depended on that check.
 
 EXAMPLES:
     # Continue the current workspace release from persisted state:
@@ -132,7 +134,10 @@ Options:
           Name the alternate registry for `rehearse`. On a live run, require a passing receipt for this registry and plan. Run the rehearsal separately
 
       --skip-rehearsal
-          Bypass the configured rehearsal requirement for a live run. This allows uploads without a passing rehearsal
+          Bypass rehearsal for this invocation. Allows real uploads without a passing receipt. Conflicts with --smoke-install.
+
+      --smoke-install <CRATE>
+          Require a successful install of this package and version in the latest rehearsal journal. Requires a rehearsal registry. No live install runs.
 
       --format <FORMAT>
           Choose text or JSON on commands that support both

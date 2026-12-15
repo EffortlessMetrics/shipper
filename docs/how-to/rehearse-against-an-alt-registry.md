@@ -1,51 +1,39 @@
-# How-to: Rehearse a release against an alternate registry
+# Rehearse a release against an alternate registry
 
-Goal: prove a release will actually publish and resolve cleanly BEFORE
-you touch crates.io. This is the Prove pillar's phase-2 check —
-`cargo publish --dry-run` validates that Cargo can package the crate,
-but it cannot prove that the packaged tarballs will actually install
-from a registry index with real workspace-path → registry-path
-resolution. That gap is what this guide closes.
+**Rehearsal uploads real packages.** Use an isolated staging registry whose
+contents you can discard. For a local check without uploads, start with
+[`shipper preflight --preflight-only`](../reference/cli.md#preflight).
+For an interruption drill with fake Cargo, use the
+[recovery rehearsal](run-recover-rehearsal.md).
 
-## When to use this
+Rehearsal is useful before a first release or after changing dependencies,
+features or workspace membership. It checks that Cargo can publish packages
+in plan order and that the staging API can see each version. A passing result
+cannot prove that another registry will accept those packages.
 
-- First time publishing a multi-crate workspace (the rc.1 landing mine
-  that wasted a tag cycle).
-- After any workspace refactor that reshapes dependency edges
-  (new intra-workspace deps, path → registry migrations, feature
-  reshuffles).
-- Before any release you can't afford to retract.
+## Configure the two targets
 
-If you've already shipped the workspace once and are just bumping
-versions on stable code, rehearsal is overkill. If anything about the
-publish shape has changed, rehearse.
+Set up a separate non-production registry such as [Kellnr](https://kellnr.io/documentation).
+Verify its name, Cargo index, upload destination and account. A different
+namespace on a live service still changes that service. Never use crates.io
+or a test account on crates.io for this exercise.
 
-## Prerequisites
+Configure Cargo's named registry with the actual index URL provided by that
+service. For example, a staging instance supporting a sparse index might use
+this entry in `.cargo/config.toml`.
 
-- An **isolated, non-live registry on a distinct configured authority** whose rehearsal
-  artifacts can be discarded without public impact. Options, rough-ordered by
-  effort:
-  - **kellnr** (recommended for CI): self-host a registry sidecar per
-    release. [kellnr docs](https://kellnr.io/documentation). Short-
-    lived instance — spin up, rehearse, tear down.
-  - **A non-production private registry**: if your organization already has
-    one (Cloudsmith, Artifactory, JFrog, or Cargo-hosted), use a dedicated
-    non-production instance on an authority distinct from the live target.
-    A namespace or account on the same authority is not an isolation boundary.
+```toml
+[registries.rehearsal]
+index = "sparse+https://staging.example.com/api/v1/crates/"
+```
 
-> **Destructive target fence:** crates.io is not a rehearsal registry. A
-> throwaway account or different crate name still creates permanent public
-> registry history. Testing against crates.io belongs only to a separately
-> authorized release-authority operation, not this default guide.
+Use your staging registry's supported credential provider. Keep credentials
+out of the repository and logs. Ensure that the manifests permit publication
+to the staging registry. Use an empty instance if these versions have already
+been tested.
 
-- Registry URL + token configured in Cargo so `cargo publish --registry`
-  works.
-
-- A `.shipper.toml` or CLI flag that names the registry for rehearsal.
-
-## Step 1 — Configure the rehearsal registry
-
-### Via `.shipper.toml`
+In `.shipper.toml`, retain your real target under `[registry]`. Declare the
+alternate endpoint in the registry catalog and enable the rehearsal check.
 
 ```toml
 [registry]
@@ -55,242 +43,159 @@ index_base = "https://index.crates.io"
 
 [[registries.registries]]
 name = "rehearsal"
-api_base = "https://rehearsal.internal.example.com"
-index_base = "https://rehearsal.internal.example.com/api/v1/crates"
+api_base = "https://staging.example.com"
+index_base = "https://staging.example.com/api/v1/crates"
 
 [rehearsal]
 enabled = true
 registry = "rehearsal"
 ```
 
-`[[registries.registries]]` teaches Shipper about the registry's URLs.
-`[rehearsal]` records which declared entry is the rehearsal target; the command
-still selects that entry explicitly.
+Check that Cargo and Shipper agree on what `rehearsal` means. Cargo chooses
+the upload destination. Shipper rejects the built-in `crates-io` name,
+crates.io hosts, repeated live names and overlapping configured API or
+index authorities. It cannot verify DNS aliases, resolved addresses or
+administrative isolation. Keep the live and staging services separate.
 
-### Via CLI
+## Run one rehearsal
 
-```bash
+Review the live release plan first. Use the same checkout, package selection
+and live registry identity for the subsequent release. After confirming
+isolation, run the following from the workspace root.
+
+```sh
+shipper plan
 shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
 ```
 
-The first flag selects the configured catalog entry for this command; the
-second activates rehearsal against that selected entry. This does not change
-the live `[registry]` target.
+The plural flag selects the staging entry from the catalog for this command.
+The second names the rehearsal target. The live plan stays intact. Do not
+pass the staging catalog selection to a live publish.
 
-## Step 2 — Rehearse against the isolated registry
+If you also want an install check, add `--smoke-install my-cli` to that
+**same** rehearsal invocation, substituting the actual binary package name.
+A missing package stops the command before uploads. Choose a crate with a
+binary target. Cargo checks installability after the uploads, so a library-only
+target can still fail late. Shipper reserves a fresh temporary installation
+root before uploading. On Unix, ensure `TMPDIR` is writable and has a valid
+UTF-8 name.
 
-```bash
-shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
+1. Shipper checks the target, plan and state directory ownership.
+2. Before a new start, it moves any current `rehearsal.json` to a unique
+   `rehearsal-*.previous.json` file in the same directory. These files are
+   history. Only `rehearsal.json` can qualify a run.
+3. Cargo publishes each package to the selected staging registry in dependency
+   order. Shipper checks visibility immediately after each upload. A delayed
+   index or API can leave a successful upload unconfirmed.
+4. If requested, Cargo installs the planned version from staging with
+   `--locked` into the temporary root. Installation is separate from the
+   package counts. A failed install fails the rehearsal.
+5. Shipper appends events to `events.jsonl` and saves the final
+   `rehearsal.json`. The command fails if the receipt cannot be saved,
+   even if the last event records successful uploads.
+
+## Check the result
+
+Use the same state directory throughout. With the default directory, inspect
+the journal and the receipt from the workspace root.
+
+```sh
+shipper inspect-events
+jq '{registry, plan_id, passed, packages_attempted, packages_published, summary}' .shipper/rehearsal.json
 ```
 
-What this does:
+Check the process exit status and the latest `RehearsalStarted` through
+`RehearsalComplete` events in append order. Account for every package. Look
+for `RehearsalSmokeCheckSucceeded` if an install was required. The final
+receipt should match the plan and registry and report a complete pass.
+Archive the full state directory, including the journal, alongside the
+source revision and plan. Rehearsal leaves the live `state.json` alone.
 
-1. Validates that the rehearsal registry is configured, has a different name,
-   and has no normalized API/index authority overlap with the live target.
-   Shipper rejects Cargo's built-in `crates-io` name even with a loopback
-   API, and rejects every `crates.io` or `.crates.io` host under any name.
-   Check that Cargo's own configuration maps the selected name to the same
-   isolated service. Shipper's API URL cannot change Cargo's upload target.
-   This configured-identity guard does not prove DNS/CNAME, resolved-IP, or
-   administrative isolation; independently verify the non-live service.
-2. For each crate in the plan (topological order):
-   - Runs `cargo publish --registry rehearsal -p <crate>`.
-   - Waits for the crate to appear on the rehearsal registry's
-     visibility endpoint — same `version_exists` check the live
-     path uses, so if the real publish would fail visibility the
-     rehearsal fails first.
-3. If `--smoke-install <crate>` is set, runs
-   `cargo install --registry rehearsal <crate>` after the rehearsal
-   publish succeeds. This is opt-in because the target crate must have
-   a binary target. Shipper reserves a fresh temporary installation root
-   before uploading the first package and removes it when the rehearsal
-   returns. A registry named `smoke-install` retains its evidence.
-   If the temporary path cannot be represented as UTF-8, Shipper stops
-   before claiming ownership or uploading. On Unix, set `TMPDIR` to a
-   writable path with a valid UTF-8 name and retry the rehearsal.
-4. Emits per-step events to `<state_dir>/events.jsonl`:
-   - `RehearsalStarted { registry, plan_id, package_count }`
-   - `RehearsalPackagePublished { name, version, duration_ms }`
-     per success
-   - `RehearsalSmokeCheckStarted { name, version, registry }` and
-     `RehearsalSmokeCheckSucceeded { name, version, duration_ms }`
-     when smoke-install is enabled and succeeds
-   - `RehearsalPackageFailed { name, version, class, message }`
-     per failure (stops the loop)
-   - `RehearsalComplete { passed, registry, plan_id, summary }`
-5. Writes a sidecar `<state_dir>/rehearsal.json` — the hard gate
-   consults this file later.
+`shipper clean` removes the journal. To prevent an earlier pass from qualifying
+again, it first moves any current rehearsal receipt to a unique
+`rehearsal-*.previous.json` file. The cleanup report lists that file as kept.
+This also applies with `--keep-receipt`, which preserves the live receipt and
+reconciliation report. Keep a separate complete copy before cleaning.
 
-Exit status is non-zero on rehearsal failure, so CI lanes that wrap
-this command fail automatically.
+**After a failure or interruption**, preserve the files and check which
+versions exist in staging. A missing receipt can follow real uploads.
+Resolve the failure and arrange a fresh isolated target if needed. Avoid
+publishing the same versions again into a partially populated registry.
 
-## Step 3 — The hard gate
+## What live publication checks
 
-Once you have a passing rehearsal, the hard gate blocks live publish
-without one:
+Live publishing requires separate approval. With rehearsal configured,
+`publish` and `resume` check the supported receipt version, plan ID, staging
+registry, successful result and package counts while holding the state
+directory reservation. The public parallel API enforces the same check.
+Use regular files for the receipt and journal. A missing journal is distinct
+from an unreadable file or a dangling link, which block publication.
+If the journal contains rehearsal events, the last
+run must agree with the receipt, including completion time and package
+order. Replacing the receipt alone cannot erase a later interrupted run.
 
-```bash
-shipper publish
-```
+For a multi-registry command, prepare evidence for each live plan in
+`<state-dir>/<live-registry-name>/`. The CLI checks every required rehearsal
+before the first target runs. The engine checks each target again under
+ownership. A registry or its files can still change between checks. If a
+later target stops, inspect all target directories before doing anything
+else. Earlier uploads remain in place.
 
-Decision tree:
+A transferred v1 receipt without rehearsal events can establish the basic
+check. It cannot establish an install check. To require one, pass the same
+`--smoke-install my-cli` on the live command with rehearsal enabled. This
+checks the latest journal for the matching package and version. It never
+installs from the live registry. The operator must independently verify the
+source revision and registry configuration. The gate refuses the staging
+name as a live target. A plan ID covers the API and ordered package versions.
+It cannot identify every source byte or distinguish Cargo registry aliases.
 
-1. `rehearsal_registry` not configured → dormant, publish proceeds.
-   (Rehearsal is opt-in; workflows that haven't adopted it are
-   unaffected.)
-2. `--skip-rehearsal` flag set → publish proceeds with a loud warning.
-   No fake-passing receipt is synthesized; the audit trail shows the
-   bypass honestly. Use sparingly (incident response, bootstrap runs).
-3. No `rehearsal.json` → refuse. Run
-   `shipper rehearse --registries NAME --rehearsal-registry NAME` first.
-4. The receipt names a different rehearsal registry or plan ID → refuse
-   (stale). Rehearse the current plan against the configured registry.
-5. `passed: false` → refuse, citing the rehearsal summary.
-6. Fresh passing receipt for the current plan → proceed, info-log
-   "rehearsal gate: passing receipt found (N packages against
-   'rehearsal', plan_id ...)".
+When `enabled = true`, name the registry in the same section. A command
+can supply a missing name with `--rehearsal-registry`. An enabled
+requirement without a name fails validation. With rehearsal disabled and
+no registry selected on the command line, the check is dormant. An explicit
+`--skip-rehearsal` bypasses the requirement for that invocation. It creates
+no passing evidence and cannot be combined with a required install check.
 
-## Example: GitHub Actions with kellnr sidecar
+## Retain the evidence in GitHub Actions
+
+The following steps assume a clean checkout with the two registry
+configurations above, a configured Cargo credential provider and the same
+reviewed Shipper version on each runner. Use a dedicated, provisioned
+staging service. The example uses the default state directory. It runs
+only the staging job's rehearsal and artifact upload.
 
 ```yaml
-name: Release
-on:
-  push:
-    tags: ['v*.*.*']
-
-jobs:
-  rehearse:
-    runs-on: ubuntu-latest
-    services:
-      kellnr:
-        image: ghcr.io/kellnr/kellnr:latest
-        ports:
-          - 8000:8000
-        env:
-          KELLNR_ORIGIN__ADDR: http://localhost:8000
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install shipper --locked
-
-      # Point both Cargo and Shipper at the kellnr sidecar while retaining
-      # crates.io as the explicit live target.
-      - name: Configure rehearsal registry
-        run: |
-          mkdir -p ~/.cargo
-          cat >> ~/.cargo/config.toml <<EOF
-          [registries.rehearsal]
-          index = "sparse+http://localhost:8000/api/v1/crates/"
-          EOF
-          cat >> ~/.cargo/credentials.toml <<EOF
-          [registries.rehearsal]
-          token = "Bearer ${{ secrets.KELLNR_TOKEN }}"
-          EOF
-          cat > .shipper.toml <<EOF
-          [registry]
-          name = "crates-io"
-          api_base = "https://crates.io"
-          index_base = "https://index.crates.io"
-
-          [[registries.registries]]
-          name = "rehearsal"
-          api_base = "http://localhost:8000"
-          index_base = "http://localhost:8000/api/v1/crates"
-
-          [rehearsal]
-          enabled = true
-          allow_loopback = true
-          registry = "rehearsal"
-          EOF
-
-      - name: Rehearse
-        env:
-          CARGO_REGISTRIES_REHEARSAL_TOKEN: ${{ secrets.KELLNR_TOKEN }}
-        run: shipper rehearse --allow-loopback --registries rehearsal --rehearsal-registry rehearsal
-
-      - name: Upload rehearsal artifacts (always)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: shipper-rehearsal
-          path: .shipper/
-          include-hidden-files: true
-
-  publish:
-    needs: rehearse
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: shipper-rehearsal
-          path: .shipper/
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install shipper --locked
-      - name: Publish (hard gate reads .shipper/rehearsal.json)
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: shipper publish --rehearsal-registry rehearsal
+- name: Rehearse against the isolated registry
+  env:
+    CARGO_REGISTRIES_REHEARSAL_TOKEN: ${{ secrets.KELLNR_TOKEN }}
+  run: shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
+- name: Preserve rehearsal evidence
+  if: always()
+  uses: actions/upload-artifact@v7
+  with:
+    name: shipper-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+    path: .shipper/
+    include-hidden-files: true
+    if-no-files-found: error
 ```
 
-Key points:
-
-- `rehearse` job runs against kellnr, produces `.shipper/rehearsal.json`.
-- Artifact hands the receipt off to the `publish` job.
-- `publish` job sets `--rehearsal-registry` so the hard gate activates
-  and consults the downloaded `rehearsal.json`. If rehearsal passed
-  and `plan_id` matches, publish proceeds. Otherwise, fail.
+In a separately approved job, restore the artifact from the **successful
+attempt** into an empty `.shipper/` on the same source revision. Check the
+receipt and journal before proceeding. The
+[generated GitHub Actions steps](run-in-github-actions.md) require a fresh
+directory and will refuse a retained journal. Use a workflow designed for
+the reviewed handoff. Keep live registry access out of the staging job.
 
 ## Troubleshooting
 
-### "rehearsal registry 'X' is not configured"
+| Symptom | Action |
+|---|---|
+| Unknown staging registry | Check both registry catalogs and the exact name passed to `--registries` and `--rehearsal-registry`. |
+| Staging overlaps the live target | Verify the normalized API and index authorities and provision a distinct service. |
+| Receipt missing or stale | Check the checkout, package selection, live target, artifact and latest journal. Confirm the staging result before acting. |
+| Install check failed or missing | Inspect the install events. Check that the target has a binary and the intended version is available through the staging index. |
+| A library consumer cannot resolve dependencies | Build a separate consumer against the staged registry. A binary install checks only the selected binary's graph. |
 
-You passed `--rehearsal-registry X` or set `[rehearsal] registry = "X"`
-but there's no matching `[[registries.registries]]` entry. Declare that entry,
-then select it explicitly with
-`--registries X --rehearsal-registry X`.
-
-### "rehearsal registry is not isolated from live registry"
-
-The configured rehearsal registry has a name collision, overlaps the live
-API/index authority, belongs to the crates.io host family, or violates more
-than one of those guards. Point it at a separately named non-production
-registry on a distinct authority. The diagnostic contains sanitized normalized
-authorities only. Rejection occurs before rehearsal state/events, registry
-requests, and publish/smoke Cargo; workspace discovery may already have run
-`cargo metadata`.
-
-### "rehearsal receipt is stale: plan_id mismatch"
-
-The workspace changed between `shipper rehearse` and `shipper publish`.
-Re-run `shipper rehearse --registries NAME --rehearsal-registry NAME` on the
-current workspace state.
-
-### "no rehearsal receipt was found"
-
-The hard gate fires when a rehearsal registry is configured but
-`rehearsal.json` is missing. Either run
-`shipper rehearse --registries NAME --rehearsal-registry NAME` first, or pass
-`--skip-rehearsal` to bypass (not recommended).
-
-## What rehearsal does NOT cover automatically
-
-- **Install-smoke for every crate.** Rehearsal can run an opt-in
-  `cargo install --registry rehearsal <crate>` check with
-  `--smoke-install <crate>`, but it only applies to the named crate and
-  that crate must expose a binary target. Library-only crates cannot be
-  installed directly.
-- **Consumer-workspace build.** A tiny fixture consumer crate that
-  depends on the rehearsal-registry version and runs `cargo build`
-  would catch `workspace-path → registry-path` resolution bugs the
-  publish and install-smoke checks can still miss. This remains
-  follow-on work.
-
-## See also
-
-- [Inspect state, events, and receipts](inspect-state-and-receipts.md)
-  — understanding the `rehearsal.json` + events the rehearsal emits.
-- [Release runbook](../release-runbook.md) — the production release
-  checklist; add a "rehearsal green?" step before cutting a tag.
-- [#97 on the roadmap](https://github.com/EffortlessMetrics/shipper/issues/97)
-  — Prove pillar tier 2.
+See [retained evidence](inspect-state-and-receipts.md) and the
+[release runbook](../release-runbook.md) for later release decisions.

@@ -9,6 +9,22 @@ use crate::types::{
     ReleasePlan, ReleaseSpec, RuntimeOptions,
 };
 
+/// Refuse missing batch evidence before the first target runs. Success
+/// grants no authority. Admission repeats the check under the target lock.
+pub fn precheck_rehearsal_target(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state_dir: &Path,
+    reporter: &mut dyn crate::engine::Reporter,
+) -> Result<()> {
+    crate::engine::precheck_rehearsal_target(ws, opts, state_dir, reporter)
+}
+
+/// Identify refusal by the configured rehearsal check.
+pub fn is_rehearsal_gate_error(error: &anyhow::Error) -> bool {
+    error.is::<crate::engine::RehearsalGateError>()
+}
+
 /// Decode recorded fields with the same legacy execution-result rules as
 /// durable status. Archive inspection cannot synthesize missing environment
 /// fields from local tools or run the v1 migration.

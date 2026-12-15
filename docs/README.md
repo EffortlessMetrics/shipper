@@ -30,7 +30,7 @@ Task-oriented recipes. Each solves one focused problem.
 - [Inspect state, events, and receipts](how-to/inspect-state-and-receipts.md) — post-hoc inspection ("what happened")
 - [Inspect a stalled or interrupted run](how-to/inspect-a-stalled-run.md) — live triage ("is it alive?")
 - [Run the Recover rehearsal](how-to/run-recover-rehearsal.md) — once-per-RC proof that interrupted releases resume cleanly
-- [Rehearse against an alternate registry](how-to/rehearse-against-an-alt-registry.md) — Prove tier 2 walkthrough with kellnr example (#97)
+- [Rehearse against an alternate registry](how-to/rehearse-against-an-alt-registry.md) — real staging uploads, optional install checks and the evidence needed for live publication
 - [Remediate a compromised release](how-to/remediate-a-compromised-release.md) — yank + fix-forward walkthrough (#98)
 - [Manage Changie fragments locally](how-to/manage-changelog-fragments.md) — staged-index authoring, retained history, batching, merge, and round-trip proof
 - [Migrate `shipper` to `shipper-swarm` (runbook)](how-to/shipper-swarm-migration-runbook.md) — completed development-authority cutover and CI-routing history

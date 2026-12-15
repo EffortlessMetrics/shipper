@@ -13,6 +13,10 @@ use super::StateStore;
 /// Filesystem-based state store implementation.
 ///
 /// This is the default implementation that stores state in a local directory.
+/// The caller owns synchronization. Before calling [`StateStore::clear`],
+/// obtain exclusive access and resolve any process-cleanup hold. Clearing
+/// first archives the current rehearsal receipt so deleting a later journal
+/// entry cannot restore an older pass.
 pub struct FileStore {
     state_dir: PathBuf,
 }
@@ -64,6 +68,10 @@ impl StateStore for FileStore {
         let receipt_path = state::receipt_path(&self.state_dir);
         let reconciliation_path = state::reconciliation_path(&self.state_dir);
         let events_path = crate::state::events::events_path(&self.state_dir);
+
+        // The journal may be the only record of an interrupted rehearsal.
+        // Do not remove anything if its previous pass cannot be retired.
+        crate::state::rehearsal::archive_previous(&self.state_dir)?;
 
         // Remove files if they exist
         if state_path.exists() {

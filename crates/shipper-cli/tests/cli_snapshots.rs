@@ -540,9 +540,13 @@ fn execution_help_distinguishes_checks_from_live_controls() {
         let stdout = successful_stdout(&output);
         let options = stdout.split_once("Options:").expect("help options").1;
         let live = matches!(cmd, "publish" | "resume");
+        if live {
+            assert!(options.contains("latest rehearsal journal"));
+            assert!(options.contains("No live install runs"));
+        }
         for (flag, shown) in [
             ("--verify-mode", cmd == "preflight"),
-            ("--smoke-install", cmd == "rehearse"),
+            ("--smoke-install", live || cmd == "rehearse"),
             ("--registries", true),
             ("--readiness-timeout", live),
             ("--webhook-url", live),

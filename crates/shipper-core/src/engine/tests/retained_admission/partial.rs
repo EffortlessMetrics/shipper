@@ -335,6 +335,7 @@ echo called >> "$PROBE_MARKER"
                     &fixture.opts,
                     &fixture.state_dir,
                     true,
+                    &mut CollectingReporter::default(),
                 )
             },
         );

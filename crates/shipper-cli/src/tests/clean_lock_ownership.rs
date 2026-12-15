@@ -451,3 +451,41 @@ fn clean_force_preserves_positively_live_legacy_holder_and_artifacts() {
     assert!(format!("{error:#}").contains("LiveLegacy"));
     assert_preserved(&retained);
 }
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn clean_refuses_linked_journal_before_deleting_any_selected_evidence() {
+    for dangling in [false, true] {
+        for force in [false, true] {
+            let workspace = tempdir().unwrap();
+            let base = workspace.path().join(".shipper");
+            let (_, mut retained) = multi_directory_artifacts(&base);
+            let selected = base.join("omega");
+            let journal = selected.join("events.jsonl");
+            let state = selected.join("state.json");
+            fs::remove_file(&journal).unwrap();
+            fs::remove_file(&state).unwrap();
+            retained.retain(|(p, _)| p != &journal && p != &state);
+            let target = workspace.path().join("linked-events");
+            if !dangling {
+                let hold = PublishEvent {
+                    timestamp: Utc::now(),
+                    package: "demo@0.1.0".into(),
+                    event_type: EventType::PackageCleanupIncomplete {
+                        message: "cleanup could not be confirmed".into(),
+                    },
+                };
+                let contents = format!("{}\n", serde_json::to_string(&hold).unwrap()).into_bytes();
+                fs::write(&target, &contents).unwrap();
+                retained.push((target.clone(), contents));
+            }
+            std::os::unix::fs::symlink(&target, &journal).unwrap();
+            let error = run_clean(&base, workspace.path(), false, force, "json").unwrap_err();
+            assert!(format!("{error:#}").contains("events.jsonl"), "{error:#}");
+            assert_eq!(fs::read_link(&journal).unwrap(), target);
+            assert_eq!(target.exists(), !dangling);
+            assert_run_clean_preserved(&retained);
+        }
+    }
+}

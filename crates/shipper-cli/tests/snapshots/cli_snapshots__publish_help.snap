@@ -5,8 +5,9 @@ expression: normalize_help_output(&stdout)
 Run a live publish. This can upload crates to the selected registry.
 Use `shipper plan` and `shipper preflight --preflight-only` to review the
 release first. Allowing a dirty working tree still performs real uploads.
-Run `shipper rehearse --smoke-install <CRATE>` separately if you need an
-install check. Publish does not run one.
+Run a separate rehearsal for an install check. With rehearsal enabled,
+`--smoke-install <CRATE>` here requires matching proof in the latest
+rehearsal journal. Publish does not run an install.
 
 If a run stops (Ctrl-C, network drop, or ambiguous registry response),
 inspect retained evidence before another publish. For one registry, run
@@ -137,7 +138,10 @@ Options:
           Name the alternate registry for `rehearse`. On a live run, require a passing receipt for this registry and plan. Run the rehearsal separately
 
       --skip-rehearsal
-          Bypass the configured rehearsal requirement for a live run. This allows uploads without a passing rehearsal
+          Bypass rehearsal for this invocation. Allows real uploads without a passing receipt. Conflicts with --smoke-install.
+
+      --smoke-install <CRATE>
+          Require a successful install of this package and version in the latest rehearsal journal. Requires a rehearsal registry. No live install runs.
 
       --format <FORMAT>
           Choose text or JSON on commands that support both

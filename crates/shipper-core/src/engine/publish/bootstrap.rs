@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
 use crate::engine::{
-    Reporter, init_registry_client, init_state, prevalidate_publish_registry_tokens, rehearsal,
+    Reporter, init_registry_client, init_state, prevalidate_publish_registry_tokens,
 };
 use crate::git;
 use crate::lock;
@@ -52,12 +52,13 @@ pub(in crate::engine) fn prepare_publish_run(
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
     prevalidate_publish_registry_tokens(ws, opts)?;
 
-    // #97 PR 3: rehearsal hard gate. Only fires when a rehearsal registry
-    // is configured; opt-in until rehearsal phase-2 is stable.
-    rehearsal::enforce_gate(ws, opts, &state_dir, reporter)?;
-
-    let (reservation, retained, prior_evidence) =
-        super::admission::reserve_and_admit(ws, opts, &state_dir, require_existing_state)?;
+    let (reservation, retained, prior_evidence) = super::admission::reserve_and_admit(
+        ws,
+        opts,
+        &state_dir,
+        require_existing_state,
+        reporter,
+    )?;
     let lock = reservation
         .claim(Some(&ws.plan.plan_id))
         .context(crate::engine::PublishAdmissionError)?;

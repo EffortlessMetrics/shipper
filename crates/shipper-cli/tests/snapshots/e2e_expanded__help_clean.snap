@@ -10,7 +10,8 @@ For a stopped publish, preserve the evidence and check
 
 Removes `state.json`, `events.jsonl`, regular preflight audit logs,
 `receipt.json` and `reconciliation.json`. Use `--keep-receipt` to retain
-the last two. Sparse-index data and persistent guard files stay in place.
+the last two. Any `rehearsal.json` becomes history even with that option.
+Archive the journal first. Sparse-index data and guard files stay in place.
 An active owner or incomplete process cleanup blocks deletion even with
 `--force`. Check for older or foreign writers before overriding a lock record.
 

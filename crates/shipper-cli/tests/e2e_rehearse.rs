@@ -123,6 +123,7 @@ fn write_fake_cargo(bin_dir: &Path) -> PathBuf {
 setlocal EnableDelayedExpansion\r\n\
 set ARGS=%*\r\n\
 if defined SHIPPER_FAKE_CARGO_LOG echo !ARGS!>>\"%SHIPPER_FAKE_CARGO_LOG%\"\r\n\
+if \"%~1\"==\"install\" if defined SHIPPER_FAKE_INSTALL_EXIT exit /b !SHIPPER_FAKE_INSTALL_EXIT!\r\n\
 set MATCH=\r\n\
 echo !ARGS! | findstr /C:\"crate-c\" >nul && set MATCH=C\r\n\
 echo !ARGS! | findstr /C:\"crate-b\" >nul && if \"!MATCH!\"==\"\" set MATCH=B\r\n\
@@ -143,6 +144,7 @@ exit /b 0\r\n";
 if [ -n \"${SHIPPER_FAKE_CARGO_LOG:-}\" ]; then\n\
   printf '%s\\n' \"$*\" >> \"$SHIPPER_FAKE_CARGO_LOG\"\n\
 fi\n\
+if [ \"$1\" = install ]; then exit \"${SHIPPER_FAKE_INSTALL_EXIT:-0}\"; fi\n\
 case \"$*\" in\n\
   *crate-c*) exit \"${SHIPPER_FAKE_EXIT_FOR_C:-0}\" ;;\n\
   *crate-b*) exit \"${SHIPPER_FAKE_EXIT_FOR_B:-0}\" ;;\n\
@@ -549,6 +551,278 @@ fn smoke_install_rejects_non_utf8_temp_root_before_claim_or_upload() {
     assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
 }
 
+struct RehearsalFixture {
+    workspace: tempfile::TempDir,
+    state: PathBuf,
+    cargo: PathBuf,
+    calls: PathBuf,
+    live: String,
+    live_requests: Arc<AtomicUsize>,
+    staging_requests: Arc<AtomicUsize>,
+    stops: [std::sync::mpsc::Sender<()>; 2],
+}
+
+impl RehearsalFixture {
+    fn new() -> Self {
+        let workspace = tempdir().unwrap();
+        let root = workspace.path();
+        create_three_crate_workspace(root);
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let cargo = write_fake_cargo(&bin);
+        let (live, live_stop, live_requests) = spawn_counting_registry(200);
+        let (staging, staging_stop, staging_requests) = spawn_counting_registry(200);
+        write_rehearsal_isolation_config(root, &live, &staging);
+        Self {
+            state: root.join("evidence"),
+            calls: root.join("cargo.log"),
+            workspace,
+            cargo,
+            live,
+            live_requests,
+            staging_requests,
+            stops: [live_stop, staging_stop],
+        }
+    }
+
+    fn rehearse(&self) -> Command {
+        let mut cmd = loopback_shipper_cmd();
+        cmd.current_dir(self.workspace.path())
+            .args([
+                "rehearse",
+                "--registries",
+                "rehearsal",
+                "--rehearsal-registry",
+                "rehearsal",
+            ])
+            .arg("--state-dir")
+            .arg(&self.state)
+            .env("SHIPPER_CARGO_BIN", &self.cargo)
+            .env("SHIPPER_FAKE_CARGO_LOG", &self.calls);
+        cmd
+    }
+
+    fn publish(&self) -> Command {
+        self.live_command("publish")
+    }
+
+    fn live_command(&self, action: &str) -> Command {
+        let mut cmd = loopback_shipper_cmd();
+        common_args(
+            &mut cmd,
+            &self.workspace.path().join("Cargo.toml"),
+            &self.live,
+            &self.state,
+            &self.cargo,
+        );
+        cmd.args(["--rehearsal-registry", "rehearsal", action])
+            .env("SHIPPER_FAKE_CARGO_LOG", &self.calls);
+        cmd
+    }
+
+    fn assert_no_live_effects(&self) {
+        assert_eq!(self.live_requests.load(Ordering::SeqCst), 0);
+        for name in ["state.json", "receipt.json", "reconciliation.json"] {
+            assert!(!self.state.join(name).exists(), "unexpected {name}");
+        }
+        let log = fs::read_to_string(&self.calls).unwrap_or_default();
+        assert!(
+            log.lines().all(|l| l.contains("--registry rehearsal")),
+            "{log}"
+        );
+    }
+}
+
+impl Drop for RehearsalFixture {
+    fn drop(&mut self) {
+        for tx in &self.stops {
+            let _ = tx.send(());
+        }
+    }
+}
+
+#[test]
+#[serial]
+fn rehearsal_missing_smoke_target_refuses_before_first_upload_even_in_quiet_mode() {
+    let fixture = RehearsalFixture::new();
+    let result = fixture
+        .rehearse()
+        .args(["--quiet", "--smoke-install", "crate-z"])
+        .assert()
+        .failure();
+    let reason = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        reason.contains("crate-z") && reason.contains("not in the rehearsal plan"),
+        "{reason}"
+    );
+    assert!(!fixture.calls.exists());
+    assert!(!fixture.state.exists());
+    assert_eq!(fixture.staging_requests.load(Ordering::SeqCst), 0);
+    fixture.assert_no_live_effects();
+}
+
+#[test]
+#[serial]
+fn rehearsal_interrupted_after_an_older_pass_cannot_authorize_live_publication() {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let path = fixture.state.join("rehearsal.json");
+    let passed = fs::read(&path).unwrap();
+    let after_first = fs::read(&fixture.calls).unwrap();
+
+    // A spawn failure occurs after RehearsalStarted and before a new receipt.
+    fixture
+        .rehearse()
+        .env(
+            "SHIPPER_CARGO_BIN",
+            fixture.workspace.path().join("missing-cargo"),
+        )
+        .assert()
+        .failure();
+    let journal = read_events(&fixture.state.join("events.jsonl"));
+    assert_eq!(
+        count_events_matching(&journal, |e| event_type_matches(e, "RehearsalStarted")),
+        2
+    );
+    assert_eq!(
+        count_events_matching(&journal, |e| event_type_matches(e, "RehearsalComplete")),
+        1
+    );
+    let refused = fixture.publish().assert().failure();
+    assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("rehearsal"));
+    assert_eq!(fs::read(&fixture.calls).unwrap(), after_first);
+    assert_eq!(fixture.staging_requests.load(Ordering::SeqCst), 3);
+    fixture.assert_no_live_effects();
+
+    assert!(
+        !path.exists(),
+        "the interrupted run must have no qualifying receipt"
+    );
+    assert!(
+        fs::read_dir(&fixture.state).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().ends_with(".previous.json")
+                && fs::read(e.path()).unwrap() == passed
+        }),
+        "preserve the previous rehearsal as history"
+    );
+
+    // Restoring just the old sidecar must not hide the later journal entry.
+    fs::write(&path, &passed).unwrap();
+    fixture.publish().assert().failure();
+    fixture.assert_no_live_effects();
+}
+
+#[test]
+#[serial]
+fn rehearsal_receipt_counts_and_schema_are_required_for_a_pass() {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let path = fixture.state.join("rehearsal.json");
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (key, wrong) in [
+        ("schema_version", serde_json::json!("other.v1")),
+        ("packages_attempted", serde_json::json!(4)),
+        ("packages_published", serde_json::json!(2)),
+        ("completed_at", serde_json::json!("2020-01-01T00:00:00Z")),
+    ] {
+        let mut invalid = receipt.clone();
+        invalid[key] = wrong;
+        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        fixture.publish().assert().failure();
+        fixture.assert_no_live_effects();
+    }
+    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    fixture.publish().assert().success();
+}
+
+#[test]
+#[serial]
+fn rehearsal_failed_smoke_install_does_not_count_an_extra_publish() {
+    let fixture = RehearsalFixture::new();
+    let output = fixture
+        .rehearse()
+        .args(["--smoke-install", "crate-c"])
+        .env("SHIPPER_FAKE_INSTALL_EXIT", "9")
+        .assert()
+        .failure();
+    let report = String::from_utf8_lossy(&output.get_output().stdout);
+    assert!(
+        report.contains("3/3") && report.contains("smoke-install"),
+        "{report}"
+    );
+    assert!(!report.contains("4/3"));
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("rehearsal.json")).unwrap()).unwrap();
+    assert_eq!(receipt["packages_attempted"], 3);
+    assert_eq!(receipt["packages_published"], 3);
+    assert_eq!(receipt["passed"], false);
+    assert_eq!(
+        fs::read_to_string(&fixture.calls).unwrap().lines().count(),
+        4
+    );
+    fixture.publish().assert().failure();
+    fixture.assert_no_live_effects();
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times() {
+    let fixture = RehearsalFixture::new();
+    fixture
+        .rehearse()
+        .args(["--smoke-install", "crate-c"])
+        .assert()
+        .success();
+    let path = fixture.state.join("rehearsal.json");
+    let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // v1 used two samples of the clock for the sidecar and journal starts.
+    receipt["started_at"] = serde_json::json!("2020-01-01T00:00:00Z");
+    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+
+    let refused = fixture
+        .publish()
+        .args(["--smoke-install", "crate-a", "--format", "json"])
+        .assert()
+        .failure();
+    assert!(refused.get_output().stdout.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&refused.get_output().stderr).unwrap();
+    assert_eq!(report["category"], "state_conflict");
+    assert_eq!(report["safe_to_rerun"]["value"], false);
+    assert!(report["summary"].as_str().unwrap().contains("rehearsal"));
+    assert_eq!(report["evidence"].as_array().unwrap().len(), 2);
+    fixture.assert_no_live_effects();
+    fixture
+        .publish()
+        .args(["--smoke-install", "crate-c"])
+        .assert()
+        .success();
+    let calls = fs::read_to_string(&fixture.calls).unwrap();
+    assert_eq!(calls.lines().count(), 4, "{calls}");
+    assert_eq!(
+        calls.lines().filter(|l| l.starts_with("install ")).count(),
+        1
+    );
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_requires_the_matching_smoke_journal_but_accepts_a_standalone_v1_receipt() {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let journal = fixture.state.join("events.jsonl");
+    let archive = fixture.workspace.path().join("saved-journal");
+    fs::rename(&journal, archive).unwrap();
+
+    for extra in [
+        &["--smoke-install", "crate-c"][..],
+        &["--skip-rehearsal", "--smoke-install", "crate-c"],
+    ] {
+        fixture.publish().args(extra).assert().failure();
+        fixture.assert_no_live_effects();
+    }
+    fixture.publish().assert().success();
+}
+
 #[test]
 #[serial]
 fn rehearsal_authority_distinct_loopback_runs_selected_catalog_entry() {
@@ -563,16 +837,27 @@ fn rehearsal_authority_distinct_loopback_runs_selected_catalog_entry() {
     let (rehearsal_url, rehearsal_stop, rehearsal_requests) = spawn_counting_registry(200);
     write_rehearsal_isolation_config(td.path(), &live_url, &rehearsal_url);
 
+    let help = loopback_shipper_cmd()
+        .args(["rehearse", "--help"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&help.get_output().stdout);
+    let example = text
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("shipper rehearse "))
+        .expect("rehearsal example");
+    assert_eq!(
+        example,
+        "--registries rehearsal --rehearsal-registry rehearsal"
+    );
     let output = loopback_shipper_cmd()
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
-        .arg("--registries")
-        .arg("rehearsal")
-        .arg("--rehearsal-registry")
-        .arg("rehearsal")
         .arg("--state-dir")
         .arg(&state_dir)
         .arg("rehearse")
+        .args(example.split_ascii_whitespace())
         .env("SHIPPER_CARGO_BIN", &fake_cargo)
         .env("SHIPPER_FAKE_CARGO_LOG", &cargo_log)
         .output()
@@ -1249,3 +1534,254 @@ fn live_runner_interruption_resume_downloaded_artifact_preserves_invariants() {
 
 #[path = "recovery/cross_run.rs"]
 mod cross_run;
+
+#[test]
+#[serial]
+fn rehearsal_unsupported_output_is_refused_before_staging_uploads() {
+    for args in [
+        ["--format", "json", "rehearse"],
+        ["rehearse", "--format", "json"],
+    ] {
+        let fixture = RehearsalFixture::new();
+        let refusal = loopback_shipper_cmd()
+            .current_dir(fixture.workspace.path())
+            .args(args)
+            .args([
+                "--registries",
+                "rehearsal",
+                "--rehearsal-registry",
+                "rehearsal",
+            ])
+            .arg("--state-dir")
+            .arg(&fixture.state)
+            .env("SHIPPER_CARGO_BIN", &fixture.cargo)
+            .env("SHIPPER_FAKE_CARGO_LOG", &fixture.calls)
+            .assert()
+            .code(2)
+            .stdout("");
+        assert!(String::from_utf8_lossy(&refusal.get_output().stderr).contains("text only"));
+        assert!(!fixture.calls.exists());
+        assert_eq!(fixture.staging_requests.load(Ordering::SeqCst), 0);
+        assert!(!fixture.state.join("rehearsal.json").exists());
+        assert!(!fixture.state.join("events.jsonl").exists());
+        fixture.assert_no_live_effects();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn rehearsal_gate_does_not_treat_a_dangling_journal_as_a_standalone_transfer() {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let journal = fixture.state.join("events.jsonl");
+    let target = fixture.workspace.path().join("missing-journal");
+    fs::rename(&journal, fixture.workspace.path().join("archived-journal")).unwrap();
+    std::os::unix::fs::symlink(&target, &journal).unwrap();
+    let receipt = fixture.state.join("rehearsal.json");
+    let before = fs::read(&receipt).unwrap();
+    let calls = fs::read(&fixture.calls).unwrap();
+    fixture.publish().assert().failure();
+    fixture.rehearse().assert().failure();
+    fixture.assert_no_live_effects();
+    assert_eq!(fs::read(receipt).unwrap(), before);
+    assert_eq!(fs::read(&fixture.calls).unwrap(), calls);
+    assert_eq!(fs::read_link(journal).unwrap(), target);
+    assert!(!target.exists());
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_does_not_disable_enabled_config_when_the_name_is_missing() {
+    let fixture = RehearsalFixture::new();
+    let config = fixture.workspace.path().join(".shipper.toml");
+    let original = fs::read_to_string(&config).unwrap();
+    let missing = original.replace("registry = \"rehearsal\"\n", "");
+    assert_ne!(original, missing);
+    fs::write(&config, missing).unwrap();
+    let mut command = loopback_shipper_cmd();
+    common_args(
+        &mut command,
+        &fixture.workspace.path().join("Cargo.toml"),
+        &fixture.live,
+        &fixture.state,
+        &fixture.cargo,
+    );
+    let refused = command
+        .arg("publish")
+        .env("SHIPPER_FAKE_CARGO_LOG", &fixture.calls)
+        .assert()
+        .failure();
+    assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("rehearsal.registry"));
+    fixture.assert_no_live_effects();
+    // An explicit registry is enough for this invocation. It still needs proof.
+    let absent = fixture.publish().assert().failure();
+    assert!(String::from_utf8_lossy(&absent.get_output().stderr).contains("no rehearsal receipt"));
+    fixture.assert_no_live_effects();
+    fixture.rehearse().assert().success();
+    fixture.publish().assert().success();
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_resume_rechecks_evidence_before_any_attempt_in_each_scheduler() {
+    for parallel in [false, true] {
+        let fixture = RehearsalFixture::new();
+        fixture.rehearse().assert().success();
+        let mut publish = fixture.publish();
+        let mut resume = fixture.live_command("resume");
+        if parallel {
+            publish.arg("--parallel");
+            resume.arg("--parallel");
+        }
+        publish.assert().success();
+        let receipt = fixture.state.join("rehearsal.json");
+        let mut invalid: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        invalid["passed"] = serde_json::json!("private-retained-value");
+        fs::write(&receipt, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        let snapshot = || {
+            [
+                "state.json",
+                "events.jsonl",
+                "receipt.json",
+                "rehearsal.json",
+            ]
+            .map(|name| fs::read(fixture.state.join(name)).unwrap())
+        };
+        let before = snapshot();
+        let hits = fixture.live_requests.load(Ordering::SeqCst);
+        let calls = fs::read(&fixture.calls).unwrap();
+        let denied = resume.args(["--format", "json"]).assert().failure();
+        let output = denied.get_output();
+        assert!(output.stdout.is_empty());
+        let message = String::from_utf8_lossy(&output.stderr);
+        let report: serde_json::Value = serde_json::from_str(&message).expect("one JSON failure");
+        assert_eq!(report["schema_version"], "shipper.resume.error.v1");
+        assert_eq!(report["category"], "state_conflict");
+        assert_eq!(report["command"], "resume");
+        assert_eq!(report["safe_to_resume"]["value"], false);
+        assert!(report.get("safe_to_rerun").is_none());
+        assert!(!message.contains("private-retained-value"));
+        assert_eq!(report["evidence"].as_array().unwrap().len(), 2);
+        assert_eq!(snapshot(), before);
+        assert_eq!(hits, fixture.live_requests.load(Ordering::SeqCst));
+        assert_eq!(fs::read(&fixture.calls).unwrap(), calls);
+    }
+}
+
+fn interrupted_rehearsal_with_prior_pass() -> (RehearsalFixture, PathBuf, PathBuf, Vec<u8>) {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let receipt = fixture.state.join("rehearsal.json");
+    let passed = fs::read(&receipt).unwrap();
+    let journal = fixture.state.join("events.jsonl");
+    let events = fs::read_to_string(&journal).unwrap();
+    // Simulate an older writer interrupted after another start.
+    let start = events
+        .lines()
+        .find(|s| s.contains("rehearsal_started"))
+        .unwrap();
+    fs::write(&journal, format!("{events}{start}\n")).unwrap();
+    fixture.publish().assert().failure();
+    (fixture, receipt, journal, passed)
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_file_store_clear_cannot_revive_an_older_pass() {
+    use shipper_core::store::{FileStore, StateStore};
+
+    let (fixture, receipt, journal, passed) = interrupted_rehearsal_with_prior_pass();
+    let unrelated = fixture.state.join("operator-notes");
+    fs::write(&unrelated, "retain").unwrap();
+    FileStore::new(fixture.state.clone()).clear().unwrap();
+    assert!(!journal.exists());
+    assert_eq!(fs::read_to_string(unrelated).unwrap(), "retain");
+    fixture.publish().assert().failure();
+    fixture.assert_no_live_effects();
+    assert!(!receipt.exists());
+    assert!(fs::read_dir(&fixture.state).unwrap().flatten().any(|e| {
+        e.file_name().to_string_lossy().ends_with(".previous.json")
+            && fs::read(e.path()).unwrap() == passed
+    }));
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_clean_cannot_promote_a_stale_receipt_to_standalone_proof() {
+    for keep in [false, true] {
+        let (fixture, receipt, journal, passed) = interrupted_rehearsal_with_prior_pass();
+        let mut command = loopback_shipper_cmd();
+        command
+            .current_dir(fixture.workspace.path())
+            .arg("clean")
+            .arg("--state-dir")
+            .arg(&fixture.state)
+            .args(["--format", "json"]);
+        if keep {
+            command.arg("--keep-receipt");
+        }
+        let cleaned = command.assert().success();
+        let report: serde_json::Value =
+            serde_json::from_slice(&cleaned.get_output().stdout).unwrap();
+        assert!(!journal.exists());
+        assert!(
+            !receipt.exists(),
+            "a cleaned journal must not make an older pass current"
+        );
+        let archive = report["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| {
+                a["action"] == "kept" && a["path"].as_str().unwrap().ends_with(".previous.json")
+            })
+            .expect("the report must identify the preserved history");
+        assert_eq!(fs::read(archive["path"].as_str().unwrap()).unwrap(), passed);
+        fixture.publish().assert().failure();
+        fixture.assert_no_live_effects();
+    }
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_does_not_reuse_a_pass_when_the_live_cargo_name_is_staging() {
+    let fixture = RehearsalFixture::new();
+    fixture.rehearse().assert().success();
+    let before = fs::read(&fixture.calls).unwrap();
+    let journal = fixture.state.join("events.jsonl");
+    let events = fs::read(&journal).unwrap();
+    // The name changes but the API and plan ID stay the same.
+    let refused = fixture
+        .publish()
+        .args(["--registry", "rehearsal"])
+        .assert()
+        .failure();
+    assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("live"));
+    assert_eq!(fs::read(&fixture.calls).unwrap(), before);
+    assert_eq!(fs::read(journal).unwrap(), events);
+    fixture.assert_no_live_effects();
+}
+
+#[test]
+#[serial]
+fn rehearsal_gate_command_line_name_completes_a_partial_config_without_a_live_section() {
+    let fixture = RehearsalFixture::new();
+    let path = fixture.workspace.path().join(".shipper.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    let staging_only = &original[original.find("[[registries.registries]]").unwrap()..];
+    fs::write(
+        &path,
+        staging_only.replace("registry = \"rehearsal\"\n", ""),
+    )
+    .unwrap();
+    // With no [registry], this single-target invocation still plans
+    // against the default live target. Only staging receives requests.
+    fixture.rehearse().assert().success();
+    fixture.assert_no_live_effects();
+    assert_eq!(fixture.staging_requests.load(Ordering::SeqCst), 3);
+}
+
+#[path = "e2e_rehearse/batch.rs"]
+mod batch;
