@@ -164,29 +164,59 @@ git diff --check
 
 The isolated package gate is the complete 13-crate archive proof. It makes Cargo verify each generated `.crate` archive with intra-workspace path dependencies resolved through the archives produced by the same command, while avoiding stale temporary-registry state from a prior commit.
 
-A raw `cargo publish --dry-run --workspace` is not the pre-release all-crate gate. Cargo's publish verification resolves registry dependencies; dependent 0.5.0 crates correctly stop before publication because their 0.5.0 workspace dependencies are not yet present in crates.io.
+### Check Cargo's publish dry runs
 
-Exercise Cargo's publish checks directly for the five dependency-free crates:
+Keep the isolated archive proof above. To check the whole release together
+with the pinned Cargo 1.95 toolchain, run this from the clean workspace root.
 
 ```bash
-for crate in \
-  shipper-cargo-failure \
-  shipper-duration \
-  shipper-encrypt \
-  shipper-output-sanitizer \
-  shipper-sparse-index
-do
-  cargo publish --dry-run --locked -p "$crate"
-done
+cargo publish --workspace --dry-run --locked --registry crates-io
+```
+
+Cargo can verify dependent crates against the other packages selected in
+the same invocation, even before those versions appear on crates.io. Check
+for exit zero and all 13 expected packages at the candidate version. Cargo
+can print `Uploading` followed by `aborting upload due to dry run`. The
+`--dry-run` flag prevents uploads. The check still uses the registry index
+and cannot establish permission to publish.
+
+If this workspace check fails, investigate the first error. Check registry
+access, package selection and dependency versions. Keep the failure separate
+from any successful archive check. The later [Shipper preflight](preflight.md#4-dry-run-verification)
+still needs its own report for the approved plan.
+
+Check these five crates individually. They have no build or runtime
+dependencies on other Shipper crates. The loop stops at the first failure.
+
+```bash
+(
+  for crate in \
+    shipper-cargo-failure \
+    shipper-duration \
+    shipper-encrypt \
+    shipper-output-sanitizer \
+    shipper-sparse-index
+  do
+    cargo publish --dry-run --locked --registry crates-io -p "$crate" || exit 1
+  done
+)
 ```
 
 `shipper-webhook` and `shipper-retry` left this set when their configuration
 values moved to `shipper-types` (#261); both now publish after `shipper-types`
 and are covered by the dependent train.
 
-Do not misclassify a dependent-crate dry-run failure caused solely by an unpublished workspace dependency as a package defect. The dependent train is covered by the isolated package gate, release rehearsal, and the resumable live publish train.
+When run alone with `-p`, a dependent crate needs its packaged dependencies
+to resolve from the registry. For example, checking `shipper-types` alone
+can fail if crates.io lacks the required `shipper-duration` version. Confirm
+the exact missing version and its place in the workspace plan before
+attributing a single-package failure to release order. Investigate any
+workspace failure separately.
 
-Also require the normalized GitHub branch-protection result on the exact merged candidate:
+### Check the merged commit
+
+Require the following normalized GitHub branch-protection result on the
+exact merged candidate.
 
 ```text
 Shipper Rust Small Result

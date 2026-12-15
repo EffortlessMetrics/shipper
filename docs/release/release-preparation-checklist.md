@@ -183,30 +183,41 @@ git diff --check
 
 ### Bounded crates.io publish dry-run
 
-A raw `cargo publish --dry-run --workspace` is **not** the all-crate candidate gate. Cargo verifies each package against registry-resolvable dependencies; before the release train starts, dependent 0.5.0 crates correctly stop because their 0.5.0 workspace dependencies are not in crates.io yet. Use the isolated workspace package gate above for the complete 13-crate archive proof.
-
-The five dependency-free crates can still exercise Cargo's publish checks directly:
+Keep the isolated archive proof above. For the
+[workspace dry run](../release-runbook.md#check-cargos-publish-dry-runs),
+Cargo 1.95 can verify the 13 packages together before their new versions
+are available on crates.io. Record the exit status and package versions.
+Investigate any workspace failure, even if the archive check passed.
 
 ```bash
-for crate in \
-  shipper-cargo-failure \
-  shipper-duration \
-  shipper-encrypt \
-  shipper-output-sanitizer \
-  shipper-sparse-index
-do
-  cargo publish --dry-run --locked -p "$crate"
-done
+cargo publish --workspace --dry-run --locked --registry crates-io
+```
+
+Check the five crates with no build or runtime dependencies on other
+Shipper crates individually. The loop stops at the first failure.
+
+```bash
+(
+  for crate in \
+    shipper-cargo-failure \
+    shipper-duration \
+    shipper-encrypt \
+    shipper-output-sanitizer \
+    shipper-sparse-index
+  do
+    cargo publish --dry-run --locked --registry crates-io -p "$crate" || exit 1
+  done
+)
 ```
 
 `shipper-webhook` and `shipper-retry` left this set when their configuration
 values moved to `shipper-types` (#261); both now publish after `shipper-types`
 and belong to the dependent train.
 
-- [ ] All five dependency-free publish dry-runs pass.
+- [ ] All five individual dry runs pass.
 - [ ] The generated Shipper plan contains exactly 13 publishable crates in topological dependency order.
-- [ ] No dependent-crate dry-run failure caused only by an unpublished workspace dependency is misclassified as a package defect.
-- [ ] Full dependent-train behavior is covered by the isolated archive gate, release rehearsal, and the actual resumable publish train.
+- [ ] For any additional single-package failure attributed to an unpublished sibling, the missing version matches a planned dependency. No workspace failure is dismissed on that basis.
+- [ ] The isolated archive check, dry runs, release rehearsal and live publication each have their own evidence and status.
 
 ### Install-facade smoke
 

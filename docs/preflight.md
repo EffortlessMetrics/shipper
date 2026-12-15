@@ -97,7 +97,8 @@ Error: registry request failed
 
 ### 4. Dry-Run Verification
 
-Runs `cargo publish --dry-run` to verify all packages compile and pass packaging checks. The scope depends on the verify mode:
+Shipper asks Cargo to package and verify crates without uploading them.
+The verification mode controls which crates Cargo checks together.
 
 | Verify Mode | Behavior |
 |-------------|----------|
@@ -105,12 +106,18 @@ Runs `cargo publish --dry-run` to verify all packages compile and pass packaging
 | `package` | Runs `cargo publish -p <name> --dry-run` individually for each package |
 | `none` | Skips dry-run entirely |
 
+Workspace mode passes `--workspace` to Cargo even when a Shipper package
+filter narrows the plan. Cargo can check sibling crates together before
+their new versions reach the registry. In package mode, Cargo checks each
+planned crate separately. A dependent crate can then fail to resolve a
+sibling version that exists only in the checkout.
+
 **Controlled by:** `--no-verify` flag, `--verify-mode` flag, `--policy` flag, or `[verify] mode` / `[policy] mode` in config.
 
 **Skipped when:**
 - `--no-verify` is set
 - `--verify-mode none` is set
-- `--policy fast` is set (disables all verification)
+- `--policy fast` is set (version and crate lookups still run)
 
 **Error output on failure:**
 
@@ -481,12 +488,27 @@ credential's scopes.
 
 ### Preflight shows "FAILED" for dry run
 
-**Cause:** The dry-run check failed, indicating issues with the package.
+In the JSON report, read `dry_run_output` for workspace mode or
+`packages[].dry_run_output` for the failing package in package mode.
+The workspace summary can name a file containing both Cargo streams.
+Use the path after `sidecar=` in this assessment. An earlier assessment
+may already own `preflight_workspace_verify.txt`. If the summary says
+`sidecar=unavailable`, check the write warning and the captured error
+summary. An older file cannot explain the current run.
 
-**Solutions:**
-1. Run `cargo publish --dry-run` manually to see the full error
-2. Check for missing dependencies or version conflicts
-3. Verify the package's `Cargo.toml` is valid
+Reproduce the [same verification mode](#4-dry-run-verification) from the
+selected workspace root. For example, for a clean checkout targeting
+crates.io in workspace mode, run
+
+```bash
+cargo publish --workspace --dry-run --registry crates-io
+```
+
+For package mode, replace `--workspace` with `-p <package-name>`. Use the
+same Cargo registry name as the plan. Check index access, version
+requirements and the packaged manifest. If a sibling version is missing,
+compare it with the planned versions. A pass in another mode does not clear
+the failed assessment. Resolve the cause and run preflight again.
 
 ### `git status failed` error
 
