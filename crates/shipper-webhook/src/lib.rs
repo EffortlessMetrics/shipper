@@ -1,25 +1,4 @@
-//! Webhook notifications for shipper.
-//!
-//! This crate provides webhook notification support for publish events,
-//! supporting Slack, Discord, and generic webhooks.
-//!
-//! # Example
-//!
-//! ```ignore
-//! use shipper_webhook::{WebhookConfig, send_webhook, WebhookPayload};
-//!
-//! let config = WebhookConfig {
-//!     url: "https://hooks.slack.com/services/...".to_string(),
-//!     webhook_type: WebhookType::Slack,
-//! };
-//!
-//! let payload = WebhookPayload {
-//!     message: "Published my-crate@1.0.0".to_string(),
-//!     ..Default::default()
-//! };
-//!
-//! send_webhook(&config, &payload).expect("send");
-//! ```
+#![doc = include_str!("../README.md")]
 
 use std::time::Duration;
 
@@ -132,6 +111,29 @@ pub async fn send_webhook_async(config: &WebhookConfig, payload: &WebhookPayload
     check_delivery_status(response.status())
 }
 
+/// True if a transport error leaves it unknown whether a receiver handled
+/// the request. A timeout can follow an actual remote side effect.
+pub fn delivery_is_uncertain(error: &anyhow::Error) -> bool {
+    error.is::<UncertainDelivery>()
+}
+
+struct UncertainDelivery(&'static str);
+
+// Keep the safe, stable category in every anyhow rendering, including {:#?}.
+impl std::fmt::Debug for UncertainDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Display for UncertainDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "webhook delivery failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for UncertainDelivery {}
+
 // Never wrap or format the original error: removing only its top-level URL
 // would still leave arbitrary nested transport diagnostics accessible through
 // anyhow's Debug, alternate Display or chain(). Keep only safe classifications.
@@ -151,7 +153,11 @@ fn safe_transport_error(error: reqwest::Error) -> anyhow::Error {
     } else {
         "transport failure"
     };
-    anyhow::anyhow!("webhook delivery failed: {category}")
+    if error.is_timeout() || (!error.is_connect() && !error.is_builder()) {
+        UncertainDelivery(category).into()
+    } else {
+        anyhow::anyhow!("webhook delivery failed: {category}")
+    }
 }
 
 fn check_delivery_status(status: reqwest::StatusCode) -> Result<()> {
@@ -1507,6 +1513,7 @@ mod tests {
             let error = send_webhook(&config, &payload).expect_err("timeout");
             finish();
             assert_eq!(error.to_string(), "webhook delivery failed: timeout");
+            assert!(delivery_is_uncertain(&error));
         }
 
         #[tokio::test]
@@ -1517,6 +1524,7 @@ mod tests {
                 .expect_err("timeout");
             finish();
             assert_eq!(error.to_string(), "webhook delivery failed: timeout");
+            assert!(delivery_is_uncertain(&error));
         }
 
         // -- Large payload body (>100KB) --

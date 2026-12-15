@@ -52,6 +52,7 @@ Exhaustive, precise, stable specs.
 - [CLI reference](reference/cli.md) (canonical source: `shipper --help` / `shipper <cmd> --help`)
 - [State files cheat sheet](reference/state-files.md) — `.shipper/` file roles, authority order, jq recipes
 - [`.shipper.toml` configuration](configuration.md)
+- [Webhook delivery, limits and run reports](reference/webhook-delivery.md)
 - [Preflight checks](preflight.md)
 - [Readiness verification](readiness.md)
 - [Failure modes and typed recovery decisions](failure-modes.md) — retry classes, exit vocabulary, durable evidence, and fail-closed recovery

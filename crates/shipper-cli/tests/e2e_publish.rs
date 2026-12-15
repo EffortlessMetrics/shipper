@@ -3039,3 +3039,6 @@ fn conclusive_not_published_stop_status_and_resume_preserve_completed_packages()
     ensure!(receipt["execution_result"] == "success");
     Ok(())
 }
+
+#[path = "e2e_publish/webhook_delivery.rs"]
+mod webhook_delivery;

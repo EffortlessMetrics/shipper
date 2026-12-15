@@ -386,7 +386,9 @@ case-sensitive and support `Generic`, `Slack` and `Discord`.
 
 A nonblank `secret` signs the payload. Keep signing secrets and private
 webhook URLs out of source control and logs. Treat notifications as best
-effort. Use retained evidence to determine publication status.
+effort. See [webhook delivery](reference/webhook-delivery.md) for the bounded
+queue, one-second shutdown budget per target and delivery reports. Check
+the registry and publication evidence before acting on a missing notification.
 
 ### Encryption and storage
 

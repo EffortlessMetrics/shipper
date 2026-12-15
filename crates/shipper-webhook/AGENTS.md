@@ -26,6 +26,9 @@ cargo clippy -p shipper-webhook --all-targets --all-features -- -D warnings
 - Keep changes small and targeted to the crate’s existing abstractions.
 - Preserve public API compatibility unless the request explicitly asks for breaking changes.
 - When touching serialization or state formats, update tests and related snapshots in the same crate.
+- Return safe failure categories for both transports. Preserve uncertainty
+  on timeouts and test the full error chain. The engine owns queueing,
+  deadline accounting and reports.
 - Prefer using existing fixtures and helpers rather than introducing inline test data.
 
 For full workspace guidance, see [../../CLAUDE.md](../../CLAUDE.md).

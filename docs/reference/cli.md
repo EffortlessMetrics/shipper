@@ -411,7 +411,9 @@ ceiling, stderr contains one `shipper.resume.error.v1` document without
 progress or registry banners. A refused rehearsal reports `state_conflict`
 and `safe_to_resume.value = false`. Preserve the receipt and journal.
 JSON publish and resume still send configured webhooks. They suppress
-background delivery warnings on stderr, so check delivery at the receiver.
+background delivery warnings on stderr. Check the receiver and the
+[webhook delivery summary](webhook-delivery.md) in the target's state
+directory. A missing acknowledgment never warrants another package upload.
 Check the process exit code as well. Other failures can use text diagnostics.
 
 A controlled NotPublished stop can remain safe to resume while a particular

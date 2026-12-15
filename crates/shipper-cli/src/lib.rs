@@ -1325,19 +1325,19 @@ impl Reporter for CliReporter {
 
     fn info(&mut self, msg: &str) {
         if !self.quiet {
-            eprintln!("[info] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[info] {msg}");
         }
     }
 
     fn warn(&mut self, msg: &str) {
         if !self.quiet {
-            eprintln!("[warn] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[warn] {msg}");
         }
     }
 
     fn error(&mut self, msg: &str) {
         if !self.suppress_errors {
-            eprintln!("[error] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[error] {msg}");
         }
     }
 
@@ -1374,7 +1374,8 @@ impl Reporter for CliReporter {
                 message,
             );
         } else if !self.quiet {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "[warn] {pkg_name}@{pkg_version}: {message} ({reason:?}); next attempt in {} (attempt {}/{})",
                 humantime::format_duration(delay),
                 attempt.saturating_add(1),

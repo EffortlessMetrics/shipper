@@ -11,7 +11,6 @@ use tempfile::tempdir;
 
 use super::policy::policy_effects;
 use super::publish::{emit_retry_backoff, publish_package, run_publish_level};
-use super::run_publish_parallel_inner as run_publish_parallel;
 use super::scheduler::inject_worker_join_failure;
 use super::*;
 use crate::plan::PlannedWorkspace;
@@ -24,6 +23,28 @@ use shipper_types::{
     PackageReceipt, PackageState, PlannedPackage, PublishEvent, PublishLevel, ReadinessConfig,
     Registry, ReleasePlan, RuntimeOptions,
 };
+
+// These direct scheduler fixtures provide neither an invocation owner nor
+// a notifier. Tests with configured webhooks use the owned entry point.
+fn run_publish_parallel(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state: &mut ExecutionState,
+    state_dir: &Path,
+    reg: &RegistryClient,
+    reporter: &mut dyn Reporter,
+) -> Result<Vec<PackageReceipt>> {
+    assert!(opts.webhook.url.is_empty());
+    super::run_publish_parallel_inner(
+        ws,
+        opts,
+        state,
+        state_dir,
+        reg,
+        reporter,
+        &Default::default(),
+    )
+}
 
 fn error_class_rank(error_class: &Option<ErrorClass>) -> u8 {
     match error_class {
@@ -1202,6 +1223,7 @@ fn test_run_publish_mode_parity_for_multi_level_plan() {
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1352,6 +1374,7 @@ fn test_run_publish_mode_retry_parity_for_multi_level_plan() {
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1505,6 +1528,7 @@ fn test_run_publish_mode_parity_from_uploaded_checkpoint() {
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1633,6 +1657,7 @@ fn test_run_publish_mode_parity_from_pending_checkpoint_with_previous_attempt() 
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1765,6 +1790,7 @@ fn test_run_publish_mode_parity_from_ambiguous_checkpoint() {
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -2624,6 +2650,7 @@ fn test_partial_multi_package_failure_mode_parity() {
                         &mut event_log,
                         &events_path,
                         &mut reporter,
+                        &Default::default(),
                     )
                 }
             },
@@ -2869,7 +2896,12 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
         "SHIPPER_CARGO_BIN",
         Some(fake_cargo_path(&bin).to_str().expect("utf8")),
         || {
-            crate::engine::publish::notify_publish_started(&ws_seq, &opts_seq, false);
+            let notifications = crate::engine::notifications::Run::start(
+                &opts_seq.webhook,
+                &ws_seq.plan.plan_id,
+                &state_dir_seq,
+            );
+            crate::engine::publish::notify_publish_started(&ws_seq, &notifications.sender);
             let seq_receipts = crate::engine::execute_package::run_sequential_scheduler(
                 &ws_seq,
                 &opts_seq,
@@ -2879,6 +2911,7 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &notifications.sender,
             )
             .expect("sequential publish");
 
@@ -3293,6 +3326,7 @@ fn test_resume_from_skip_mode_parity_preserves_durable_evidence() {
                         &mut event_log,
                         &events_path,
                         &mut reporter,
+                        &Default::default(),
                     )
                 }
             },
@@ -7240,6 +7274,7 @@ fn run_mode_parity_case(
                 &mut event_log,
                 &events_path,
                 &mut reporter,
+                &Default::default(),
             )
         }
     });

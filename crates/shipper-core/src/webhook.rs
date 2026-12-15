@@ -8,43 +8,41 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod transport_privacy_tests;
-#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-static ACTIVE_TEST_DELIVERIES: AtomicUsize = AtomicUsize::new(0);
+// Include slow requests still finishing after an embedding caller's drain
+// deadline and one-shot calls made through the compatibility API.
+const MAX_WORKERS: usize = 16;
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(test)]
-pub(crate) fn test_delivery_started() {
-    ACTIVE_TEST_DELIVERIES.fetch_add(1, Ordering::AcqRel);
+pub(crate) struct WorkerPermit(());
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
-#[cfg(test)]
-pub(crate) fn test_delivery_finished() {
-    ACTIVE_TEST_DELIVERIES.fetch_sub(1, Ordering::AcqRel);
+pub(crate) fn spawn_bounded(worker: impl FnOnce(WorkerPermit) + Send + 'static) -> bool {
+    if WORKERS
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_WORKERS).then_some(n + 1)
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // If spawning fails, dropping the closure also returns its permit.
+    let permit = WorkerPermit(());
+    std::thread::Builder::new()
+        .name("shipper-webhook".into())
+        .spawn(move || worker(permit))
+        .is_ok()
 }
 
 #[cfg(test)]
 pub(crate) fn active_test_deliveries() -> usize {
-    ACTIVE_TEST_DELIVERIES.load(Ordering::Acquire)
-}
-
-#[cfg(test)]
-pub(crate) struct TestDeliveryGuard;
-
-#[cfg(test)]
-impl TestDeliveryGuard {
-    pub(crate) fn new() -> Self {
-        test_delivery_started();
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestDeliveryGuard {
-    fn drop(&mut self) {
-        test_delivery_finished();
-    }
+    WORKERS.load(Ordering::Acquire)
 }
 
 /// Webhook configuration type provided by the `shipper-webhook` microcrate.
@@ -112,25 +110,10 @@ impl WebhookClient {
         })
     }
 
-    /// Send a webhook event asynchronously.
+    /// Attempt one asynchronous send outside a publish run. The process
+    /// worker limit applies. There is no drain or delivery receipt here.
     pub fn send_event(&self, event: WebhookEvent) {
-        let payload = WebhookPayload {
-            timestamp: Utc::now(),
-            event,
-        };
-
-        let client = self.clone();
-        #[cfg(test)]
-        let test_delivery_guard = TestDeliveryGuard::new();
-        let _ = std::thread::spawn(move || {
-            #[cfg(test)]
-            let _test_delivery_guard = test_delivery_guard;
-            if let Err(e) =
-                shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload))
-            {
-                eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
-            }
-        });
+        maybe_send_event(&self.config, event);
     }
 }
 
@@ -168,11 +151,7 @@ fn dispatch_event_with(
         }
     };
 
-    #[cfg(test)]
-    let test_delivery_guard = TestDeliveryGuard::new();
-    let _ = std::thread::spawn(move || {
-        #[cfg(test)]
-        let _test_delivery_guard = test_delivery_guard;
+    let spawned = spawn_bounded(move |_permit| {
         let payload = WebhookPayload {
             timestamp: Utc::now(),
             event,
@@ -184,6 +163,9 @@ fn dispatch_event_with(
             eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
         }
     });
+    if !spawned && !suppress_warnings {
+        eprintln!("[warn] webhook dropped before dispatch: no worker available");
+    }
 }
 
 pub(crate) fn to_micro_payload(payload: &WebhookPayload) -> shipper_webhook::WebhookPayload {

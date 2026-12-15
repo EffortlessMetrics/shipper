@@ -33,8 +33,8 @@ use shipper_types::{
 
 use crate::engine::parallel::SendReporter;
 use crate::engine::parallel::policy::policy_effects;
-use crate::engine::parallel::webhook::WebhookEvent;
 use crate::engine::reconcile::reconcile_ambiguous_upload;
+use crate::webhook::WebhookEvent;
 
 /// No Cargo attempt was started for this inconclusive visibility check.
 /// Keep this distinct from a new reconciliation outcome or budget failure.
@@ -79,6 +79,7 @@ pub(crate) fn run_sequential_scheduler(
     event_log: &mut events::EventLog,
     events_path: &Path,
     reporter: &mut dyn crate::engine::Reporter,
+    notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {
     if let Some(resume_from) = opts.resume_from.as_deref()
         && !ws.plan.packages.iter().any(|p| p.name == resume_from)
@@ -91,7 +92,7 @@ pub(crate) fn run_sequential_scheduler(
         event_log,
         events::EventLog::new(),
     )));
-    let send_reporter = Arc::new(SendReporter::new(reporter.suppress_webhook_warnings()));
+    let send_reporter = Arc::new(SendReporter::new(notifications));
     let mut reached_resume_point = opts.resume_from.is_none();
     let run_result = (|| -> Result<Vec<PackageReceipt>> {
         let mut receipts = Vec::new();
@@ -953,15 +954,12 @@ pub(crate) fn publish_package_with_timeout(
                     p.version,
                     reconciliation_report_path.display()
                 ));
-                reporter.send_webhook(
-                    &opts.webhook,
-                    WebhookEvent::PublishSucceeded {
-                        plan_id: ws.plan.plan_id.clone(),
-                        package_name: p.name.clone(),
-                        package_version: p.version.clone(),
-                        duration_ms: start_instant.elapsed().as_millis() as u64,
-                    },
-                );
+                reporter.send_webhook(WebhookEvent::PublishSucceeded {
+                    plan_id: ws.plan.plan_id.clone(),
+                    package_name: p.name.clone(),
+                    package_version: p.version.clone(),
+                    duration_ms: start_instant.elapsed().as_millis() as u64,
+                });
                 return PackagePublishResult {
                     result: Ok(PackageReceipt {
                         name: p.name.clone(),
@@ -1040,16 +1038,13 @@ pub(crate) fn publish_package_with_timeout(
                     reconciliation_report_path.display(),
                     reason
                 ));
-                reporter.send_webhook(
-                    &opts.webhook,
-                    WebhookEvent::PublishFailed {
-                        plan_id: ws.plan.plan_id.clone(),
-                        package_name: p.name.clone(),
-                        package_version: p.version.clone(),
-                        error_class: format!("{:?}", ErrorClass::Ambiguous),
-                        message: format!("resume reconciliation still inconclusive: {reason}"),
-                    },
-                );
+                reporter.send_webhook(WebhookEvent::PublishFailed {
+                    plan_id: ws.plan.plan_id.clone(),
+                    package_name: p.name.clone(),
+                    package_version: p.version.clone(),
+                    error_class: format!("{:?}", ErrorClass::Ambiguous),
+                    message: format!("resume reconciliation still inconclusive: {reason}"),
+                });
                 return PackagePublishResult {
                     result: Err(crate::engine::PublishStillUnknownError {
                         message: format!(
@@ -1128,15 +1123,12 @@ pub(crate) fn publish_package_with_timeout(
                             ))),
                         };
                     }
-                    reporter.send_webhook(
-                        &opts.webhook,
-                        WebhookEvent::PublishSucceeded {
-                            plan_id: ws.plan.plan_id.clone(),
-                            package_name: p.name.clone(),
-                            package_version: p.version.clone(),
-                            duration_ms: start_instant.elapsed().as_millis() as u64,
-                        },
-                    );
+                    reporter.send_webhook(WebhookEvent::PublishSucceeded {
+                        plan_id: ws.plan.plan_id.clone(),
+                        package_name: p.name.clone(),
+                        package_version: p.version.clone(),
+                        duration_ms: start_instant.elapsed().as_millis() as u64,
+                    });
                     return PackagePublishResult {
                         result: Ok(PackageReceipt {
                             name: p.name.clone(),
@@ -1827,16 +1819,13 @@ pub(crate) fn publish_package_with_timeout(
 
                             // Notify operators: reconciliation was inconclusive
                             // and human judgment is required.
-                            reporter.send_webhook(
-                                &opts.webhook,
-                                WebhookEvent::PublishFailed {
-                                    plan_id: ws.plan.plan_id.clone(),
-                                    package_name: p.name.clone(),
-                                    package_version: p.version.clone(),
-                                    error_class: format!("{:?}", ErrorClass::Ambiguous),
-                                    message: format!("reconciliation inconclusive: {reason}"),
-                                },
-                            );
+                            reporter.send_webhook(WebhookEvent::PublishFailed {
+                                plan_id: ws.plan.plan_id.clone(),
+                                package_name: p.name.clone(),
+                                package_version: p.version.clone(),
+                                error_class: format!("{:?}", ErrorClass::Ambiguous),
+                                message: format!("reconciliation inconclusive: {reason}"),
+                            });
 
                             return PackagePublishResult {
                                 result: Err(crate::engine::PublishStillUnknownError {
@@ -1924,16 +1913,13 @@ pub(crate) fn publish_package_with_timeout(
                         }
 
                         // Send webhook notification: package failed
-                        reporter.send_webhook(
-                            &opts.webhook,
-                            WebhookEvent::PublishFailed {
-                                plan_id: ws.plan.plan_id.clone(),
-                                package_name: p.name.clone(),
-                                package_version: p.version.clone(),
-                                error_class: format!("{:?}", class),
-                                message: msg.clone(),
-                            },
-                        );
+                        reporter.send_webhook(WebhookEvent::PublishFailed {
+                            plan_id: ws.plan.plan_id.clone(),
+                            package_name: p.name.clone(),
+                            package_version: p.version.clone(),
+                            error_class: format!("{:?}", class),
+                            message: msg.clone(),
+                        });
 
                         return PackagePublishResult {
                             result: Err(anyhow::anyhow!(
@@ -2309,16 +2295,13 @@ pub(crate) fn publish_package_with_timeout(
                     }
 
                     // Send webhook notification: publication did not finish
-                    reporter.send_webhook(
-                        &opts.webhook,
-                        WebhookEvent::PublishFailed {
-                            plan_id: ws.plan.plan_id.clone(),
-                            package_name: p.name.clone(),
-                            package_version: p.version.clone(),
-                            error_class: error_class_str,
-                            message: msg.clone(),
-                        },
-                    );
+                    reporter.send_webhook(WebhookEvent::PublishFailed {
+                        plan_id: ws.plan.plan_id.clone(),
+                        package_name: p.name.clone(),
+                        package_version: p.version.clone(),
+                        error_class: error_class_str,
+                        message: msg.clone(),
+                    });
 
                     return PackagePublishResult {
                         result: Err(anyhow::anyhow!("{}@{}: failed: {}", p.name, p.version, msg)),
@@ -2375,15 +2358,12 @@ pub(crate) fn publish_package_with_timeout(
     }
 
     if successful {
-        reporter.send_webhook(
-            &opts.webhook,
-            WebhookEvent::PublishSucceeded {
-                plan_id: ws.plan.plan_id.clone(),
-                package_name: p.name.clone(),
-                package_version: p.version.clone(),
-                duration_ms: duration_ms as u64,
-            },
-        );
+        reporter.send_webhook(WebhookEvent::PublishSucceeded {
+            plan_id: ws.plan.plan_id.clone(),
+            package_name: p.name.clone(),
+            package_version: p.version.clone(),
+            duration_ms: duration_ms as u64,
+        });
     }
 
     PackagePublishResult {

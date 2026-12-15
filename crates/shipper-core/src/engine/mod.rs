@@ -39,6 +39,7 @@ pub use crate::ops::process::interruption::PublishInterruption;
 
 mod cleanup;
 pub(crate) mod execute_package;
+mod notifications;
 mod preflight;
 mod publish;
 mod reconcile;
@@ -265,9 +266,8 @@ pub trait Reporter {
     fn warn(&mut self, msg: &str);
     fn error(&mut self, msg: &str);
 
-    /// Reserve stderr for structured output. Detached webhook deliveries
-    /// cannot borrow this reporter, so they capture the choice at dispatch.
-    /// Delivery itself is unaffected.
+    /// Suppress webhook warnings for structured output. The run still
+    /// dispatches events and tries to save its delivery summary.
     fn suppress_webhook_warnings(&self) -> bool {
         false
     }
@@ -577,13 +577,62 @@ fn run_publish_with_state_requirement(
         run_started,
     } = publish::bootstrap::prepare_publish_run(ws, opts, reporter, require_existing_state)?;
 
-    let suppress_webhook_warnings = reporter.suppress_webhook_warnings();
-    publish::notify_publish_started(ws, opts, suppress_webhook_warnings);
+    let notifications = notifications::Run::start(&opts.webhook, &ws.plan.plan_id, &state_dir);
+    notifications.execute(_lock, reporter, |reporter, sender| {
+        publish::notify_publish_started(ws, sender);
+        // Check for parallel mode
+        if opts.parallel.enabled {
+            let parallel_receipts =
+                match crate::engine::parallel::run_publish_parallel_without_start(
+                    ws, opts, &mut st, &state_dir, &reg, reporter, sender,
+                ) {
+                    Ok(receipts) => receipts,
+                    Err(error) => {
+                        return Err(publish::finalize::record_recoverable_stop(
+                            error,
+                            &state_dir,
+                            &events_path,
+                            &mut event_log,
+                            &st,
+                            reporter,
+                        )?);
+                    }
+                };
 
-    // Check for parallel mode
-    if opts.parallel.enabled {
-        let parallel_receipts = match crate::engine::parallel::run_publish_parallel_without_start(
-            ws, opts, &mut st, &state_dir, &reg, reporter,
+            publish::finalize::record_consistency_drift(
+                &events_path,
+                &st,
+                &mut event_log,
+                reporter,
+            );
+            crate::ops::process::interruption::check()?;
+            let receipt = publish::finalize::finish_parallel_run(
+                ws,
+                opts,
+                &state_dir,
+                &events_path,
+                &mut event_log,
+                &st,
+                parallel_receipts,
+                run_started,
+                git_context,
+                environment,
+                auth_evidence,
+                sender,
+            )?;
+            return Ok(PublishRunOutcome { receipt, state: st });
+        }
+
+        let receipts = match execute_package::run_sequential_scheduler(
+            ws,
+            opts,
+            &mut st,
+            &state_dir,
+            &reg,
+            &mut event_log,
+            &events_path,
+            reporter,
+            sender,
         ) {
             Ok(receipts) => receipts,
             Err(error) => {
@@ -597,65 +646,24 @@ fn run_publish_with_state_requirement(
                 )?);
             }
         };
-
         publish::finalize::record_consistency_drift(&events_path, &st, &mut event_log, reporter);
         crate::ops::process::interruption::check()?;
-        let receipt = publish::finalize::finish_parallel_run(
+        let receipt = publish::finalize::finish_sequential_run(
             ws,
             opts,
             &state_dir,
             &events_path,
             &mut event_log,
             &st,
-            parallel_receipts,
+            receipts,
             run_started,
             git_context,
             environment,
             auth_evidence,
-            suppress_webhook_warnings,
+            sender,
         )?;
-        return Ok(PublishRunOutcome { receipt, state: st });
-    }
-
-    let receipts = match execute_package::run_sequential_scheduler(
-        ws,
-        opts,
-        &mut st,
-        &state_dir,
-        &reg,
-        &mut event_log,
-        &events_path,
-        reporter,
-    ) {
-        Ok(receipts) => receipts,
-        Err(error) => {
-            return Err(publish::finalize::record_recoverable_stop(
-                error,
-                &state_dir,
-                &events_path,
-                &mut event_log,
-                &st,
-                reporter,
-            )?);
-        }
-    };
-    publish::finalize::record_consistency_drift(&events_path, &st, &mut event_log, reporter);
-    crate::ops::process::interruption::check()?;
-    let receipt = publish::finalize::finish_sequential_run(
-        ws,
-        opts,
-        &state_dir,
-        &events_path,
-        &mut event_log,
-        &st,
-        receipts,
-        run_started,
-        git_context,
-        environment,
-        auth_evidence,
-        suppress_webhook_warnings,
-    )?;
-    Ok(PublishRunOutcome { receipt, state: st })
+        Ok(PublishRunOutcome { receipt, state: st })
+    })
 }
 
 /// Resume a previously interrupted publish operation.
@@ -7671,6 +7679,7 @@ mod tests {
                     &mut event_log,
                     &events_path,
                     &mut reporter,
+                    &Default::default(),
                 );
                 let err = result.expect_err("scheduler should fail");
                 let persisted = state::load_state(&state_dir)
@@ -7772,6 +7781,7 @@ mod tests {
             &mut event_log,
             &events_path,
             &mut reporter,
+            &Default::default(),
         );
         let err = result.expect_err("skip event write should fail");
         assert!(

@@ -3,8 +3,11 @@
 //! Originally the standalone `shipper-progress` crate; absorbed into
 //! `shipper-cli::output::progress` as a crate-private module because it is
 //! CLI-only and has no upstream library consumer.
+//!
+//! Progress is advisory. A disconnected stderr must not unwind an
+//! in-flight release. The command checks final report delivery separately.
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -124,9 +127,12 @@ impl ProgressReporter {
             }
         } else {
             let elapsed = self.start_time.elapsed();
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "[{}/{}] Publishing {}... ({elapsed:?})",
-                self.current_package, self.total_packages, self.current_name
+                self.current_package,
+                self.total_packages,
+                self.current_name
             );
         }
     }
@@ -146,9 +152,12 @@ impl ProgressReporter {
                 pb.inc(1);
             }
         } else {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "[{}/{}] Finished {}",
-                self.current_package, self.total_packages, self.current_name
+                self.current_package,
+                self.total_packages,
+                self.current_name
             );
         }
     }
@@ -170,7 +179,7 @@ impl ProgressReporter {
                 pb.set_message(msg);
             }
         } else {
-            eprintln!("[status] {status}");
+            let _ = writeln!(std::io::stderr().lock(), "[status] {status}");
         }
     }
 
@@ -179,7 +188,7 @@ impl ProgressReporter {
     /// In TTY mode, refreshes the progress-bar message every second with a
     /// ticking `"retrying {pkg}@{ver} in {Ns}... (attempt N/M, reason: ...)"`
     /// line so operators watching a CI log never see a silent sleep. In
-    /// non-TTY mode, emits a single one-shot `eprintln!` (avoiding stream
+    /// non-TTY mode, emits one diagnostic (avoiding stream
     /// spam in log files) and then sleeps. In quiet mode, skips narration
     /// entirely but still blocks for the backoff. Closes #103 PR 1 — lifts
     /// `set_status` off the dead-code list by wiring it to the retry path.
@@ -229,7 +238,8 @@ impl ProgressReporter {
         } else {
             // Non-TTY: one-shot line so pipelines/CI logs don't get spammed
             // with per-second updates. Matches the pre-#103 warn shape.
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "[retry] {pkg_name}@{pkg_version}: {message} ({reason}); next attempt in {} (attempt {next_attempt}/{max_attempts})",
                 humantime::format_duration(delay),
             );
@@ -270,9 +280,12 @@ impl ProgressReporter {
             }
         } else {
             let elapsed = self.start_time.elapsed();
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "Completed {}/{} packages in {:?}",
-                completed, self.total_packages, elapsed
+                completed,
+                self.total_packages,
+                elapsed
             );
         }
     }

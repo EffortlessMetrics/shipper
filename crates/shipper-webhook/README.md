@@ -1,41 +1,32 @@
 # shipper-webhook
 
-# shipper-webhook
+Send Generic, Slack or Discord notifications from Rust. The crate handles HTTP
+transport, payload rendering and optional HMAC-SHA256 signing. It re-exports
+`WebhookConfig` and `WebhookType` from `shipper-types`.
 
-Webhook notifications for publish events and status updates.
+```rust,no_run
+use shipper_webhook::{WebhookConfig, publish_success_payload, send_webhook};
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
-
-## License
-
-MIT OR Apache-2.0
-
-
-## Purpose
-
-Webhook notifications for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Type ownership
-
-Delivery behavior lives here: HTTP transport, HMAC signing, and payload
-rendering. The configuration *values* — `WebhookConfig` and `WebhookType` — are
-defined in `shipper_types::webhook` and re-exported from this crate, so
-`shipper_webhook::WebhookConfig` remains the supported path. This keeps the
-domain-contract crate free of an HTTP/TLS dependency; see
-[docs/architecture.md](../../docs/architecture.md) and issue #261.
-
-## Development commands
-
-```bash
-cargo check -p shipper-webhook
-cargo test -p shipper-webhook
-cargo test -p shipper-webhook --all-features
-cargo fmt -p shipper-webhook
-cargo clippy -p shipper-webhook --all-targets --all-features -- -D warnings
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = WebhookConfig {
+        url: std::env::var("MY_WEBHOOK_URL")?,
+        ..Default::default()
+    };
+    let message = publish_success_payload("my-cli", "1.0.0", "staging");
+    send_webhook(&config, &message)?;
+    Ok(())
+}
 ```
 
-## Contributing
+Use `send_webhook_async` in async code. Each function waits for one request
+and reports HTTP success or a sanitized error. `delivery_is_uncertain` flags
+errors such as timeouts where the receiver may have acted already.
+Keep private URLs, signing secrets and sensitive message content out of logs.
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+Shipper's publishing engine owns [queueing, shutdown and delivery
+reports](https://github.com/EffortlessMetrics/shipper/blob/main/docs/reference/webhook-delivery.md).
+A failed notification never authorizes another package upload.
+
+Run `cargo test -p shipper-webhook --all-features --locked` from the workspace.
+
+Licensed under MIT OR Apache-2.0.
