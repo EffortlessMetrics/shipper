@@ -172,6 +172,11 @@ When a candidate implementation is assembled, or the user asks to finish, land, 
 → .agents/skills/merge-reconcile
 ```
 
+For **directed review**, keep one reviewer in the same active thread. Ask one
+question at a time across challenge and review. Use each answer to choose the
+next check. Carry forward the subject, evidence and remaining doubts into
+integration. See the native `review-pr` skill for a worked example.
+
 A direct request to review, check, or assess merge readiness invokes `.agents/skills/review-pr` even when CI is already green. Green CI, mergeability, an approval, a bot summary, or zero unresolved threads cannot substitute for the substantive candidate judgment. Repairs require affected challenge, proof, and re-review before live integration is evaluated again.
 
 The provider-native skill is the executable authority. [`docs/agent-context/review-currentness.md`](docs/agent-context/review-currentness.md) defines shared semantics only and must not replace the complete procedure in `.agents/skills/review-pr/SKILL.md`. Factory Droid is retired: its workflows were removed and no Droid review lane runs. Codex convergence is the review route.

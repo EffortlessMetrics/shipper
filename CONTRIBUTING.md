@@ -494,6 +494,13 @@ cargo test --workspace --lib --all-features --locked
 A PR needs both a substantive **candidate judgment** and a separate live
 **integration posture**. An approval or green check list alone is not enough.
 
+For **directed review**, keep the same reviewer in one conversation across
+these steps. Ask a focused question, verify the answer, then follow its
+weakest assumption. For example, after a resume test reports success,
+ask how many uploads the independent Cargo ledger recorded. If the answer
+covers only the happy path, repeat the check with a lost acknowledgement.
+Keep one concise review with the decisive evidence and unresolved gaps.
+
 1. Reconstruct the cumulative claim, non-goals, controlling authority, exact
    head/base/merge-base identities, changed semantic surfaces, proof, prior
    findings, and limitations.

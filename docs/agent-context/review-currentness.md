@@ -46,6 +46,18 @@ NOT_PROVEN
 
 A repair invalidates the findings and review dimensions it affects. Re-run affected proof, challenge changed semantic subjects, and re-review the affected dimensions and repair-created edge cases. Do not restart unrelated passes solely because the SHA changed, but do not reuse evidence when head/base/merge-base/rules/configuration movement changes the subject.
 
+## Directed review
+
+A reviewer stays in the same active thread as the questions move from
+challenge to evidence, through any repair and on to the result. Each answer
+informs the next question. Summarize the decisive observations and outstanding
+gaps once. Continuity preserves context. It does not make an author independent.
+
+If the applicable rules or the meaning of required evidence cannot be
+established, integration stays `NOT_PROVEN`. A local pre-commit receipt
+records authoring checks only. Record `NOT_EXECUTED` for a hook that did
+not run and check the actual fragment and policy requirements.
+
 ## Independence
 
 Reviewer identity alone does not create independence. A useful review record states:

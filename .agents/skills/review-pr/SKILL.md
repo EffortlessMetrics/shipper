@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Review a pull request substantively and post precise inline findings. Use when asked to review/check a PR, assess merge readiness, review open PRs, or when finish-pr needs a current candidate judgment.
+description: Perform directed review of a pull request in one continuing thread and post precise inline findings. Use when asked to review/check a PR, assess merge readiness, review open PRs, or when finish-pr needs a current candidate judgment.
 ---
 
 # Substantive pull-request review
@@ -32,7 +32,41 @@ If any identity cannot be resolved, return `NOT_PROVEN`; do not infer it from a 
 
 Reviewer identity alone does not create independence. State whether this reviewer authored or repaired the current head, which live evidence was reloaded, which external repository controls were used, what correlated-failure risks remain, and whether the review is author-side or independent. An agent that pushes a repair becomes an author of that head; its earlier review cannot count as independent verification.
 
-Do not mutate the candidate while reviewing it. Use read-only workers or subagents for independent lenses where useful, then consolidate before posting. One writer owns any later repair packet.
+Keep the candidate read-only during review. One writer owns later repairs.
+Explicitly distinguish independent evidence from a continued author-side review.
+
+## Directed review in one thread
+
+Keep the same reviewer and conversation from the first question through
+the decision. Ask one question at a time. Request an observable answer
+such as a code location, failing fixture, output or artifact identity.
+Follow up on what the previous answer left uncertain. Reuse the challenge
+packet if available. A direct review can start here.
+
+If the thread is lost, disclose the break, reload the exact subject and
+open findings, and recheck affected answers against the source. An inherited
+summary alone cannot establish a current review.
+
+For example, a claim that resume prevents duplicate uploads might lead to
+the following exchange. Adapt the next question to the evidence.
+
+1. Where can a successful upload lose its acknowledgement? Trace the actual
+   Cargo call through reconciliation to the event and the CLI result.
+2. If the answer cites a status field, what independently counts uploads?
+   Check the fake Cargo ledger outside the state directory. Interrupt at
+   that boundary and resume with the same registry and plan.
+3. If the ledger shows one upload, what happens when the registry cannot
+   answer? Check the refusal, preserved evidence, exit status, JSON and
+   human next action. Show which assertion fails under a blind retry.
+4. If a repair changes that path, which scheduler, legacy journal, embedding
+   caller or release consumer could still disagree? Revisit those consumers
+   on the repaired source and identify any remaining uncertainty.
+
+Keep a short record of the decisive questions, evidence, findings and gaps.
+Inspect every applicable dimension below. The exchange can span multiple
+skills. A list of parallel opinions, repeated prompts without checking the
+answers, or a vote cannot establish the result. A separate independent
+review, when required, has its own continuing thread and stated authorship.
 
 ## Procedure
 
@@ -122,6 +156,7 @@ No actionable findings emitted.
 Reviewed subject:
 Inspected surfaces:
 Challenge passes:
+Decisive questions and evidence:
 Existing-finding disposition:
 Residual risk:
 Validation signal:
@@ -150,7 +185,10 @@ SUPERSEDED_OR_CLOSE
 
 When the result is `CHANGES_REQUIRED`, consolidate valid findings into one repair packet for one writer. The writer must reply to each valid inline thread with the fixing commit and focused proof, or with evidence-backed rejection, before resolution. Blanket automated thread resolution is forbidden.
 
-After repair:
+After repair, return to the same reviewer with the new head, the changed
+facts and the original failing example. Ask which evidence still applies
+and what new counterexample could survive. Refresh the effective subject.
+
 
 ```text
 rerun affected proof
@@ -168,4 +206,4 @@ Review every candidate PR individually. Only after each child has its own curren
 
 ## Codex execution mechanics
 
-Use the GitHub connector for PR metadata, diffs, threads, and review submission; use local `git`/`gh` only for gaps such as exact merge-base computation or Actions logs. Invoke `$orchestrate-work` or explicit read-only explorer/reviewer skills when parallel lenses materially improve coverage. Workers must not edit, commit, push, resolve threads, or change the PR while the review is in progress. The coordinating Codex instance owns deduplication, the final inline review, and the candidate result.
+Use the GitHub connector for PR metadata, diffs, threads, and review submission; use local `git`/`gh` only for gaps such as exact merge-base computation or Actions logs. Use the same active Codex conversation for each follow-up. When an independent reviewer is needed and available, continue its existing thread. Reviewers must not edit, commit, push, resolve threads or change the PR. The coordinator consolidates findings, submits the review and records the candidate result.

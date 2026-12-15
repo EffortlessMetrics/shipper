@@ -18,6 +18,10 @@ merge authorized by the user or standing workflow
 
 Re-read the PR immediately before mutation. Abort if the head moved or the integration posture is no longer current.
 
+In directed review, ask what changed since the last answer. Compare the
+live base, head, merge-base, checks, rules and conversations to the reviewed
+subject. Return changed evidence to the same thread before proceeding.
+
 ## Merge
 
 - Squash-merge normal development PRs into `shipper-swarm/main`.

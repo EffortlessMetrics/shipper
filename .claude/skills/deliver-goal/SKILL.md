@@ -35,6 +35,11 @@ When several PRs are active, maintain a current table:
 
 Respect dependency order. A parent or fan-in cannot outrun a child with `CHANGES_REQUIRED`, `NOT_PROVEN`, `BLOCKED_BY_PREREQUISITE`, `PR_IN_FLIGHT`, or `MERGE_BLOCKED`.
 
+For directed review, keep the reviewer with the same PR through follow-up
+questions and repairs. Track which finding changed the next question. When
+children meet, ask which combined behavior none of their individual tests
+could prove. Verify it against the integrated source before closing the goal.
+
 ## Campaign synthesis
 
 After each child has its own current candidate judgment, inspect the combined outcome for:
