@@ -119,7 +119,7 @@ fn verify_latest_run(
     let mut installed = None;
     let mut complete = false;
     let mismatch = "rehearsal receipt disagrees with the latest journal evidence. Preserve the files and check the staging registry before acting";
-    for event in &records[latest.unwrap_or(0)..] {
+    for event in records.iter().skip(latest.unwrap_or(0)) {
         match &event.event_type {
             EventType::RehearsalStarted {
                 registry,
