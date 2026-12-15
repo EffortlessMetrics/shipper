@@ -1164,7 +1164,10 @@ mod ci_templates {
         let script = yaml["publish"]["script"]
             .as_sequence()
             .expect("publish script");
-        assert!(script.iter().any(|line| line == "shipper publish --quiet"));
+        assert!(script.iter().any(|line| line.as_str().is_some_and(|text| {
+            text.lines()
+                .any(|cmd| cmd == r#"shipper publish --quiet --state-dir "$SHIPPER_STATE_DIR""#)
+        })));
     }
 
     #[test]

@@ -149,6 +149,7 @@ use `shipper-core` or the curated `shipper` re-exports.
 | Learn the documentation journey | [Documentation index](docs/README.md) |
 | Publish missing workspace crates | [Publishing guide](docs/how-to/publish-missing-workspace-crates.md) |
 | Run in GitHub Actions | [GitHub Actions guide](docs/how-to/run-in-github-actions.md) |
+| Run in GitLab CI, CircleCI or Azure Pipelines | [CI setup and recovery](docs/how-to/run-in-ci.md) |
 | Recover after interruption | [Recovery tutorial](docs/tutorials/recover-from-interruption.md) |
 | Look up commands and flags | [CLI reference](docs/reference/cli.md) |
 | Configure Shipper | [Configuration reference](docs/configuration.md) |

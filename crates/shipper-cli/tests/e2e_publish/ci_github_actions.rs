@@ -548,6 +548,19 @@ fn generated_publication(state_dir: &str, success: bool) -> Result<()> {
     let artifact_path = upload_step(&steps)?["with"]["path"]
         .as_str()
         .context("artifact path")?;
+    assert_publication(state_dir, script, artifact_path, success)
+}
+
+// Share the loopback registry and fake Cargo proof with the other providers.
+// The documented plan and preflight prepare a fresh approved fixture. Only
+// the publish script and artifact selector come from the provider under test.
+#[cfg(unix)]
+pub(super) fn assert_publication(
+    state_dir: &str,
+    script: &str,
+    artifact_path: &str,
+    success: bool,
+) -> Result<()> {
     let runner = tempdir()?;
     create_single_crate_workspace(runner.path());
     let environment = install_shippershim(runner.path())?;

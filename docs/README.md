@@ -24,6 +24,7 @@ Step-by-step learning paths. Start here if you've never used Shipper before.
 Task-oriented recipes. Each solves one focused problem.
 
 - [Run a release in GitHub Actions](how-to/run-in-github-actions.md)
+- [Run Shipper in GitLab CI, CircleCI or Azure Pipelines](how-to/run-in-ci.md)
 - [Publish missing workspace crates](how-to/publish-missing-workspace-crates.md)
 - [Inspect state, events, and receipts](how-to/inspect-state-and-receipts.md) — post-hoc inspection ("what happened")
 - [Inspect a stalled or interrupted run](how-to/inspect-a-stalled-run.md) — live triage ("is it alive?")

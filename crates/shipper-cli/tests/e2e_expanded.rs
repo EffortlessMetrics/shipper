@@ -1193,7 +1193,7 @@ fn ci_circleci_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_circleci", normalize_output(&stdout));
+    assert_snapshot!("ci_circleci", stdout);
 }
 
 /// Snapshot: CI Azure DevOps output.
@@ -1215,7 +1215,7 @@ fn ci_azure_devops_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_azure_devops", normalize_output(&stdout));
+    assert_snapshot!("ci_azure_devops", stdout);
 }
 
 // ===========================================================================
@@ -1515,7 +1515,7 @@ fn ci_gitlab_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_gitlab", normalize_output(&stdout));
+    assert_snapshot!("ci_gitlab", stdout);
 }
 
 // ===========================================================================

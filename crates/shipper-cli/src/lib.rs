@@ -2784,7 +2784,8 @@ pub fn run() -> Result<std::process::ExitCode> {
             run_inspect_receipt(&absolute_state_dir(planned, &opts), &cli.format)?;
         }
         Commands::Ci(ci_cmd) => {
-            run_ci(ci_cmd, &opts.state_dir, &planned.workspace_root)?;
+            let yaml = ci::render(ci_cmd, &opts.state_dir)?;
+            std::io::stdout().lock().write_all(yaml.as_bytes())?;
         }
         Commands::Yank {
             crate_name,
@@ -6755,127 +6756,6 @@ fn format_utc(value: chrono::DateTime<chrono::Utc>) -> String {
 
 fn format_millis(ms: u64) -> String {
     humantime::format_duration(Duration::from_millis(ms)).to_string()
-}
-
-fn run_ci(ci_cmd: CiCommands, state_dir: &Path, workspace_root: &Path) -> Result<()> {
-    let abs_state = if state_dir.is_absolute() {
-        state_dir.to_path_buf()
-    } else {
-        workspace_root.join(state_dir)
-    };
-
-    match ci_cmd {
-        CiCommands::GitHubActions => {
-            print!("{}", ci::github_actions_steps(state_dir)?);
-        }
-        CiCommands::GitLab => {
-            println!("# GitLab CI snippet for Shipper");
-            println!("# Add this to your .gitlab-ci.yml");
-            println!();
-            println!("publish:");
-            println!("  image: rust:latest");
-            println!("  stage: publish");
-            println!("  cache:");
-            println!("    key: ${{CI_COMMIT_REF_SLUG}}");
-            println!("    paths:");
-            println!("      - {}/", abs_state.display());
-            println!("      - target/");
-            println!("  script:");
-            println!("    - cargo install shipper --locked");
-            println!("    - shipper publish --quiet");
-            println!("  variables:");
-            println!("    CARGO_TERM_COLOR: \"always\"");
-            println!("    # Configure this in GitLab CI/CD settings (masked, protected)");
-            println!("    # CARGO_REGISTRY_TOKEN: \"...\"");
-            println!("  artifacts:");
-            println!("    paths:");
-            println!("      - {}/", abs_state.display());
-            println!("    expire_in: 1 day");
-            println!("    when: always");
-        }
-        CiCommands::CircleCI => {
-            println!("# CircleCI config snippet for Shipper");
-            println!("# Add this to your .circleci/config.yml");
-            println!();
-            println!("version: 2.1");
-            println!();
-            println!("jobs:");
-            println!("  publish:");
-            println!("    docker:");
-            println!("      - image: cimg/rust:latest");
-            println!("    steps:");
-            println!("      - checkout");
-            println!("      - restore_cache:");
-            println!("          keys:");
-            println!("            - shipper-state-{{{{ .Branch }}}}-{{{{ .Revision }}}}");
-            println!("            - shipper-state-{{{{ .Branch }}}}");
-            println!("            - shipper-state-");
-            println!("      - run:");
-            println!("          name: Install Shipper");
-            println!("          command: cargo install shipper --locked");
-            println!("      - run:");
-            println!("          name: Publish Crates");
-            println!("          command: shipper publish --quiet");
-            println!("          environment:");
-            println!("            CARGO_REGISTRY_TOKEN: ${{{{ CARGO_REGISTRY_TOKEN }}}}");
-            println!("      - save_cache:");
-            println!("          key: shipper-state-{{{{ .Branch }}}}-{{{{ .Revision }}}}");
-            println!("          paths:");
-            println!("            - {}", abs_state.display());
-            println!("      - store_artifacts:");
-            println!("          path: {}", abs_state.display());
-            println!("          destination: shipper-state");
-            println!();
-            println!("workflows:");
-            println!("  version: 2");
-            println!("  publish:");
-            println!("    jobs:");
-            println!("      - publish:");
-            println!("          filters:");
-            println!("            branches:");
-            println!("              only: main");
-            println!("          context: cargo-registry");
-        }
-        CiCommands::AzureDevOps => {
-            println!("# Azure DevOps pipeline snippet for Shipper");
-            println!("# Add this to your azure-pipelines.yml");
-            println!();
-            println!("trigger:");
-            println!("  - main");
-            println!();
-            println!("pool:");
-            println!("  vmImage: 'ubuntu-latest'");
-            println!();
-            println!("variables:");
-            println!("  CARGO_HOME: $(Pipeline.Workspace)/.cargo");
-            println!();
-            println!("steps:");
-            println!("  - task: Cache@2");
-            println!("    displayName: 'Cache Cargo and Shipper State'");
-            println!("    inputs:");
-            println!("      key: 'shipper | \"$(Agent.OS)\" | \"$(Build.SourceVersion)\"'");
-            println!("      restoreKeys: |");
-            println!("        shipper | \"$(Agent.OS)\"");
-            println!("        shipper");
-            println!("      path: $(CARGO_HOME)");
-            println!("      cacheHitVar: CACHE_RESTORED");
-            println!();
-            println!("  - script: cargo install shipper --locked");
-            println!("    displayName: 'Install Shipper'");
-            println!();
-            println!("  - script: shipper publish --quiet");
-            println!("    displayName: 'Publish Crates'");
-            println!("    env:");
-            println!("      CARGO_REGISTRY_TOKEN: $(CARGO_REGISTRY_TOKEN)");
-            println!();
-            println!("  - publish: {}", abs_state.display());
-            println!("    displayName: 'Publish Shipper State Artifact'");
-            println!("    condition: succeededOrFailed()");
-            println!("    artifact: 'shipper-state'");
-        }
-    }
-
-    Ok(())
 }
 
 /// What `clean` did to one path, in the order it happened.
