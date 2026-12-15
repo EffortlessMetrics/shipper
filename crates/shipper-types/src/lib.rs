@@ -1,25 +1,27 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! # Types
 //!
 //! Core domain types for Shipper, including specs, plans, options, receipts, and errors.
 //!
 //! This module defines the fundamental data structures used throughout Shipper:
 //! - [`ReleaseSpec`] - Input specification for a publish operation
-//! - [`ReleasePlan`] - Deterministic, SHA256-identified publish plan  
+//! - [`ReleasePlan`] - Deterministic, SHA256-identified publish plan
 //! - [`RuntimeOptions`] - All runtime configuration options
-//! - [`Receipt`] - Audit receipt with evidence for each published crate
+//! - [`Receipt`] - Aggregate outcome and per-package evidence for the recorded scope
 //! - [`PreflightReport`] - Preflight assessment with finishability verdict
 //! - [`PublishPolicy`] - Policy presets for safety vs. speed tradeoffs
 //!
 //! ## Serialization
 //!
 //! Most types implement `Serialize` and `Deserialize` from `serde` for
-//! persistence to disk. Durations are serialized as milliseconds for
-//! cross-platform compatibility.
+//! persistence to disk. Check each field for its wire format. For example,
+//! attempt and readiness evidence use integer milliseconds.
 //!
 //! ## Stability
 //!
-//! These types are considered stable unless otherwise noted. Breaking
-//! changes will be documented in the changelog.
+//! The Rust API can change before 1.0. Check the changelog for migration
+//! guidance and the schema version when reading retained evidence.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -54,8 +56,8 @@ pub mod schema;
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::Registry;
+/// ```
+/// use shipper_types::Registry;
 ///
 /// // Use crates.io (default)
 /// let crates_io = Registry::crates_io();
@@ -74,7 +76,7 @@ pub struct Registry {
     /// Base URL for registry web API, e.g. `https://crates.io`.
     pub api_base: String,
     /// Base URL for the sparse index, e.g. `https://index.crates.io`.
-    /// If not specified, will be derived from the API base.
+    /// For a custom registry, supply an explicit sparse index when configuring Shipper.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_base: Option<String>,
 }
@@ -133,8 +135,8 @@ impl Registry {
     ///
     /// # Example
     ///
-    /// ```ignore
-    /// use shipper::types::Registry;
+    /// ```
+    /// use shipper_types::Registry;
     ///
     /// let registry = Registry::crates_io();
     /// assert_eq!(registry.name, "crates-io");
@@ -172,14 +174,14 @@ impl Registry {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::path::PathBuf;
-/// use shipper::types::{ReleaseSpec, Registry};
+/// use shipper_types::{ReleaseSpec, Registry};
 ///
 /// let spec = ReleaseSpec {
 ///     manifest_path: PathBuf::from("Cargo.toml"),
 ///     registry: Registry::crates_io(),
-///     selected_packages: None, // Publish all packages
+///     selected_packages: None, // All packages eligible for this registry
 /// };
 ///
 /// // Or with specific packages
@@ -206,91 +208,45 @@ pub struct ReleaseSpec {
     pub selected_packages: Option<Vec<String>>,
 }
 
-/// Policy presets that control the balance between safety and speed in publishing.
-///
-/// These policies determine which preflight checks and readiness verifications
-/// are performed during the publish process. Choosing a more conservative policy
-/// increases reliability at the cost of longer execution time.
+/// Preflight and readiness policy. Strict ownership is a separate option.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::PublishPolicy;
-///
-/// // Default: maximum safety
-/// let safe = PublishPolicy::Safe;
-///
-/// // Balanced: skip some checks for known-good scenarios
-/// let balanced = PublishPolicy::Balanced;
-///
-/// // Fast: minimal verification, maximum risk
-/// let fast = PublishPolicy::Fast;
 /// ```
+/// use shipper_types::PublishPolicy;
 ///
-/// # Variants
-///
-/// - [`PublishPolicy::Safe`] - Full preflight verification and readiness checks (default)
-/// - [`PublishPolicy::Balanced`] - Verify only when needed for experienced users
-/// - [`PublishPolicy::Fast`] - Skip all verification, assume the user knows what they're doing
+/// assert_eq!(PublishPolicy::default(), PublishPolicy::Safe);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PublishPolicy {
-    /// Verify + strict checks (default)
-    ///
-    /// This is the default policy. It performs:
-    /// - Full preflight verification (git cleanliness, dry-run, version existence)
-    /// - Readiness checks after publishing
-    /// - Ownership verification if applicable
+    /// Honor configured dry runs, owners queries and readiness checks.
     #[default]
     Safe,
-    /// Verify only when needed
-    ///
-    /// Skips some checks that are redundant in well-tested workflows.
-    /// Suitable for CI/CD pipelines with established release processes.
+    /// Skip owners queries and strict ownership. Keep dry runs and readiness as configured.
     Balanced,
-    /// No verify; explicit risk
-    ///
-    /// Disables all verification. Use only when you understand the risks
-    /// and have verified the publish process manually. Faster but dangerous.
+    /// Also skip preflight dry runs and readiness polling. Reserve for disposable registries.
     Fast,
 }
 
-/// Controls when and how `cargo verify` is run before publishing.
-///
-/// Verification compiles the crate to ensure it builds correctly before
-/// attempting to publish. This adds safety but increases publish time.
+/// Scope of the `cargo publish --dry-run` check during preflight.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::VerifyMode;
+/// ```
+/// use shipper_types::VerifyMode;
 ///
-/// // Verify the entire workspace at once (most efficient)
-/// let workspace = VerifyMode::Workspace;
-///
-/// // Verify each crate individually (more thorough)
-/// let package = VerifyMode::Package;
-///
-/// // Skip verification entirely
-/// let none = VerifyMode::None;
+/// assert_eq!(VerifyMode::default(), VerifyMode::Workspace);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyMode {
-    /// Default, safest - run workspace dry-run
-    ///
-    /// Runs `cargo verify` on the entire workspace once. This is the
-    /// default and most efficient option.
+    /// Run a single workspace dry run.
     #[default]
     Workspace,
-    /// Per-crate verify
-    ///
-    /// Runs `cargo verify` for each crate individually before publishing.
-    /// More thorough but slower than workspace mode.
+    /// Run a separate dry run for each selected crate.
     Package,
-    /// No verify
-    ///
-    /// Skips verification entirely. Use with caution.
+    /// Skip preflight dry runs. A skipped check cannot prove readiness.
     None,
 }
 
@@ -306,13 +262,13 @@ pub enum VerifyMode {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::ReadinessMethod;
+/// ```
+/// use shipper_types::ReadinessMethod;
 ///
-/// // Fast: check the registry HTTP API
+/// // Query the registry HTTP API
 /// let api = ReadinessMethod::Api;
 ///
-/// // Accurate: check the sparse index directly
+/// // Query the sparse index directly
 /// let index = ReadinessMethod::Index;
 ///
 /// // Accept a positive result from either source
@@ -339,9 +295,9 @@ pub enum ReadinessMethod {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::time::Duration;
-/// use shipper::types::{ReadinessConfig, ReadinessMethod};
+/// use shipper_types::{ReadinessConfig, ReadinessMethod};
 ///
 /// // Default configuration
 /// let config = ReadinessConfig::default();
@@ -460,9 +416,9 @@ impl Default for ReadinessConfig {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::time::Duration;
-/// use shipper::types::ParallelConfig;
+/// use shipper_types::ParallelConfig;
 ///
 /// // Default: sequential publishing
 /// let sequential = ParallelConfig::default();
@@ -501,11 +457,10 @@ pub struct ParallelConfig {
     /// The maximum number of crates that can be publishing simultaneously.
     /// This limits resource usage and API rate limiting impact.
     pub max_concurrent: usize,
-    /// Timeout per package publish operation (default: 30 minutes)
+    /// Cargo publish timeout per package in either execution mode (30 minutes by default).
     ///
-    /// If a single package publish takes longer than this duration,
-    /// it will be aborted and retried. This prevents a slow publish
-    /// from blocking the entire operation.
+    /// A timed-out process may have uploaded the version. The engine must
+    /// confirm cleanup and reconcile the outcome before considering a retry.
     #[serde(
         deserialize_with = "deserialize_duration",
         serialize_with = "serialize_duration"
@@ -531,9 +486,11 @@ impl Default for ParallelConfig {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::path::PathBuf;
-/// use shipper::types::{RuntimeOptions, PublishPolicy, ParallelConfig};
+/// use std::time::Duration;
+/// use shipper_types::{RuntimeOptions, PublishPolicy, VerifyMode};
+/// use shipper_types::retry::RetryStrategyType;
 ///
 /// let options = RuntimeOptions {
 ///     allow_dirty: false,
@@ -541,27 +498,32 @@ impl Default for ParallelConfig {
 ///     strict_ownership: true,
 ///     no_verify: false,
 ///     max_attempts: 3,
-///     base_delay: std::time::Duration::from_secs(1),
-///     max_delay: std::time::Duration::from_secs(60),
-///     retry_strategy: shipper::retry::RetryStrategyType::Exponential,
+///     base_delay: Duration::from_secs(1),
+///     max_delay: Duration::from_secs(60),
+///     retry_strategy: RetryStrategyType::Exponential,
 ///     retry_jitter: 0.3,
-///     retry_per_error: shipper::retry::PerErrorConfig::default(),
-///     verify_timeout: std::time::Duration::from_secs(600),
-///     verify_poll_interval: std::time::Duration::from_secs(10),
+///     retry_per_error: Default::default(),
+///     verify_timeout: Duration::from_secs(600),
+///     verify_poll_interval: Duration::from_secs(10),
 ///     state_dir: PathBuf::from(".shipper"),
 ///     force_resume: false,
 ///     policy: PublishPolicy::Safe,
-///     verify_mode: shipper::types::VerifyMode::Workspace,
-///     readiness: shipper::types::ReadinessConfig::default(),
+///     verify_mode: VerifyMode::Workspace,
+///     readiness: Default::default(),
 ///     output_lines: 1000,
 ///     force: false,
-///     lock_timeout: std::time::Duration::from_secs(3600),
-///     parallel: ParallelConfig::default(),
-///     webhook: shipper::webhook::WebhookConfig::default(),
-///     encryption: shipper::encryption::EncryptionConfig::default(),
+///     lock_timeout: Duration::from_secs(3600),
+///     parallel: Default::default(),
+///     webhook: Default::default(),
+///     encryption: Default::default(),
 ///     registries: vec![],
-///     registry_policies: std::collections::BTreeMap::new(),
+///     registry_policies: Default::default(),
+///     resume_from: None,
+///     rehearsal_registry: None,
+///     rehearsal_skip: false,
+///     rehearsal_smoke_install: None,
 /// };
+/// assert_eq!(options.max_attempts, 3);
 /// ```
 #[derive(Debug, Clone)]
 pub struct RuntimeOptions {
@@ -569,12 +531,12 @@ pub struct RuntimeOptions {
     pub allow_dirty: bool,
     /// Skip public owners queries during preflight.
     pub skip_ownership_check: bool,
-    /// Require a token and successful public owners queries during preflight.
+    /// Under safe policy, require a token and fail on owners query errors.
     /// Query success does not prove that credential's publish authority.
     pub strict_ownership: bool,
     /// Pass `--no-verify` to `cargo publish` (skip pre-publish build).
     pub no_verify: bool,
-    /// Maximum number of publish attempts per crate.
+    /// Total attempts per crate across publish and resume, including the first.
     pub max_attempts: u32,
     /// Initial backoff delay between retries.
     pub base_delay: Duration,
@@ -593,7 +555,7 @@ pub struct RuntimeOptions {
     pub verify_poll_interval: Duration,
     /// Directory for persisted state, receipts, and event logs.
     pub state_dir: PathBuf,
-    /// Force resume even when the plan ID has changed.
+    /// Permit a changed plan ID on the same registry. This can repeat uploads.
     pub force_resume: bool,
     /// Publishing policy preset (safe / balanced / fast).
     pub policy: PublishPolicy,
@@ -611,7 +573,7 @@ pub struct RuntimeOptions {
     pub parallel: ParallelConfig,
     /// Webhook configuration for publish notifications
     pub webhook: WebhookConfig,
-    /// Encryption configuration for state files
+    /// Settings for inspecting retained encrypted evidence. Encrypted execution writes are blocked.
     pub encryption: EncryptionSettings,
     /// Target registries for multi-registry publishing
     pub registries: Vec<Registry>,
@@ -619,24 +581,12 @@ pub struct RuntimeOptions {
     pub registry_policies: BTreeMap<String, RegistryTrustOptions>,
     /// Optional package name to resume from (skips all packages before this one)
     pub resume_from: Option<String>,
-    /// Rehearsal registry name (#97) — if `Some`, `shipper rehearse` publishes
-    /// to this registry as phase-2 proof before live dispatch. `None` means
-    /// rehearsal is disabled (the default; opt-in until phase-2 stabilizes).
-    ///
-    /// The name must resolve against the configured [`Self::registries`] at
-    /// runtime; `engine::run_rehearsal` errors clean otherwise.
+    /// Alternate registry for a separate rehearsal run. When set, live publish
+    /// normally requires a passing receipt for this registry and the same plan.
     pub rehearsal_registry: Option<String>,
-    /// Operator override — explicitly skip rehearsal even if a
-    /// [`Self::rehearsal_registry`] is configured (#97). Default `false`.
-    /// When the hard gate lands (#97 PR 3), live publish will refuse to run
-    /// without this flag if rehearsal has not passed for the current `plan_id`.
+    /// Explicitly bypass the configured rehearsal gate. Defaults to `false`.
     pub rehearsal_skip: bool,
-    /// Crate name to install via `cargo install --registry <rehearsal>`
-    /// after all rehearsal publishes succeed (#97 PR 4). This is the
-    /// install/smoke check that proves end-to-end registry-index
-    /// resolution — the scenario that killed the rc.1 first-publish.
-    /// `None` means no smoke install (opt-in). The named crate must
-    /// exist in the plan AND have a `[[bin]]` target.
+    /// Optional binary crate to install from the rehearsal registry after upload.
     pub rehearsal_smoke_install: Option<String>,
 }
 
@@ -658,11 +608,11 @@ pub struct RuntimeOptions {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::PublishRegime;
+/// ```
+/// use shipper_types::PublishRegime;
 ///
 /// let regime = PublishRegime::FirstPublish;
-/// assert_eq!(regime.is_new_crate(), true);
+/// assert!(regime.is_new_crate());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -691,9 +641,9 @@ impl PublishRegime {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::path::PathBuf;
-/// use shipper::types::PlannedPackage;
+/// use shipper_types::PlannedPackage;
 ///
 /// let pkg = PlannedPackage {
 ///     name: "my-crate".to_string(),
@@ -726,9 +676,9 @@ pub struct PlannedPackage {
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```
 /// use std::path::PathBuf;
-/// use shipper::types::{PublishLevel, PlannedPackage};
+/// use shipper_types::{PublishLevel, PlannedPackage};
 ///
 /// let level = PublishLevel {
 ///     level: 0,
@@ -737,11 +687,13 @@ pub struct PlannedPackage {
 ///             name: "utils".to_string(),
 ///             version: "1.0.0".to_string(),
 ///             manifest_path: PathBuf::from("crates/utils/Cargo.toml"),
+///             regime: None,
 ///         },
 ///         PlannedPackage {
 ///             name: "common".to_string(),
 ///             version: "2.0.0".to_string(),
 ///             manifest_path: PathBuf::from("crates/common/Cargo.toml"),
+///             regime: None,
 ///         },
 ///     ],
 /// };
@@ -761,28 +713,28 @@ pub struct PublishLevel {
 
 /// A deterministic, identified plan for publishing a workspace.
 ///
-/// The release plan is generated by `shipper::plan::build_plan` and contains
-/// all information needed to execute the publish operation. It includes:
-/// - A unique plan ID (SHA256 hash of relevant content)
-/// - Ordered list of packages to publish
-/// - Dependency information for parallel publishing
-/// - Registry configuration
+/// The planner in `shipper-core` produces a [`PlannedWorkspace`]. Its
+/// `plan` field contains the plan ID, registry, ordered packages and
+/// dependency information for parallel publishing.
 ///
 /// # Example
 ///
-/// ```ignore
-/// let plan = plan::build_plan(&spec)?;
-/// println!("Publishing {} packages:", plan.plan.packages.len());
-/// for pkg in &plan.plan.packages {
-///     println!("  {} {}", pkg.name, pkg.version);
+/// ```
+/// use shipper_types::ReleasePlan;
+///
+/// // Iterate in the dependency order supplied by the planner.
+/// fn package_versions(plan: &ReleasePlan) -> Vec<String> {
+///     plan.packages.iter()
+///         .map(|pkg| format!("{}@{}", pkg.name, pkg.version))
+///         .collect()
 /// }
 /// ```
 ///
 /// # Resumability
 ///
-/// The plan ID is stable across runs if the workspace metadata doesn't
-/// change. This allows Shipper to detect when a resumed operation is
-/// using the same plan.
+/// The plan ID binds the registry API spelling and ordered package names
+/// and versions. It cannot identify source contents or replace the engine's
+/// retained-state checks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleasePlan {
     pub plan_version: String,
@@ -811,7 +763,7 @@ pub struct SkippedPackage {
     pub reason: String,
 }
 
-/// The output of `shipper::plan::build_plan`: a publish plan plus context.
+/// The planner output, including the release plan and workspace context.
 ///
 /// Contains the workspace root path, the deterministic [`ReleasePlan`],
 /// and a list of packages that were skipped (with reasons).
@@ -967,40 +919,25 @@ where
 /// publishing. The state is persisted to enable resumability after
 /// interruption.
 ///
-/// # State Transitions
+/// # Recovery
 ///
-/// ```text
-/// Pending → Uploaded → Published
-///              ↓
-///            Failed
-///              ↓
-///           Pending (retry)
-/// ```
+/// `Uploaded` records an acknowledged upload. Resume can continue checking
+/// visibility without uploading it again. An ambiguous outcome needs registry
+/// reconciliation. [`PackageState::CleanupIncomplete`] requires separate
+/// resolution even when the version is visible.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::PackageState;
+/// ```
+/// use shipper_types::PackageState;
 ///
-/// // Initial state
-/// let pending = PackageState::Pending;
-///
-/// // After successful upload
 /// let uploaded = PackageState::Uploaded;
+/// assert_ne!(uploaded, PackageState::Published);
 ///
-/// // After visibility verification
-/// let published = PackageState::Published;
-///
-/// // When skipped (e.g., already published)
-/// let skipped = PackageState::Skipped {
-///     reason: "version already exists".to_string()
+/// let unknown = PackageState::Ambiguous {
+///     message: "visibility unknown after interruption".into(),
 /// };
-///
-/// // On failure
-/// let failed = PackageState::Failed {
-///     class: shipper::types::ErrorClass::Retryable,
-///     message: "network timeout".to_string(),
-/// };
+/// assert!(matches!(unknown, PackageState::Ambiguous { .. }));
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -1025,57 +962,30 @@ pub enum PackageState {
     },
 }
 
-/// Classification of errors encountered during publishing.
+/// Scheduling hint for a failed Cargo invocation.
 ///
-/// Error classification determines whether a publish attempt should be
-/// retried. Some errors are permanent (retrying won't help) while others
-/// are transient (likely to succeed on retry).
+/// Cargo can upload a package and then fail while waiting for visibility.
+/// Even a nonzero exit code leaves the upload outcome uncertain. The engine
+/// uses registry observations to decide whether another upload is safe.
+/// See [`ReconciliationOutcome`] and [`PackageState::CleanupIncomplete`].
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::ErrorClass;
+/// ```
+/// use shipper_types::{ErrorClass, PackageState};
 ///
-/// // Network issues, rate limiting - worth retrying
-/// let retryable = ErrorClass::Retryable;
-///
-/// // Invalid credentials, version conflict - won't succeed on retry
-/// let permanent = ErrorClass::Permanent;
-///
-/// // Unclear - may or may not be retryable
-/// let ambiguous = ErrorClass::Ambiguous;
+/// let failure = PackageState::Failed {
+///     class: ErrorClass::Retryable,
+///     message: "rate limited".into(),
+/// };
+/// assert!(matches!(failure, PackageState::Failed { class: ErrorClass::Retryable, .. }));
 /// ```
 ///
-/// # Classification is a hint, not truth
-///
-/// This enum is produced by parsing cargo's stdout/stderr — a human-facing
-/// log that is explicitly not a stable machine protocol. Pattern-matching on
-/// cargo text gives Shipper a fast first-pass signal, but **it must never be
-/// treated as the final word** on what actually happened:
-///
-/// - [`ErrorClass::Permanent`] and [`ErrorClass::Retryable`] are still
-///   hints — they drive retry scheduling, but every retry attempt re-checks
-///   the registry before and after the next `cargo publish`.
-/// - [`ErrorClass::Ambiguous`] is the dangerous case. Cargo's publish flow
-///   uploads to the registry first and polls the index afterwards; the poll
-///   can time out without affecting the upload. So a non-zero cargo exit
-///   can coexist with a successful upload. Ambiguous outcomes MUST be
-///   reconciled against registry truth before any further action — never
-///   blind-retry. See [`ReconciliationOutcome`] and the reconciliation flow
-///   in `shipper::engine::reconcile`.
-///
-/// The authoritative classification for `Ambiguous` outcomes comes from
-/// **querying the registry** (sparse index + API) after the fact. Cargo
-/// stderr is a signal; the registry is the source of truth.
-///
-/// # Classification Heuristics (hints)
-///
-/// Shipper uses various heuristics to classify errors:
-/// - HTTP 429 (Too Many Requests) → Retryable
-/// - HTTP 401/403 (Auth errors) → Permanent
-/// - HTTP 409 (Version conflict) → Permanent
-/// - Network timeouts → Retryable
-/// - Unknown errors → Ambiguous (triggers registry reconciliation)
+/// Cargo diagnostics are human-readable and can change. The classifier
+/// distinguishes familiar transient messages (such as rate limiting),
+/// permanent errors (such as permission denied) and ambiguous output.
+/// An unrecognized response needs reconciliation. A bare HTTP 409
+/// does not establish that a particular package version exists.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorClass {
@@ -1220,16 +1130,16 @@ pub enum ReconciliationOperatorAction {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use shipper::types::{PackageProgress, PackageState};
+/// ```
+/// use std::time::SystemTime;
+/// use shipper_types::{PackageProgress, PackageState};
 ///
 /// let progress = PackageProgress {
 ///     name: "my-crate".to_string(),
 ///     version: "1.2.3".to_string(),
 ///     attempts: 2,
 ///     state: PackageState::Pending,
-///     last_updated_at: Utc::now(),
+///     last_updated_at: SystemTime::now().into(),
 /// };
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1275,34 +1185,33 @@ pub struct AttemptDetail {
 
 /// The complete state of an in-progress publish operation.
 ///
-/// This is the root structure persisted to disk during publishing.
-/// It contains the plan ID, registry info, and progress for all packages.
+/// This projection records the plan ID, registry, attempt history and
+/// per-package progress. This example illustrates the data shape only.
+/// Use the engine to create and resume a run.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use shipper::types::{ExecutionState, PackageProgress, Registry};
+/// ```
+/// use std::time::SystemTime;
+/// use shipper_types::{ExecutionState, Registry};
 ///
 /// let state = ExecutionState {
 ///     state_version: "shipper.state.v1".to_string(),
 ///     plan_id: "abc123".to_string(),
 ///     registry: Registry::crates_io(),
-///     created_at: Utc::now(),
-///     updated_at: Utc::now(),
+///     created_at: SystemTime::now().into(),
+///     updated_at: SystemTime::now().into(),
 ///     attempt_history: Vec::new(),
 ///     packages: std::collections::BTreeMap::new(),
 /// };
 ///
-/// // Save to disk for resumability
-/// # Ok::<(), anyhow::Error>(())
+/// assert!(state.packages.is_empty());
 /// ```
 ///
 /// # Persistence
 ///
-/// The execution state is saved to `state.json` in the state directory
-/// after each package completes. This allows Shipper to resume
-/// interrupted operations.
+/// The engine maintains `state.json` in the evidence directory. Preserve
+/// the event log, state and receipts together across recovery attempts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionState {
     pub state_version: String,
@@ -1326,34 +1235,35 @@ pub struct ExecutionState {
     pub packages: BTreeMap<String, PackageProgress>,
 }
 
-/// Receipt for a successfully published package.
+/// An individual package outcome and its evidence in a [`Receipt`].
 ///
-/// This contains all evidence and metadata for a published crate,
-/// useful for auditing and debugging. It's part of the final
-/// [`Receipt`] document.
+/// Check the state before counting uploads. A package can already exist
+/// on the registry and require no new attempt.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use shipper::types::{PackageReceipt, PackageState, PackageEvidence};
+/// ```
+/// use std::time::SystemTime;
+/// use shipper_types::{PackageReceipt, PackageState, PackageEvidence};
 ///
+/// let observed = SystemTime::now().into();
 /// let receipt = PackageReceipt {
 ///     name: "my-crate".to_string(),
 ///     version: "1.2.3".to_string(),
-///     attempts: 1,
-///     state: PackageState::Published,
-///     started_at: Utc::now(),
-///     finished_at: Utc::now(),
-///     duration_ms: 5000,
+///     attempts: 0,
+///     state: PackageState::Skipped { reason: "already published".into() },
+///     started_at: observed,
+///     finished_at: observed,
+///     duration_ms: 0,
 ///     evidence: PackageEvidence {
 ///         attempts: vec![],
 ///         readiness_checks: vec![],
 ///     },
-/// ///     compromised_at: None,
+///     compromised_at: None,
 ///     compromised_by: None,
 ///     superseded_by: None,
 /// };
+/// assert_eq!(receipt.attempts, 0);
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageReceipt {
@@ -1372,8 +1282,7 @@ pub struct PackageReceipt {
     // / `shipper plan-yank --mark-compromised` (PR 2) and
     // `shipper fix-forward` (PR 3). Tooling can read them to construct
     // containment and fix-forward plans.
-    /// When this specific package+version was marked compromised. `None`
-    /// if the package is healthy (the default for every published receipt).
+    /// When this package version was marked compromised, if recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compromised_at: Option<DateTime<Utc>>,
     /// Operator-supplied reason / attribution for the compromise marker.
@@ -1381,9 +1290,7 @@ pub struct PackageReceipt {
     /// Example: `"CVE-2026-0001: token leak via debug impl"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compromised_by: Option<String>,
-    /// If a fix-forward release superseded this version, the successor
-    /// version string (e.g., `"0.3.1"`). Populated by `shipper fix-forward`
-    /// (PR 3); `None` before that PR lands OR when no fix release exists.
+    /// Successor version recorded for a fix-forward release, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
 }
@@ -1413,10 +1320,9 @@ type EvidenceMillis = serde_with::As<serde_with::DurationMilliSeconds<u64>>;
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use std::time::Duration;
-/// use shipper::types::AttemptEvidence;
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use shipper_types::AttemptEvidence;
 ///
 /// let evidence = AttemptEvidence {
 ///     attempt_number: 1,
@@ -1424,7 +1330,7 @@ type EvidenceMillis = serde_with::As<serde_with::DurationMilliSeconds<u64>>;
 ///     exit_code: 0,
 ///     stdout_tail: "Uploading my-crate v1.2.3".to_string(),
 ///     stderr_tail: "".to_string(),
-///     timestamp: Utc::now(),
+///     timestamp: SystemTime::now().into(),
 ///     duration: Duration::from_secs(5),
 /// };
 /// ```
@@ -1446,15 +1352,14 @@ pub struct AttemptEvidence {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use std::time::Duration;
-/// use shipper::types::ReadinessEvidence;
+/// ```
+/// use std::time::{Duration, SystemTime};
+/// use shipper_types::ReadinessEvidence;
 ///
 /// let evidence = ReadinessEvidence {
 ///     attempt: 1,
 ///     visible: true,
-///     timestamp: Utc::now(),
+///     timestamp: SystemTime::now().into(),
 ///     delay_before: Duration::from_secs(2),
 /// };
 /// ```
@@ -1474,16 +1379,14 @@ pub struct ReadinessEvidence {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::EnvironmentFingerprint;
+/// ```
+/// use shipper_types::Receipt;
 ///
-/// let fp = EnvironmentFingerprint {
-///     shipper_version: "0.2.0".to_string(),
-///     cargo_version: Some("1.75.0".to_string()),
-///     rust_version: Some("1.75.0".to_string()),
-///     os: "linux".to_string(),
-///     arch: "x86_64".to_string(),
-/// };
+/// // Read the recorded environment even when inspecting a different machine.
+/// fn describe_run(receipt: &Receipt) -> String {
+///     let env = &receipt.environment;
+///     format!("Shipper {} on {}-{}", env.shipper_version, env.os, env.arch)
+/// }
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentFingerprint {
@@ -1501,8 +1404,8 @@ pub struct EnvironmentFingerprint {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::GitContext;
+/// ```
+/// use shipper_types::GitContext;
 ///
 /// let ctx = GitContext {
 ///     commit: Some("abc123def".to_string()),
@@ -1510,6 +1413,7 @@ pub struct EnvironmentFingerprint {
 ///     tag: Some("v1.0.0".to_string()),
 ///     dirty: Some(false),
 /// };
+/// assert_eq!(ctx.short_commit(), Some("abc123d"));
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GitContext {
@@ -1551,45 +1455,27 @@ impl GitContext {
     }
 }
 
-/// Complete receipt for a publish operation.
+/// Summary of a publish or resume operation.
 ///
-/// This is the final audit document containing all evidence and
-/// metadata for a complete publish operation. It's saved to disk
-/// after all packages are published.
+/// A receipt can record a partial outcome. Inspect [`Receipt::execution_result`]
+/// and the package evidence. A scoped resume can omit packages that still
+/// contribute to the overall result.
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use std::path::PathBuf;
-/// use shipper::types::{Receipt, Registry, EnvironmentFingerprint};
+/// ```
+/// use shipper_types::{ExecutionResult, Receipt};
 ///
-/// let receipt = Receipt {
-///     receipt_version: "shipper.receipt.v1".to_string(),
-///     plan_id: "abc123".to_string(),
-///     registry: Registry::crates_io(),
-///     started_at: Utc::now(),
-///     finished_at: Utc::now(),
-///     packages: vec![],
-///     event_log_path: PathBuf::from(".shipper/events.jsonl"),
-///     git_context: None,
-///     environment: EnvironmentFingerprint {
-///         shipper_version: env!("CARGO_PKG_VERSION").to_string(),
-///         cargo_version: None,
-///         rust_version: None,
-///         os: std::env::consts::OS.to_string(),
-///         arch: std::env::consts::ARCH.to_string(),
-///     },
-/// };
-/// # Ok::<(), anyhow::Error>(())
+/// fn reports_failure(receipt: &Receipt) -> bool {
+///     receipt.execution_result != ExecutionResult::Success
+/// }
 /// ```
 ///
 /// # Storage
 ///
-/// Receipts are stored in the state directory and can be used for:
-/// - Auditing past publishes
-/// - Debugging failed publishes
-/// - Evidence for compliance requirements
+/// Preserve the receipt with the state and authoritative event log.
+/// Legacy receipts can default a missing aggregate result to success.
+/// Check the evidence before drawing conclusions about a particular package.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Receipt {
     pub receipt_version: String,
@@ -1623,15 +1509,16 @@ pub struct Receipt {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use shipper::types::{PublishEvent, EventType};
+/// ```
+/// use std::time::SystemTime;
+/// use shipper_types::{PublishEvent, EventType};
 ///
 /// let event = PublishEvent {
-///     timestamp: Utc::now(),
+///     timestamp: SystemTime::now().into(),
 ///     event_type: EventType::ExecutionStarted,
-///     package: "".to_string(),
+///     package: "all".to_string(),
 /// };
+/// assert_eq!(event.package, "all");
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublishEvent {
@@ -1640,6 +1527,7 @@ pub struct PublishEvent {
     /// cause this value to be replaced, clamped, or used to reorder the log.
     pub timestamp: DateTime<Utc>,
     pub event_type: EventType,
+    /// The package label (usually `name@version`) or `all` for run-wide events.
     pub package: String, // "name@version"
 }
 
@@ -1657,8 +1545,8 @@ pub struct PublishEvent {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::{EventType, ExecutionResult, ErrorClass, ReadinessMethod, Finishability};
+/// ```
+/// use shipper_types::{EventType, ExecutionResult, ErrorClass, ReadinessMethod, Finishability};
 ///
 /// // Lifecycle events
 /// let plan_created = EventType::PlanCreated {
@@ -1982,8 +1870,8 @@ const fn is_zero_u32(value: &u32) -> bool {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::ExecutionResult;
+/// ```
+/// use shipper_types::ExecutionResult;
 ///
 /// let success = ExecutionResult::Success;
 /// let partial = ExecutionResult::PartialFailure;
@@ -1992,9 +1880,9 @@ const fn is_zero_u32(value: &u32) -> bool {
 ///
 /// # Meaning
 ///
-/// - `Success`: All packages published successfully
-/// - `PartialFailure`: Some packages failed but others succeeded
-/// - `CompleteFailure`: All packages failed (or no packages to publish)
+/// Check the whole-plan result even when a receipt covers a narrower
+/// scope. A successful result can include packages that were already
+/// present and required no upload.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionResult {
@@ -2004,15 +1892,15 @@ pub enum ExecutionResult {
     CompleteFailure,
 }
 
-/// Authentication method used for publishing.
+/// Authentication context detected during preflight.
 ///
-/// Shipper supports multiple authentication mechanisms, and this
-/// enum tracks which one was used for a particular publish.
+/// A detected token or trusted workflow context cannot prove authority
+/// to publish a particular package. See also [`AuthEvidence`].
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::AuthType;
+/// ```
+/// use shipper_types::AuthType;
 ///
 /// let token = AuthType::Token;
 /// let trusted = AuthType::TrustedPublishing;
@@ -2021,9 +1909,9 @@ pub enum ExecutionResult {
 ///
 /// # Authentication Methods
 ///
-/// - `Token`: Traditional Cargo token (CARGO_REGISTRY_TOKEN)
-/// - `TrustedPublishing`: GitHub OIDC token from CI/CD
-/// - `Unknown`: Could not determine the auth method
+/// - `Token` indicates a Cargo token was detected.
+/// - `TrustedPublishing` indicates a trusted publishing context was detected.
+/// - `Unknown` means the method could not be determined.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AuthType {
@@ -2091,8 +1979,8 @@ pub enum AuthEvidenceMode {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::Finishability;
+/// ```
+/// use shipper_types::Finishability;
 ///
 /// let proven = Finishability::Proven;       // Required preflight evidence exists
 /// let not_proven = Finishability::NotProven; // Some evidence remains unknown
@@ -2143,9 +2031,9 @@ impl PreflightCheckStatus {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use chrono::Utc;
-/// use shipper::types::{PreflightReport, Finishability, PreflightPackage, PreflightCheckStatus};
+/// ```
+/// use std::time::SystemTime;
+/// use shipper_types::{PreflightReport, Finishability, PreflightPackage, PreflightCheckStatus};
 ///
 /// let report = PreflightReport {
 ///     plan_id: "abc123".to_string(),
@@ -2157,7 +2045,7 @@ impl PreflightCheckStatus {
 ///             version: "1.0.0".to_string(),
 ///             already_published: false,
 ///             is_new_crate: true,
-///             auth_type: Some(shipper::types::AuthType::Token),
+///             auth_type: Some(shipper_types::AuthType::Token),
 ///             ownership_verified: false,
 ///             owners_query_status: PreflightCheckStatus::NotApplicable,
 ///             dry_run_passed: true,
@@ -2165,11 +2053,11 @@ impl PreflightCheckStatus {
 ///             dry_run_output: None,
 ///         },
 ///     ],
-///     timestamp: Utc::now(),
+///     timestamp: SystemTime::now().into(),
 ///     estimated_publish_duration: None,
 ///     dry_run_output: None,
 /// };
-/// # Ok::<(), anyhow::Error>(())
+/// assert_eq!(report.finishability, Finishability::NotProven);
 /// ```
 ///
 /// # Usage
@@ -2223,8 +2111,8 @@ pub struct PreflightDurationEstimate {
 ///
 /// # Example
 ///
-/// ```ignore
-/// use shipper::types::{PreflightPackage, AuthType, PreflightCheckStatus};
+/// ```
+/// use shipper_types::{PreflightPackage, AuthType, PreflightCheckStatus};
 ///
 /// let pkg = PreflightPackage {
 ///     name: "my-crate".to_string(),

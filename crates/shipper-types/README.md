@@ -1,41 +1,54 @@
 # shipper-types
 
-# shipper-types
+Use `shipper-types` to inspect a Shipper release plan, interpret preflight
+results or read the progress of individual packages. The crate defines
+the data shared by the planner, engine and CLI. For a driver that needs
+to build a plan or load retained evidence, start with
+[`shipper-core`](https://docs.rs/shipper-core).
 
-Core types for plans, states, receipts, and publish operations.
+## Read a preflight result
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+The Rust examples use only `shipper-types` and the standard library.
+Match the typed verdict before deciding what to show the operator. A
+successful dry run can still leave publish authority unknown.
 
-## License
+```rust
+use shipper_types::Finishability;
 
-MIT OR Apache-2.0
+fn next_step(verdict: Finishability) -> &'static str {
+    match verdict {
+        Finishability::Proven => "Review the plan and release approval",
+        Finishability::NotProven => "Inspect skipped checks and missing evidence",
+        Finishability::Failed => "Fix the failed check and repeat preflight",
+    }
+}
 
-
-## Purpose
-
-Core types for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Dependency direction
-
-This is the domain-contract hub: behavior crates depend on it, not the reverse.
-It owns pure values, plans, events, state, receipts, and serialized contracts —
-never network clients, cryptographic execution, retry sleeps, environment
-access, or filesystem I/O. `cargo xtask package-surface` enforces the edges that
-have already been inverted; see [docs/architecture.md](../../docs/architecture.md)
-and issue #261.
-
-## Development commands
-
-```bash
-cargo check -p shipper-types
-cargo test -p shipper-types
-cargo test -p shipper-types --all-features
-cargo fmt -p shipper-types
-cargo clippy -p shipper-types --all-targets --all-features -- -D warnings
+assert_eq!(
+    next_step(Finishability::NotProven),
+    "Inspect skipped checks and missing evidence"
+);
 ```
 
-## Contributing
+## Work with evidence
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+- `ReleasePlan::packages` gives dependency order. Use `group_by_levels()`
+  to display packages that can run alongside each other.
+- `PublishEvent` records what happened. `ExecutionState` projects current
+  progress. Preserve the event log when resuming an interrupted run.
+- `Receipt::execution_result` reports the aggregate outcome. The package
+  list can cover a narrower scope after a resume. Check both before
+  reporting success.
+
+The retry and webhook settings are available in `shipper_types::retry`
+and `shipper_types::webhook`. Scheduling, HTTP delivery, storage and CLI
+behavior belong to the crates that consume these values. See the
+[architecture guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/architecture.md)
+for the dependency boundaries.
+
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-types` to check the data contracts and
+examples. Use `cargo xtask package-surface` to verify dependency direction.
+
+Licensed under MIT OR Apache-2.0.
