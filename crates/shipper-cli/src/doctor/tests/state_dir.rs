@@ -383,14 +383,16 @@ fn state_dir_unresolved_symlink_is_blocked_and_preserved() {
     let path = root.path().join("dangling");
     symlink(root.path().join("absent-target"), &path).unwrap();
     let before = retained_bytes(root.path());
-    assert_rendered_case(
-        root.path(),
-        &path,
-        "unresolved_symlink",
-        "blocked",
-        Some("state-dir-unresolved-symlink"),
-        false,
-    );
+    for selected in [&path, &path.join(""), &path.join("child")] {
+        assert_rendered_case(
+            root.path(),
+            selected,
+            "unresolved_symlink",
+            "blocked",
+            Some("state-dir-unresolved-symlink"),
+            false,
+        );
+    }
     assert_eq!(retained_bytes(root.path()), before);
 }
 

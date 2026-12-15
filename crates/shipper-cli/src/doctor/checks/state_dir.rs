@@ -163,6 +163,13 @@ fn inspect_ancestors(
     path: &Path,
     original_error: io::ErrorKind,
 ) -> (Option<bool>, StateDirObservation) {
+    // A trailing separator makes even symlink_metadata follow a dangling
+    // link. Retain it for NotADirectory to preserve the file diagnosis.
+    let path = if original_error == io::ErrorKind::NotFound {
+        path.components().as_path()
+    } else {
+        path
+    };
     for candidate in path.ancestors() {
         match fs::metadata(candidate) {
             Ok(_) if candidate == path => {

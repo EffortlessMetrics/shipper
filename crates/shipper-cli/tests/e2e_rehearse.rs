@@ -1709,6 +1709,25 @@ fn rehearsal_gate_file_store_clear_cannot_revive_an_older_pass() {
 
 #[test]
 #[serial]
+fn clean_reports_preserved_rehearsal_history_without_a_keep_flag() {
+    let (fixture, _, _, _) = interrupted_rehearsal_with_prior_pass();
+    let cleaned = loopback_shipper_cmd()
+        .current_dir(fixture.workspace.path())
+        .arg("clean")
+        .arg("--state-dir")
+        .arg(&fixture.state)
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&cleaned.get_output().stdout);
+    assert!(
+        text.contains(".previous.json (rehearsal history)"),
+        "{text}"
+    );
+    assert!(!text.contains("--keep-receipt"), "{text}");
+}
+
+#[test]
+#[serial]
 fn rehearsal_gate_clean_cannot_promote_a_stale_receipt_to_standalone_proof() {
     for keep in [false, true] {
         let (fixture, receipt, journal, passed) = interrupted_rehearsal_with_prior_pass();

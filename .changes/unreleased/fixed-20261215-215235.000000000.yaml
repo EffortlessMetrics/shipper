@@ -1,0 +1,6 @@
+kind: fixed
+body: Report output failures in config, clean, CI generation and containment planning. Check the diagnostic for completed local changes before acting. Clean and doctor now recognize unresolved state directory links even with a trailing slash.
+time: 2026-12-15T21:52:35Z
+custom:
+  Audience: Operators
+  Importance: Detailed

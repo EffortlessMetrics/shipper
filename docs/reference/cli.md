@@ -206,6 +206,22 @@ an unsuccessful release. Check the recorded outcome before acting. Workspace
 discovery can ask Cargo to resolve dependencies or update a lockfile even
 when Shipper leaves its own evidence unchanged.
 
+If a pipeline closes or its destination fills up, discard the partial
+output. Check Shipper's own exit code, even if the last pipeline stage
+succeeded. In Bash, `set -o pipefail` helps surface these failures.
+A report write failure exits 1 for `ci`, `completion`, `plan-yank`,
+`fix-forward`, `remediate --dry-run`, `clean` and the config commands.
+Look for the diagnostic on stderr. It can follow a successful local change.
+
+- After `config init`, validate the file at the reported path.
+- After `remediate --dry-run`, inspect the saved `remediation-plan.json`.
+- After `clean`, inspect the state directory. Files already removed stay
+  removed. An inaccessible state directory is an error. Both `clean` and
+  `doctor` treat an unresolved directory link as a blocker, even when the
+  path ends in a slash.
+
+The `e2e_expanded operator_output` cases exercise these failure paths.
+
 Successful `yank`, `yank --plan` and `remediate --execute-plan` use stderr
 for progress and completion. With `--quiet`, both streams can be empty on
 success. Check the exit status and the `PackageYanked` events in

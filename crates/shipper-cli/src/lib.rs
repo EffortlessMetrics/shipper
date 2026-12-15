@@ -2231,7 +2231,9 @@ pub fn report_error(error: &anyhow::Error) {
         }
         return;
     }
-    eprintln!("{}", format_error(error));
+    // stdout and stderr may point at the same closed pipe. A failed
+    // diagnostic must preserve the command's original error status.
+    let _ = writeln!(std::io::stderr().lock(), "{}", format_error(error));
 }
 
 /// Doctor may defer only a registry-destination policy error to its
@@ -2994,7 +2996,7 @@ pub fn run() -> Result<std::process::ExitCode> {
         }
         Commands::Ci(ci_cmd) => {
             let yaml = ci::render(ci_cmd, &opts.state_dir)?;
-            std::io::stdout().lock().write_all(yaml.as_bytes())?;
+            write_stdout(&yaml).context("failed to write CI configuration to stdout")?;
         }
         Commands::Yank {
             crate_name,
@@ -3226,21 +3228,20 @@ pub fn run() -> Result<std::process::ExitCode> {
                 plan_yank::build_plan_with_reason(&receipt, filter, reason.as_deref())
             };
 
-            match cli.format.as_str() {
+            let output = match cli.format.as_str() {
                 "json" => {
                     let report = PlanYankJsonReport {
                         schema_version: plan_yank::PLAN_YANK_SCHEMA_VERSION,
                         command: "plan-yank",
                         plan: &plan,
                     };
-                    let out = serde_json::to_string_pretty(&report)
-                        .context("failed to serialize yank plan as JSON")?;
-                    println!("{out}");
+                    serde_json::to_string_pretty(&report)
+                        .context("failed to serialize yank plan as JSON")?
                 }
-                _ => {
-                    println!("{}", plan_yank::render_text(&plan));
-                }
-            }
+                _ => plan_yank::render_text(&plan),
+            };
+            write_stdout(format_args!("{output}\n"))
+                .context("failed to write plan-yank report to stdout")?;
         }
         Commands::FixForward { from_receipt } => {
             use shipper_core::engine::fix_forward::{self, SuccessorStrategy};
@@ -3270,21 +3271,20 @@ pub fn run() -> Result<std::process::ExitCode> {
                 )?;
                 context.validate_plan_registry("receipt", &plan.registry)?;
             }
-            match cli.format.as_str() {
+            let output = match cli.format.as_str() {
                 "json" => {
                     let report = FixForwardJsonReport {
                         schema_version: "shipper.fix_forward.v1",
                         command: "fix-forward",
                         plan: &plan,
                     };
-                    let out = serde_json::to_string_pretty(&report)
-                        .context("failed to serialize fix-forward plan as JSON")?;
-                    println!("{out}");
+                    serde_json::to_string_pretty(&report)
+                        .context("failed to serialize fix-forward plan as JSON")?
                 }
-                _ => {
-                    println!("{}", fix_forward::render_text(&plan));
-                }
-            }
+                _ => fix_forward::render_text(&plan),
+            };
+            write_stdout(format_args!("{output}\n"))
+                .context("failed to write fix-forward report to stdout")?;
         }
         Commands::Remediate {
             from_receipt,
@@ -3427,16 +3427,15 @@ pub fn run() -> Result<std::process::ExitCode> {
             )?;
             let artifact_path = remediation::write_dry_run_artifact(state_dir, &plan)?;
 
-            match cli.format.as_str() {
-                "json" => {
-                    let out = serde_json::to_string_pretty(&plan)
-                        .context("failed to serialize remediation dry-run plan as JSON")?;
-                    println!("{out}");
-                }
-                _ => {
-                    println!("{}", remediation::render_text(&plan, &artifact_path));
-                }
-            }
+            let output = match cli.format.as_str() {
+                "json" => serde_json::to_string_pretty(&plan)
+                    .context("failed to serialize remediation dry-run plan as JSON")?,
+                _ => remediation::render_text(&plan, &artifact_path),
+            };
+            write_stdout(format_args!("{output}\n")).with_context(|| format!(
+                    "failed to write report to stdout. Remediation plan saved to {}. Review the saved plan before taking action",
+                    artifact_path.display()
+                ))?;
         }
         Commands::Clean { keep_receipt } => {
             run_clean(
@@ -7015,6 +7014,40 @@ struct CleanReport {
     actions: Vec<CleanAction>,
 }
 
+// Check the final flush too. A successful buffered write can still leave
+// the reader without the last part of a report.
+fn write_stdout(value: impl std::fmt::Display) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    write!(out, "{value}")?;
+    out.flush()
+}
+
+fn clean_entries(path: &Path) -> std::io::Result<Option<std::fs::ReadDir>> {
+    use std::io::ErrorKind::NotFound;
+
+    let missing = match std::fs::read_dir(path) {
+        Ok(entries) => return Ok(Some(entries)),
+        Err(error) if error.kind() == NotFound => error,
+        Err(error) => return Err(error),
+    };
+
+    // NotFound can also indicate a dangling symlink anywhere in the path.
+    // Remove trailing separators so the last link is visible to lstat.
+    // Only report absence below a directory we can actually resolve.
+    let normalized = path.components().as_path();
+    for candidate in normalized.ancestors() {
+        match std::fs::symlink_metadata(candidate) {
+            Err(error) if error.kind() == NotFound => continue,
+            Err(error) => return Err(error),
+            Ok(_) if candidate != normalized && std::fs::metadata(candidate)?.is_dir() => {
+                return Ok(None);
+            }
+            Ok(_) => return Err(missing),
+        }
+    }
+    Err(missing)
+}
+
 fn run_clean(
     state_dir: &PathBuf,
     workspace_root: &Path,
@@ -7030,19 +7063,16 @@ fn run_clean(
 
     let json = format == "json";
 
-    if !abs_state.exists() {
-        if json {
-            print_clean_report(&abs_state, false, Vec::new())?;
-        } else {
-            println!("State directory does not exist: {}", abs_state.display());
-        }
-        return Ok(());
-    }
+    let Some(entries) = clean_entries(&abs_state)
+        .with_context(|| format!("cannot access state directory {}", abs_state.display()))?
+    else {
+        return print_clean_report(&abs_state, false, Vec::new(), json);
+    };
 
     // Every immediate subdirectory can be a registry, including "cache".
     // Never descend through symlinks or recursively erase an evidence tree.
     let mut dirs_to_clean = vec![abs_state.clone()];
-    for entry in std::fs::read_dir(&abs_state)? {
+    for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             dirs_to_clean.push(entry.path());
@@ -7065,24 +7095,15 @@ fn run_clean(
         directory.owner.finish()?;
     }
 
-    if json {
-        return print_clean_report(&abs_state, true, actions);
-    }
-
-    for action in &actions {
-        match action {
-            CleanAction::Removed(path) => println!("Removed: {path}"),
-            CleanAction::Kept(path) if path.ends_with(".previous.json") => {
-                println!("Kept: {path} (rehearsal history)")
-            }
-            CleanAction::Kept(path) => println!("Kept: {path} (--keep-receipt specified)"),
-        }
-    }
-    println!("Clean complete");
-    Ok(())
+    print_clean_report(&abs_state, true, actions, json)
 }
 
-fn print_clean_report(state_dir: &Path, existed: bool, actions: Vec<CleanAction>) -> Result<()> {
+fn print_clean_report(
+    state_dir: &Path,
+    existed: bool,
+    actions: Vec<CleanAction>,
+    json: bool,
+) -> Result<()> {
     let report = CleanReport {
         schema_version: "shipper.clean.v1",
         command: "clean",
@@ -7090,10 +7111,41 @@ fn print_clean_report(state_dir: &Path, existed: bool, actions: Vec<CleanAction>
         state_dir_existed: existed,
         actions,
     };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).context("serialize clean report")?
-    );
+    let mut out = std::io::stdout().lock();
+    write_clean_report(&mut out, &report, json).with_context(|| {
+        let result = if existed {
+            "cleanup completed"
+        } else {
+            "state directory absent, nothing removed"
+        };
+        format!(
+            "failed to write clean report to stdout. {result} at {}. Inspect the directory before another cleanup",
+            state_dir.display()
+        )
+    })
+}
+
+fn write_clean_report(out: &mut impl Write, report: &CleanReport, json: bool) -> Result<()> {
+    if json {
+        serde_json::to_writer_pretty(&mut *out, report)?;
+        writeln!(out)?;
+    } else if !report.state_dir_existed {
+        writeln!(out, "State directory does not exist: {}", report.state_dir)?;
+    } else {
+        for action in &report.actions {
+            match action {
+                CleanAction::Removed(path) => writeln!(out, "Removed: {path}")?,
+                CleanAction::Kept(path) if path.ends_with(".previous.json") => {
+                    writeln!(out, "Kept: {path} (rehearsal history)")?
+                }
+                CleanAction::Kept(path) => {
+                    writeln!(out, "Kept: {path} (--keep-receipt specified)")?
+                }
+            }
+        }
+        writeln!(out, "Clean complete")?;
+    }
+    out.flush()?;
     Ok(())
 }
 
@@ -7115,10 +7167,12 @@ impl PreparedCleanDirectory {
             })?;
 
         if force && owner.has_predecessor() {
-            eprintln!(
+            writeln!(
+                std::io::stderr().lock(),
                 "[warn] --force assumes any legacy or foreign publisher is quiescent before cleaning {}",
                 dir.display()
-            );
+            )
+            .context("cannot write the --force warning to stderr before cleanup")?;
         }
 
         // A link may hide the sole process-cleanup record. Check every
@@ -7278,16 +7332,18 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                     )
                 })?;
             if !quiet {
-                println!("Created configuration file: {}", output.display());
-                println!();
-                println!("Edit the file to customize shipper settings for your workspace.");
-                if output == Path::new(".shipper.toml") {
-                    println!("Run `shipper config validate` to check the configuration.");
+                let next = if output == Path::new(".shipper.toml") {
+                    "Run `shipper config validate` to check the configuration."
                 } else {
-                    println!(
-                        "Run `shipper config validate --path <file>` with the path shown above."
-                    );
-                }
+                    "Run `shipper config validate --path <file>` with the path shown above."
+                };
+                write_stdout(format_args!(
+                    "Created configuration file: {}\n\nEdit the file to customize shipper settings for your workspace.\n{next}\n",
+                    output.display()
+                )).with_context(|| format!(
+                    "failed to write confirmation to stdout. Configuration file created at {}. {next}",
+                    output.display()
+                ))?;
             }
         }
         ConfigCommands::Validate { path } => {
@@ -7312,7 +7368,16 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                     format!("Configuration validation failed for {}", path.display())
                 })?;
             if !quiet {
-                println!("Configuration file is valid: {}", path.display());
+                write_stdout(format_args!(
+                    "Configuration file is valid: {}\n",
+                    path.display()
+                ))
+                .with_context(|| {
+                    format!(
+                        "failed to write confirmation to stdout. Configuration file {} is valid",
+                        path.display()
+                    )
+                })?;
             }
         }
     }
