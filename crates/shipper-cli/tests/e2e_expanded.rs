@@ -33,6 +33,13 @@ fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
+fn tempdir_with_spaces() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("release evidence ")
+        .tempdir()
+        .expect("tempdir")
+}
+
 #[path = "support/dry_run.rs"]
 mod dry_run;
 
@@ -308,6 +315,14 @@ fn normalize_tempdir_stderr(raw: &str, tempdir: &Path) -> String {
             .replace(&tempdir.replace('\\', "/"), "<TMPDIR>")
             .replace('\\', "/"),
     )
+}
+
+fn normalize_preflight_stderr(raw: &str, workspace: &Path) -> String {
+    // Match the whole workspace before the generic formatter splits paths on
+    // whitespace. A hint pointing at a different workspace must still fail.
+    let stderr = normalize_tempdir_stderr(raw, workspace);
+    assert!(stderr.contains("<TMPDIR>/.shipper"), "{stderr}");
+    normalize_output(&stderr)
 }
 
 fn normalize_tempdir_json_output(raw: &str, tempdir: &Path) -> String {
@@ -1754,10 +1769,7 @@ fn plan_multi_crate_snapshot() {
 /// Snapshot: inspect-events output when no events file exists.
 #[test]
 fn inspect_events_empty_snapshot() {
-    let td = tempfile::Builder::new()
-        .prefix("release evidence ")
-        .tempdir()
-        .expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     let output = loopback_shipper_cmd()
@@ -3589,7 +3601,7 @@ fn resume_empty_state_file_snapshot() {
 /// Snapshot: preflight in a non-git directory (without --allow-dirty) fails.
 #[test]
 fn preflight_non_git_directory_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     // Use a bogus API base that won't be contacted (git check fails first)
@@ -3610,7 +3622,7 @@ fn preflight_non_git_directory_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_non_git_directory",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_preflight_stderr(&stderr, td.path())
     );
 }
 
@@ -5127,7 +5139,7 @@ fn help_ci_gitlab_snapshot() {
 /// Snapshot: preflight with --format json in a non-git directory.
 #[test]
 fn preflight_json_format_non_git_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     let output = loopback_shipper_cmd()
@@ -5148,7 +5160,7 @@ fn preflight_json_format_non_git_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_json_format_non_git",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_preflight_stderr(&stderr, td.path())
     );
 }
 
