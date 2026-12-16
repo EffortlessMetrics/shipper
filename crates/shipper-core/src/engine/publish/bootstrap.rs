@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
-use crate::engine::{
-    Reporter, init_registry_client, init_state, prevalidate_publish_registry_tokens,
-};
+use crate::engine::{Reporter, init_state, prevalidate_publish_registry_tokens};
 use crate::git;
 use crate::lock;
 use crate::plan::PlannedWorkspace;
@@ -16,7 +14,7 @@ use crate::state::events;
 use crate::state::execution_state as state;
 use crate::types::{
     AuthEvidence, EnvironmentFingerprint, EventType, ExecutionState, GitContext, PackageProgress,
-    PackageState, PublishEvent, RuntimeOptions,
+    PackageState, PublishEvent, Registry, RuntimeOptions,
 };
 
 pub(in crate::engine) struct PublishBootstrap {
@@ -25,7 +23,7 @@ pub(in crate::engine) struct PublishBootstrap {
     pub(in crate::engine) git_context: Option<GitContext>,
     pub(in crate::engine) environment: EnvironmentFingerprint,
     pub(in crate::engine) auth_evidence: AuthEvidence,
-    pub(in crate::engine) registry: RegistryClient,
+    pub(in crate::engine) registry: Option<RegistryClient>,
     pub(in crate::engine) events_path: PathBuf,
     pub(in crate::engine) event_log: events::EventLog,
     pub(in crate::engine) state: ExecutionState,
@@ -47,6 +45,7 @@ pub(in crate::engine) fn prepare_publish_run(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
     require_existing_state: bool,
+    build_client: impl FnOnce(Registry, &Path, &RuntimeOptions) -> Result<RegistryClient>,
 ) -> Result<PublishBootstrap> {
     let workspace_root = &ws.workspace_root;
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
@@ -76,7 +75,20 @@ pub(in crate::engine) fn prepare_publish_run(
     let events_path = events::events_path(&state_dir);
     let mut event_log = events::EventLog::new();
     let mut state = load_or_initialize_state(ws, opts, &state_dir, retained, reporter)?;
-    let registry = init_registry_client(ws.plan.registry.clone(), &state_dir, opts)?;
+    // Admission, ownership and the Git gate still apply to a completed run.
+    // Only a matching, fully terminal plan has no registry work. Keep policy
+    // validation and its evidence even when there is no HTTP client.
+    let (registry, policy) = if state.plan_id == ws.plan.plan_id
+        && !ws.plan.packages.is_empty()
+        && super::finalize::whole_plan_is_complete(&ws.plan, &state)
+    {
+        let identity = crate::engine::validated_registry_identity(ws.plan.registry.clone(), opts)?;
+        (None, identity.sanitized_evidence())
+    } else {
+        let client = build_client(ws.plan.registry.clone(), &state_dir, opts)?;
+        let policy = client.policy_evidence();
+        (Some(client), policy)
+    };
 
     reporter.info(&format!("state dir: {}", state_dir.as_path().display()));
 
@@ -88,7 +100,7 @@ pub(in crate::engine) fn prepare_publish_run(
         &mut event_log,
         run_started,
         &auth_evidence,
-        &registry.policy_evidence(),
+        &policy,
     )?;
     ensure_plan_package_entries(ws, &state_dir, &mut state)?;
 

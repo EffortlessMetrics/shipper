@@ -266,8 +266,8 @@ fn write_receipt(
     Ok(receipt)
 }
 
-fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> ExecutionResult {
-    if plan.packages.iter().all(|package| {
+pub(super) fn whole_plan_is_complete(plan: &ReleasePlan, state: &ExecutionState) -> bool {
+    plan.packages.iter().all(|package| {
         state
             .packages
             .get(&crate::runtime::execution::pkg_key(
@@ -275,7 +275,11 @@ fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> Ex
                 &package.version,
             ))
             .is_some_and(|progress| is_successful_terminal_state(&progress.state))
-    }) {
+    })
+}
+
+fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> ExecutionResult {
+    if whole_plan_is_complete(plan, state) {
         ExecutionResult::Success
     } else {
         ExecutionResult::PartialFailure
@@ -309,7 +313,7 @@ fn verify_execution_receipt_scope(
     Ok(())
 }
 
-fn is_successful_terminal_state(state: &PackageState) -> bool {
+pub(in crate::engine) fn is_successful_terminal_state(state: &PackageState) -> bool {
     matches!(
         state,
         PackageState::Published | PackageState::Skipped { .. }

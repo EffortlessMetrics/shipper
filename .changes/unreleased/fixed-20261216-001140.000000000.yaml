@@ -1,0 +1,6 @@
+kind: fixed
+body: Resume a matching, fully completed plan without resolving registry hosts. Use status --durable to inspect evidence without writing a new receipt or sending notifications.
+time: 2026-12-16T00:11:40Z
+custom:
+  Audience: Operators
+  Importance: Detailed

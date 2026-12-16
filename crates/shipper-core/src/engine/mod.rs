@@ -573,7 +573,7 @@ pub fn run_publish_with_state(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<PublishRunOutcome> {
-    run_publish_with_state_requirement(ws, opts, reporter, false)
+    run_publish_with_state_requirement(ws, opts, reporter, false, init_registry_client)
 }
 
 fn run_publish_with_state_requirement(
@@ -581,6 +581,7 @@ fn run_publish_with_state_requirement(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
     require_existing_state: bool,
+    build_client: impl FnOnce(Registry, &Path, &RuntimeOptions) -> Result<RegistryClient>,
 ) -> Result<PublishRunOutcome> {
     crate::ops::process::interruption::check()?;
     validate_retry_options(opts)?;
@@ -598,7 +599,13 @@ fn run_publish_with_state_requirement(
         mut event_log,
         state: mut st,
         run_started,
-    } = publish::bootstrap::prepare_publish_run(ws, opts, reporter, require_existing_state)?;
+    } = publish::bootstrap::prepare_publish_run(
+        ws,
+        opts,
+        reporter,
+        require_existing_state,
+        build_client,
+    )?;
 
     let notifications = notifications::Run::start(&opts.webhook, &ws.plan.plan_id, &state_dir);
     notifications.execute(_lock, reporter, |reporter, sender| {
@@ -607,7 +614,13 @@ fn run_publish_with_state_requirement(
         if opts.parallel.enabled {
             let parallel_receipts =
                 match crate::engine::parallel::run_publish_parallel_without_start(
-                    ws, opts, &mut st, &state_dir, &reg, reporter, sender,
+                    ws,
+                    opts,
+                    &mut st,
+                    &state_dir,
+                    reg.as_ref(),
+                    reporter,
+                    sender,
                 ) {
                     Ok(receipts) => receipts,
                     Err(error) => {
@@ -651,7 +664,7 @@ fn run_publish_with_state_requirement(
             opts,
             &mut st,
             &state_dir,
-            &reg,
+            reg.as_ref(),
             &mut event_log,
             &events_path,
             reporter,
@@ -752,7 +765,7 @@ pub fn run_resume_with_state(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<PublishRunOutcome> {
-    run_publish_with_state_requirement(ws, opts, reporter, true)
+    run_publish_with_state_requirement(ws, opts, reporter, true, init_registry_client)
 }
 
 fn reject_exhausted_resume_retry_ceiling(
@@ -7711,7 +7724,7 @@ mod tests {
                     &opts,
                     &mut st,
                     &state_dir,
-                    &reg,
+                    Some(&reg),
                     &mut event_log,
                     &events_path,
                     &mut reporter,
@@ -7813,7 +7826,7 @@ mod tests {
             &opts,
             &mut st,
             &state_dir,
-            &reg,
+            Some(&reg),
             &mut event_log,
             &events_path,
             &mut reporter,

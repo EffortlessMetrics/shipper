@@ -240,7 +240,7 @@ fn reconciliation_report_keeps_both_workers_after_delayed_snapshot() {
                     &level,
                     &worker_ws,
                     &opts,
-                    &reg,
+                    Some(&reg),
                     &worker_state,
                     &worker_state_dir,
                     &worker_log,

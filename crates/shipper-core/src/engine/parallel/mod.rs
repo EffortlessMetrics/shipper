@@ -341,7 +341,15 @@ pub fn run_publish_parallel(
         super::notifications::Run::start(&opts.webhook, &ws.plan.plan_id, state_dir);
     notifications.execute(_lock, reporter, |reporter, sender| {
         crate::engine::publish::notify_publish_started(ws, sender);
-        match run_publish_parallel_without_start(ws, opts, st, state_dir, reg, reporter, sender) {
+        match run_publish_parallel_without_start(
+            ws,
+            opts,
+            st,
+            state_dir,
+            Some(reg),
+            reporter,
+            sender,
+        ) {
             Ok(receipts) => Ok(receipts),
             Err(error) => Err(crate::engine::publish::finalize::record_recoverable_stop(
                 error,
@@ -362,7 +370,7 @@ pub(crate) fn run_publish_parallel_without_start(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     reporter: &mut dyn crate::engine::Reporter,
     notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {
@@ -377,7 +385,7 @@ pub(crate) fn run_publish_parallel_inner(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     reporter: &mut dyn Reporter,
     notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {

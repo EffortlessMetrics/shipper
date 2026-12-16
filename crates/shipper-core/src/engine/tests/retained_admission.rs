@@ -6,6 +6,7 @@ mod directory_ownership;
 mod fixtures;
 mod partial;
 mod recovery;
+mod terminal;
 use fixtures::Fixture;
 
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +191,7 @@ fn final_admission_rechecks_the_ceiling_after_a_competing_run() -> Result<()> {
                 &opts,
                 &mut CollectingReporter::default(),
                 required,
+                init_registry_client,
             )
             .err()
             .context("final admission must reject the current ceiling")
@@ -230,6 +232,7 @@ fn final_admission_does_not_initialize_state_that_disappeared_after_precheck() -
                     &opts,
                     &mut CollectingReporter::default(),
                     required,
+                    init_registry_client,
                 )
                 .err()
                 .context("missing required state must refuse under ownership")
@@ -309,6 +312,7 @@ fn final_admission_uses_the_reserved_predecessor_before_replacing_metadata() -> 
                     &opts,
                     &mut CollectingReporter::default(),
                     required,
+                    init_registry_client,
                 )
                 .err()
                 .context("changed predecessor must refuse before claim")

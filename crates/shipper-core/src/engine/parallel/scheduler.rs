@@ -162,7 +162,7 @@ pub(crate) fn run_publish_level(
     level: &PublishLevel,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     st: &Arc<Mutex<ExecutionState>>,
     state_dir: &Path,
     event_log: &Arc<Mutex<events::EventLog>>,
@@ -188,7 +188,7 @@ pub(crate) fn run_publish_level(
             let p = p.clone();
             let ws_clone = ws.clone();
             let opts_clone = opts.clone();
-            let reg_clone = reg.clone();
+            let reg_clone = reg.cloned();
             let st_clone = Arc::clone(st);
             let state_dir = state_dir.to_path_buf();
             let event_log_clone = Arc::clone(event_log);
@@ -200,7 +200,7 @@ pub(crate) fn run_publish_level(
                     &p,
                     &ws_clone,
                     &opts_clone,
-                    &reg_clone,
+                    reg_clone.as_ref(),
                     &st_clone,
                     &state_dir,
                     &event_log_clone,

@@ -89,6 +89,7 @@ fn guarded_admission_rereads_a_different_key_created_after_precheck() -> Result<
                     &opts,
                     &mut CollectingReporter::default(),
                     required,
+                    init_registry_client,
                 )
                 .err()
                 .context("guarded admission ignored the different-key predecessor")

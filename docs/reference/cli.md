@@ -446,6 +446,13 @@ therefore cannot detect every deletion of a leading selected receipt entry. It
 rejects an entirely empty receipt for a nonempty plan and still requires
 whole-plan completion evidence.
 
+When every package in a matching, nonempty plan is already published or
+skipped, the engine can finalize the run without resolving registry hosts.
+A repeat `resume` still checks the workspace and retained evidence, writes
+skip events and a new receipt, and can send configured notifications. Use
+`status --durable` for read-only inspection. A package awaiting visibility
+still needs a registry connection, even after Cargo reports a successful upload.
+
 Completed resume output ends with one typed operator outcome. Human output
 renders `Result`, `Safe to resume`, `Next`, and retained `Evidence`; JSON adds
 the same object at `shipper.resume.v1.outcome` while preserving the existing

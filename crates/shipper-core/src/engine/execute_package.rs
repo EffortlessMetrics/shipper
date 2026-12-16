@@ -75,7 +75,7 @@ pub(crate) fn run_sequential_scheduler(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     event_log: &mut events::EventLog,
     events_path: &Path,
     reporter: &mut dyn crate::engine::Reporter,
@@ -662,7 +662,7 @@ pub(crate) fn publish_package(
     p: &PlannedPackage,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     st: &Arc<Mutex<ExecutionState>>,
     state_dir: &Path,
     event_log: &Arc<Mutex<events::EventLog>>,
@@ -689,7 +689,7 @@ pub(crate) fn publish_package_with_timeout(
     p: &PlannedPackage,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     st: &Arc<Mutex<ExecutionState>>,
     state_dir: &Path,
     event_log: &Arc<Mutex<events::EventLog>>,
@@ -727,10 +727,7 @@ pub(crate) fn publish_package_with_timeout(
         return PackagePublishResult { result: Err(error) };
     }
 
-    if matches!(
-        progress.state,
-        PackageState::Published | PackageState::Skipped { .. }
-    ) {
+    if super::publish::finalize::is_successful_terminal_state(&progress.state) {
         let short = short_state(&progress.state);
         reporter.info(&format!(
             "{}@{}: already complete ({})",
@@ -775,6 +772,14 @@ pub(crate) fn publish_package_with_timeout(
             }),
         };
     }
+
+    let Some(reg) = reg else {
+        return PackagePublishResult {
+            result: Err(anyhow::anyhow!(
+                "{pkg_label}: unfinished work requires a registry client"
+            )),
+        };
+    };
 
     // Resolve legacy visibility-only work under the event writer lock, so a
     // sibling cannot append while we read the retained upload evidence.
