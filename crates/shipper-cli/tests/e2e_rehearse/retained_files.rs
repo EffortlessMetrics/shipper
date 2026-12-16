@@ -39,6 +39,31 @@ fn unreadable_later_target_blocks_the_batch_without_a_rehearsal_requirement() {
     assert!(batch.fixture.live_requests.load(Ordering::SeqCst) > 0);
 }
 
+#[test]
+#[serial]
+fn preflight_leads_with_the_unusable_state_directory() {
+    let f = RehearsalFixture::new();
+    fs::write(&f.state, b"preserve this file").unwrap();
+    for flag in [None, Some("--preflight-only")] {
+        let result = f
+            .live_command("preflight")
+            .args(flag)
+            .timeout(Duration::from_secs(12))
+            .assert()
+            .code(1);
+        let out = result.get_output();
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let first = err.lines().next().unwrap_or_default();
+        assert!(first.contains("cannot resolve state directory"), "{err}");
+        assert!(first.contains(f.state.to_str().unwrap()), "{err}");
+        assert!(!err.contains("--preflight-only"), "{err}");
+        assert_eq!(fs::read(&f.state).unwrap(), b"preserve this file");
+    }
+    assert_eq!(f.live_requests.load(Ordering::SeqCst), 0);
+    assert!(!f.calls.exists());
+}
+
 #[cfg(unix)]
 #[test]
 #[serial]
@@ -69,6 +94,11 @@ fn broken_evidence_is_never_fresh_and_the_link_is_preserved() {
                 String::from_utf8_lossy(&out.stderr).contains(name),
                 "{action}: {out:?}"
             );
+            if action == "preflight" {
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(err.contains("use --preflight-only"), "{err}");
+                assert!(!err.contains("Common blockers to check"), "{err}");
+            }
             if matches!(action, "resume" | "publish") {
                 let report: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
                 assert_eq!(report["category"], "state_conflict");
@@ -154,12 +184,15 @@ fn missing_ancestor_never_recommends_starting_a_fresh_run() {
     std::os::unix::fs::symlink(&missing, &link).unwrap();
     for path in [link.join(""), link.join("nested/target")] {
         f.state = path;
-        for action in ["resume", "status"] {
-            let mut command = f.live_command(action);
-            if action == "status" {
-                command.arg("--durable");
-            }
-            let result = command
+        for (action, flag) in [
+            ("resume", None),
+            ("status", Some("--durable")),
+            ("preflight", None),
+            ("preflight", Some("--preflight-only")),
+        ] {
+            let result = f
+                .live_command(action)
+                .args(flag)
                 .timeout(Duration::from_secs(12))
                 .args(["--format", "json"])
                 .assert()
@@ -169,11 +202,15 @@ fn missing_ancestor_never_recommends_starting_a_fresh_run() {
             assert!(out.stdout.is_empty());
             let err = String::from_utf8_lossy(&out.stderr);
             assert!(
-                err.contains("state directory") && err.contains(link.to_str().unwrap()),
+                err.contains("cannot resolve state directory")
+                    && err.contains(link.to_str().unwrap())
+                    && err.contains("Preserve the original run"),
                 "{err}"
             );
             assert!(
-                !err.contains("nothing to resume") && !err.contains("no_state"),
+                !err.contains("nothing to resume")
+                    && !err.contains("no_state")
+                    && !err.contains("--preflight-only"),
                 "{err}"
             );
             assert_eq!(fs::read_link(&link).unwrap(), missing);
@@ -182,4 +219,22 @@ fn missing_ancestor_never_recommends_starting_a_fresh_run() {
     }
     assert_eq!(f.live_requests.load(Ordering::SeqCst), 0);
     assert!(!f.calls.exists());
+
+    // Restore the directory behind the same link. A new child is a valid
+    // destination for both a shared journal and a standalone audit.
+    fs::create_dir(&missing).unwrap();
+    f.state = link.join("new");
+    for flag in [None, Some("--preflight-only")] {
+        f.live_command("preflight")
+            .args(flag)
+            .args(["--policy", "fast"])
+            .timeout(Duration::from_secs(15))
+            .assert()
+            .success();
+    }
+    let target = missing.join("new");
+    assert!(target.join("events.jsonl").is_file());
+    let audits = shipper_core::state::events::preflight_only_events_paths(&target).unwrap();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(fs::read_link(link).unwrap(), missing);
 }

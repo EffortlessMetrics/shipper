@@ -34,9 +34,13 @@ for every selected registry before starting the first target. Each target
 checks again under its own lock. If that first check found publication state
 and a later target loses it, the batch stops. Earlier targets may already
 have published. Restore the original directory and inspect each target before
-continuing. Keep directory links stable throughout a run. If you need a
-separate assessment, use
-`preflight --preflight-only`. Its new audit cannot resolve an earlier upload.
+continuing. Keep directory links stable throughout a run.
+
+Both preflight modes need a writable state directory. Use
+`preflight --preflight-only` for a separate assessment when the directory
+is available but a retained file is unreadable. It writes its own audit
+without reading the publication files. A new audit cannot resolve an
+earlier upload.
 
 ## Authority order
 

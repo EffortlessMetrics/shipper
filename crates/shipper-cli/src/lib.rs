@@ -2889,12 +2889,16 @@ pub fn run() -> Result<std::process::ExitCode> {
                     fresh_audit: preflight_only,
                 },
             )
-            .with_context(|| {
+            .map_err(|error| {
+                // Invalid evidence already names the path and the recovery action.
+                if shipper_core::cli_bridge::is_invalid_evidence_entry(&error) {
+                    return error;
+                }
                 let state_dir = shipper_core::runtime::execution::resolve_state_dir(
                     &planned.workspace_root,
                     &opts.state_dir,
                 );
-                preflight_failure_hint(&state_dir, preflight_only)
+                error.context(preflight_failure_hint(&state_dir, preflight_only))
             })?;
             stdout_report("preflight", |out| write_preflight(out, &rep, &cli.format))?;
         }

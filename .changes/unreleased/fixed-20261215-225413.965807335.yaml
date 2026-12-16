@@ -1,0 +1,6 @@
+kind: fixed
+body: Both preflight modes now show an unusable state directory on the first line. If only a retained file is unreadable, ordinary preflight still explains how to run a separate assessment.
+time: 2026-12-15T22:54:13.965807335-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

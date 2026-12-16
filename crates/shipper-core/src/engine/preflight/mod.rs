@@ -62,6 +62,10 @@ pub(in crate::engine) fn run(
     let effects = policy_effects(opts);
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
 
+    // Both audits need a usable directory. Diagnose a lost link before
+    // attempting to create the directory or recommending a standalone audit.
+    execution_state::state_directory_exists(&state_dir)?;
+
     // The default sink is shared with publication. Reserve the writer for
     // the whole assessment without replacing any publisher's lock metadata.
     // A standalone audit never consults or locks the retained run.
