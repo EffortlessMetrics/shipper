@@ -143,7 +143,7 @@ struct Cli {
     #[arg(long, global = true)]
     base_delay: Option<String>,
 
-    /// Max backoff delay (e.g. 2m; default: 2m)
+    /// Cap the retry delay before jitter and registry guidance (default 2m)
     #[arg(long, global = true)]
     max_delay: Option<String>,
 
@@ -151,7 +151,7 @@ struct Cli {
     #[arg(long, global = true)]
     retry_strategy: Option<String>,
 
-    /// Jitter factor for retry delays (0.0 = no jitter, 1.0 = full jitter; default: 0.5)
+    /// Vary retry delays by a fraction from 0.0 to 1.0 (default 0.5, up to 50% either way)
     #[arg(long, global = true)]
     retry_jitter: Option<f64>,
 
@@ -2363,6 +2363,11 @@ pub fn run() -> Result<std::process::ExitCode> {
         let _ = print_first_run_guidance();
         // Exit 2 keeps the clap usage-error convention: no work was done.
         return Ok(std::process::ExitCode::from(2));
+    }
+
+    // Reject invalid explicit jitter before Cargo metadata can write a lockfile.
+    if let Some(jitter) = cli.retry_jitter {
+        shipper_config::validate_jitter("--retry-jitter", jitter)?;
     }
 
     // Reject explicit encryption requests without launching Cargo. An implicit

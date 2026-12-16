@@ -307,7 +307,11 @@ workspace discovery.
   events, a Cargo publish attempt, or registry traffic changes; the diagnostic
   reports the minimum larger ceiling that can permit another attempt, or stops
   for investigation if the supported ceiling range is exhausted.
-- `--base-delay <duration>`, `--max-delay <duration>` — backoff envelope
+- `--base-delay <duration>` sets the starting delay. `--max-delay <duration>`
+  caps the calculated delay before jitter and registry guidance.
+- `--retry-jitter <fraction>` controls how much to randomize the retry delay.
+  Use a finite number from `0.0` (no variation) through `1.0` (up to 100% either way).
+  The [retry settings](../configuration.md#retry) in the file must also be valid.
 - `--readiness-timeout <duration>` and `--readiness-poll <duration>` control
   registry visibility waits. Legacy `--verify-timeout` and `--verify-poll`
   still parse but have no effect on this wait.

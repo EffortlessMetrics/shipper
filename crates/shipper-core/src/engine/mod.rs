@@ -122,6 +122,13 @@ pub fn require_supported_execution_encryption(enabled: bool) -> Result<()> {
     Ok(())
 }
 
+// Embedders can construct RuntimeOptions directly, bypassing file and CLI checks.
+fn validate_retry_options(opts: &RuntimeOptions) -> Result<()> {
+    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    crate::config::validate_jitter("retry.jitter", opts.retry_jitter)?;
+    crate::config::validate_jitter("readiness.jitter_factor", opts.readiness.jitter_factor)
+}
+
 /// Preserve admission identity across the separate CLI adapter without parsing prose.
 #[doc(hidden)]
 pub fn is_publish_admission_error(error: &anyhow::Error) -> bool {
@@ -499,7 +506,7 @@ pub fn run_preflight_in_place_with_options(
     run_opts: PreflightRunOptions,
 ) -> Result<PreflightReport> {
     require_supported_execution_encryption(opts.encryption.enabled)?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     preflight::run(ws, opts, reporter, run_opts)
 }
 
@@ -576,7 +583,7 @@ fn run_publish_with_state_requirement(
     require_existing_state: bool,
 ) -> Result<PublishRunOutcome> {
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     let state_dir = resolve_state_dir(&ws.workspace_root, &opts.state_dir);
     let require_existing_state =
         publish::admission::precheck(ws, opts, &state_dir, require_existing_state)?;
@@ -833,7 +840,7 @@ pub fn run_rehearsal(
 ) -> Result<RehearsalOutcome> {
     require_supported_execution_encryption(opts.encryption.enabled)?;
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     let rehearsal_name = opts
         .rehearsal_registry
         .as_ref()

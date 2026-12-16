@@ -345,10 +345,10 @@ pub struct ReadinessConfig {
         serialize_with = "serialize_duration"
     )]
     pub initial_delay: Duration,
-    /// Maximum delay between polls (capped)
+    /// Cap on the interval between polls before jitter.
     ///
-    /// The poll interval starts at the initial_delay value and increases
-    /// exponentially up to this maximum.
+    /// After the first poll, the interval grows exponentially from
+    /// `poll_interval`. Applying jitter can increase it beyond this cap.
     #[serde(
         deserialize_with = "deserialize_duration",
         serialize_with = "serialize_duration"

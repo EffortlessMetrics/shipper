@@ -74,13 +74,13 @@ Options:
           Base backoff delay (e.g. 2s, 500ms; default: 2s)
 
       --max-delay <MAX_DELAY>
-          Max backoff delay (e.g. 2m; default: 2m)
+          Cap the retry delay before jitter and registry guidance (default 2m)
 
       --retry-strategy <RETRY_STRATEGY>
           Retry strategy: immediate, exponential (default), linear, constant
 
       --retry-jitter <RETRY_JITTER>
-          Jitter factor for retry delays (0.0 = no jitter, 1.0 = full jitter; default: 0.5)
+          Vary retry delays by a fraction from 0.0 to 1.0 (default 0.5, up to 50% either way)
 
       --readiness-method <READINESS_METHOD>
           Check visibility with api (default), index, or both. With both, either can confirm a version and both must confirm absence

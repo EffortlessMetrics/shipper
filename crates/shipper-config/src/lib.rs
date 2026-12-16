@@ -58,7 +58,7 @@ pub mod runtime;
 mod retry_support;
 mod runtime_options;
 
-pub use retry_support::validate_per_error_config;
+pub use retry_support::{validate_jitter, validate_per_error_config};
 
 /// Nested policy configuration
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -95,7 +95,7 @@ pub struct RetryConfig {
     #[serde(default = "default_base_delay")]
     pub base_delay: Duration,
 
-    /// Max backoff delay
+    /// Cap on the calculated retry delay before jitter and registry guidance.
     #[serde(
         deserialize_with = "deserialize_duration",
         serialize_with = "serialize_duration"
@@ -107,7 +107,7 @@ pub struct RetryConfig {
     #[serde(default)]
     pub strategy: RetryStrategyType,
 
-    /// Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+    /// Fractional variation in each retry delay, from 0.0 to 1.0 inclusive.
     #[serde(default = "default_jitter")]
     pub jitter: f64,
 
@@ -732,10 +732,7 @@ impl ShipperConfig {
             bail!("retry.max_delay must be greater than or equal to retry.base_delay");
         }
 
-        // Validate jitter
-        if self.retry.jitter < 0.0 || self.retry.jitter > 1.0 {
-            bail!("retry.jitter must be between 0.0 and 1.0");
-        }
+        validate_jitter("retry.jitter", self.retry.jitter)?;
 
         // Validate lock_timeout
         if self.lock.timeout.is_zero() {
@@ -751,9 +748,7 @@ impl ShipperConfig {
             bail!("readiness.poll_interval must be greater than 0");
         }
 
-        if self.readiness.jitter_factor < 0.0 || self.readiness.jitter_factor > 1.0 {
-            bail!("readiness.jitter_factor must be between 0.0 and 1.0");
-        }
+        validate_jitter("readiness.jitter_factor", self.readiness.jitter_factor)?;
 
         // Validate parallel config
         if self.parallel.max_concurrent == 0 {
@@ -890,13 +885,13 @@ enabled = true
 method = "api"
 # Initial delay before first poll
 initial_delay = "1s"
-# Maximum delay between polls
+# Cap on the poll interval before jitter
 max_delay = "60s"
 # Maximum total time to wait for visibility
 max_total_wait = "5m"
 # Base poll interval
 poll_interval = "2s"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+# Choose 0.0 through 1.0. A factor of 0.5 varies the interval by up to 50% either way.
 jitter_factor = 0.5
 
 [output]
@@ -915,11 +910,11 @@ policy = "default"
 max_attempts = 6
 # Base backoff delay
 base_delay = "2s"
-# Max backoff delay
+# Cap on the retry delay before jitter and registry guidance
 max_delay = "2m"
 # Strategy type: immediate, exponential, linear, constant
 strategy = "exponential"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+# Choose 0.0 through 1.0. A factor of 0.5 varies the delay by up to 50% either way.
 jitter = 0.5
 
 # Per-error retry policies are unsupported. Configure the global policy above.

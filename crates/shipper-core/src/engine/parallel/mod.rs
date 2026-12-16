@@ -292,7 +292,7 @@ pub fn run_publish_parallel(
     reporter: &mut dyn crate::engine::Reporter,
 ) -> Result<Vec<PackageReceipt>> {
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    super::validate_retry_options(opts)?;
     crate::engine::publish::admission::ensure_no_cleanup_hold(st)?;
     // Direct calls always schedule complete dependency levels, independently
     // of the flag used by the full orchestrator to select its scheduler.

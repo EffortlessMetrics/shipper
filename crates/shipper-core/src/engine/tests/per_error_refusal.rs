@@ -66,8 +66,28 @@ fn state_bytes(directory: &Path) -> Option<BTreeMap<PathBuf, Vec<u8>>> {
 #[test]
 #[serial]
 fn per_error_public_entrypoints_refuse_before_state_network_cargo_or_reporter_effects() {
+    assert_retry_refusal(
+        &["retryable", "ambiguous", "permanent"],
+        "retry.per_error is not supported",
+    );
+}
+
+#[test]
+#[serial]
+fn invalid_jitter_is_refused_before_state_network_cargo_or_reporter_effects() {
+    assert_retry_refusal(
+        &["retry_nan", "retry_too_high"],
+        "retry.jitter must be between 0.0 and 1.0",
+    );
+    assert_retry_refusal(
+        &["readiness_nan", "readiness_negative"],
+        "readiness.jitter_factor must be between 0.0 and 1.0",
+    );
+}
+
+fn assert_retry_refusal(cases: &[&str], expected: &str) {
     let registry = RegistrySpy::start();
-    for class in ["retryable", "ambiguous", "permanent"] {
+    for &case in cases {
         for retained in [false, true] {
             for parallel in [false, true] {
                 let directory = tempdir().expect("temporary directory");
@@ -97,10 +117,14 @@ fn per_error_public_entrypoints_refuse_before_state_network_cargo_or_reporter_ef
                 opts.force_resume = true;
                 opts.webhook.url = registry.base_url.clone();
                 let class_config = Some(crate::retry::RetryStrategyConfig::default());
-                match class {
+                match case {
                     "retryable" => opts.retry_per_error.retryable = class_config,
                     "ambiguous" => opts.retry_per_error.ambiguous = class_config,
                     "permanent" => opts.retry_per_error.permanent = class_config,
+                    "retry_nan" => opts.retry_jitter = f64::NAN,
+                    "retry_too_high" => opts.retry_jitter = 1.1,
+                    "readiness_nan" => opts.readiness.jitter_factor = f64::NAN,
+                    "readiness_negative" => opts.readiness.jitter_factor = -0.1,
                     _ => unreachable!(),
                 }
                 let client =
@@ -178,14 +202,12 @@ fn per_error_public_entrypoints_refuse_before_state_network_cargo_or_reporter_ef
                                 .map(|_| ()),
                                 _ => unreachable!(),
                             };
-                            let error = result.expect_err("unsupported per-error policy");
+                            let error = result.expect_err("invalid retry or readiness settings");
                             assert!(
-                                error
-                                    .to_string()
-                                    .contains("retry.per_error is not supported"),
-                                "{entrypoint}/{class}: {error:#}"
+                                error.to_string().contains(expected),
+                                "{entrypoint}/{case}: {error:#}"
                             );
-                            assert_eq!(state_bytes(&state_dir), before, "{entrypoint}/{class}");
+                            assert_eq!(state_bytes(&state_dir), before, "{entrypoint}/{case}");
                             assert!(!cargo_log.exists(), "{entrypoint} invoked Cargo");
                             assert_eq!(
                                 registry.requests.load(Ordering::Acquire),

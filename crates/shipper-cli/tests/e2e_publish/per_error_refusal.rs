@@ -161,6 +161,81 @@ fn per_error_cli_refuses_class_configuration_before_effects() -> Result<()> {
 
 #[test]
 #[serial_test::serial]
+fn invalid_jitter_never_starts_publication_or_changes_evidence() -> Result<()> {
+    let registry = RegistrySpy::start();
+    let directory = tempdir()?;
+    let root = directory.path();
+    create_single_crate_workspace(root);
+    let (path, real_cargo, fake_cargo) = setup_fake_cargo(root);
+    let cargo_log = root.join("cargo-publish.log");
+    let state_dir = root.join(".shipper");
+    let retained = root.join("retained");
+    fs::create_dir(&retained)?;
+    for name in ["events.jsonl", "state.json", "receipt.json"] {
+        fs::write(retained.join(name), format!("retained {name}\n"))?;
+    }
+    let before = state_bytes(&retained);
+    let config_path = root.join(".shipper.toml");
+    for (toml, flag, expected) in [
+        ("[retry]\njitter = nan\n", "0.0", "retry.jitter"),
+        (
+            "[readiness]\njitter_factor = nan\n",
+            "1.0",
+            "readiness.jitter_factor",
+        ),
+        ("", "NaN", "--retry-jitter"),
+        ("", "inf", "--retry-jitter"),
+        ("", "-0.1", "--retry-jitter"),
+        ("", "1.1", "--retry-jitter"),
+    ] {
+        fs::write(&config_path, toml)?;
+        if !toml.is_empty() {
+            shipper_cmd()
+                .current_dir(root)
+                .args(["config", "validate", "--quiet"])
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(predicates::str::contains(expected));
+        }
+        for (command, evidence) in [("publish", &state_dir), ("resume", &retained)] {
+            let output = loopback_shipper_cmd()
+                .timeout(Duration::from_secs(10))
+                .current_dir(root)
+                .args([command, "--parallel", "--force", "--quiet", "--api-base"])
+                .arg(&registry.base_url)
+                .arg("--state-dir")
+                .arg(evidence)
+                .arg(format!("--retry-jitter={flag}"))
+                .env("PATH", &path)
+                .env("REAL_CARGO", &real_cargo)
+                .env("SHIPPER_CARGO_BIN", &fake_cargo)
+                .env("SHIPPER_FAKE_PUBLISH_LOG", &cargo_log)
+                .output()?;
+            let stderr = String::from_utf8(output.stderr)?;
+            ensure!(
+                output.status.code() == Some(1),
+                "{command}/{flag}: {stderr}"
+            );
+            ensure!(output.stdout.is_empty());
+            ensure!(
+                stderr.contains(expected) && stderr.contains("between 0.0 and 1.0"),
+                "{command}/{flag}: {stderr}"
+            );
+            ensure!(!state_dir.exists(), "{command} created state");
+            ensure!(
+                state_bytes(&retained) == before,
+                "{command} changed evidence"
+            );
+            ensure!(!cargo_log.exists(), "{command} invoked Cargo publish");
+            ensure!(registry.requests.load(Ordering::Acquire) == 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
 fn per_error_omitted_and_empty_keep_global_cli_retry_budget() -> Result<()> {
     for suffix in ["", "[retry.per_error]\n"] {
         for parallel in [false, true] {

@@ -5254,8 +5254,36 @@ fn plan_max_attempts_zero_accepted() {
     assert!(output.status.success());
 }
 
+#[test]
+#[serial_test::serial]
+fn plan_retry_jitter_accepts_the_inclusive_endpoints() {
+    let td = tempdir().expect("tempdir");
+    create_workspace(td.path());
+    for value in ["0.0", "1.0"] {
+        shipper_cmd()
+            .current_dir(td.path())
+            .args(["plan", "--retry-jitter", value])
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn plan_retry_jitter_is_checked_before_workspace_discovery() {
+    let td = tempdir().expect("tempdir");
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["plan", "--retry-jitter", "NaN"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains("--retry-jitter must be between 0.0 and 1.0"));
+}
+
 /// Snapshot: error when --retry-jitter is out of range (> 1.0).
 #[test]
+#[serial_test::serial]
 fn plan_retry_jitter_out_of_range_snapshot() {
     let td = tempdir().expect("tempdir");
     create_workspace(td.path());
@@ -5267,9 +5295,13 @@ fn plan_retry_jitter_out_of_range_snapshot() {
         .output()
         .expect("failed to run");
 
-    // Capture whatever happens — plan may still succeed since jitter is only used at publish
+    assert!(!td.path().join("Cargo.lock").exists());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--retry-jitter"), "{stderr}");
+    assert!(stderr.contains("between 0.0 and 1.0"), "{stderr}");
     let combined = format!(
         "exit_code: {:?}\n--- stdout ---\n{}--- stderr ---\n{}",
         output.status.code(),

@@ -53,11 +53,11 @@ pub struct RetryStrategyConfig {
     #[serde(default = "default_base_delay")]
     #[serde(with = "humantime_serde")]
     pub base_delay: Duration,
-    /// Maximum delay cap for backoff.
+    /// Cap on the calculated backoff before jitter.
     #[serde(default = "default_max_delay")]
     #[serde(with = "humantime_serde")]
     pub max_delay: Duration,
-    /// Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter).
+    /// Fractional variation in the capped delay. Shipper accepts 0.0 through 1.0.
     #[serde(default = "default_jitter")]
     pub jitter: f64,
 }
