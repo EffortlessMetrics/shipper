@@ -102,8 +102,9 @@ cargo test -p shipper-cargo-failure  # failure classifier
 
 Cargo verifies the build of each package. To compile the integration tests
 as a downstream maintainer would, use the unpacked archives in a fresh
-directory. In a checkout, the tests also read the CI templates, configuration
-and GitHub Actions guides, and release workflow. A missing file fails its test.
+directory. In a checkout, the tests also read the CI templates, release
+workflow and examples from the configuration, recovery, readiness, state files
+and GitHub Actions guides. A missing file fails its test.
 In a Git-backed Cargo archive those files live outside the crate, so the
 test runner marks the corresponding cases as ignored and prints the reason.
 
@@ -135,6 +136,12 @@ Drop `--no-run` to run the packaged suite. Start with a new directory for
 each candidate, even at the same version. Cargo normalizes archive timestamps
 and a reused build directory can supply stale build scripts. Remove the
 printed temporary directory once you finish inspecting the results.
+
+To check just the recovery examples from a checkout, run
+`cargo test --locked -p shipper-cli --test e2e_publish recovery_guide`.
+These tests replay the sample journal, read the sample receipt and compare
+the documented waits with the registry client's polling events using a
+temporary local index. They require no registry or publish credentials.
 
 ### Specific test binary or name
 

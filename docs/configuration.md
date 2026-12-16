@@ -135,7 +135,7 @@ method = "api"
 initial_delay = "1s"
 # Cap on the poll interval before jitter
 max_delay = "60s"
-# Maximum total time to wait for visibility
+# Polling budget, checked after each unsuccessful poll
 max_total_wait = "5m"
 # Base poll interval
 poll_interval = "2s"
@@ -153,11 +153,11 @@ Readiness checks ensure your published packages are visible on the registry befo
 | `method` | enum | `api` | Method to use: `api`, `index`, or `both` |
 | `initial_delay` | duration | `1s` | Time to wait before first visibility check |
 | `max_delay` | duration | `60s` | Cap on the poll interval before jitter |
-| `max_total_wait` | duration | `5m` | Maximum total time to wait for visibility |
+| `max_total_wait` | duration | `5m` | Polling budget. A [scheduled wait or request](readiness.md#polling-behavior) can finish after this time. |
 | `poll_interval` | duration | `2s` | Base interval between polls |
 | `jitter_factor` | float | `0.5` | Fractional variation from `0.0` to `1.0`. A capped 60-second interval can last 30 to 90 seconds at the default setting. |
 | `prefer_index` | bool | `false` | When using `both`, prefer index over API (config-only) |
-| `index_path` | path | `None` | Custom index path for testing (config-only, optional) |
+| `index_path` | path | `None` | A local sparse-index file for one crate (config-only, optional) |
 
 **Readiness Methods:**
 

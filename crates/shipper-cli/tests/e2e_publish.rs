@@ -19,6 +19,8 @@ mod lock_admission;
 mod per_error_refusal;
 #[path = "e2e_publish/receipt_git_context.rs"]
 mod receipt_git_context;
+#[path = "e2e_publish/recovery_guide.rs"]
+mod recovery_guide;
 #[path = "e2e_publish/registry_failure.rs"]
 mod registry_failure;
 #[path = "e2e_publish/resume_scope.rs"]
