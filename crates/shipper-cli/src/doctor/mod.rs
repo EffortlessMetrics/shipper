@@ -184,7 +184,7 @@ fn summarize_report(
 
     statuses.push((
         "git context",
-        if git.is_repository {
+        if git.is_repository && git.dirty.is_some() {
             summary::status_from_findings(&git.findings)
         } else {
             summary::DoctorCheckStatus::Unknown

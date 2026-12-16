@@ -19,7 +19,8 @@ pub const REPOSITORY_ENV: &[&str] = &[
     "GIT_NAMESPACE",
 ];
 
-pub fn git(root: &Path, args: &[&str]) -> String {
+/// Use this form when the observation itself may legitimately fail.
+pub fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
     let mut command = Command::new("git");
     command.args(args).current_dir(root);
     // Fixture writes must never target a hook's or test runner's repository.
@@ -31,7 +32,11 @@ pub fn git(root: &Path, args: &[&str]) -> String {
         .env_remove("GIT_CONFIG")
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT");
-    let output = command.output().expect("run fixture Git command");
+    command.output().expect("run fixture Git command")
+}
+
+pub fn git(root: &Path, args: &[&str]) -> String {
+    let output = git_output(root, args);
     assert!(
         output.status.success(),
         "git {args:?}: {}",

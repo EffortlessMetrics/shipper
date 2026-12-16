@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep doctor readiness incomplete when Git identifies the repository but cannot report working tree status.
+time: 2026-12-15T22:41:09Z
+custom:
+  Audience: Operators
+  Importance: Detailed

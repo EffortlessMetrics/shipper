@@ -31,7 +31,10 @@ pub(in crate::doctor) fn write_human(
             "git_branch: {}",
             check.branch.clone().unwrap_or_else(|| "-".into())
         )?;
-        writeln!(out, "git_dirty: {}", check.dirty.unwrap_or(false))?;
+        match check.dirty {
+            Some(dirty) => writeln!(out, "git_dirty: {dirty}")?,
+            None => writeln!(out, "git_dirty: unknown")?,
+        }
     } else {
         writeln!(out, "git_context: not a git repository")?;
     }
@@ -43,8 +46,7 @@ pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {
 
     match shipper_core::git::collect_git_context_at(&ws.workspace_root) {
         Some(git) => {
-            let dirty = git.dirty.unwrap_or(false);
-            if dirty {
+            if git.dirty == Some(true) {
                 findings.push(Finding {
                     id: "git-working-tree-dirty",
                     severity: FindingLevel::Blocked,
@@ -65,7 +67,7 @@ pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {
                 is_repository: true,
                 commit: git.commit,
                 branch: git.branch,
-                dirty: Some(dirty),
+                dirty: git.dirty,
                 findings,
             }
         }

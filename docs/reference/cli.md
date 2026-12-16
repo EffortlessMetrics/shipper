@@ -22,6 +22,12 @@ shipper preflight --preflight-only
 release-readiness verdict. Check that verdict for the matching plan. In 0.5,
 `failed` and `not_proven` assessments can also exit `0`.
 
+If Git can identify a repository but cannot read its working tree,
+`doctor` shows `git_dirty: unknown`. In JSON, check the summary's
+`unknown_checks` for `git context`. Only an explicit `git.dirty: false`
+means Git reported a clean tree. Run `git status --porcelain` in the
+selected workspace, resolve the error and run `shipper doctor` again.
+
 `status` is read-only. Its help shows only controls that affect inspection;
 publish and resume controls remain accepted for command-line compatibility but
 are intentionally omitted from that help surface.
