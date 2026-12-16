@@ -18,19 +18,35 @@ Verify its name, Cargo index, upload destination and account. A different
 namespace on a live service still changes that service. Never use crates.io
 or a test account on crates.io for this exercise.
 
-Configure Cargo's named registry with the actual index URL provided by that
-service. For example, a staging instance supporting a sparse index might use
-this entry in `.cargo/config.toml`.
+Configure Cargo's named registry with the actual index URL provided by the
+service. For a sparse staging index, add an entry like this to
+`$CARGO_HOME/config.toml` (normally `~/.cargo/config.toml`).
 
 ```toml
 [registries.rehearsal]
 index = "sparse+https://staging.example.com/api/v1/crates/"
 ```
 
+**Check the index before uploading.** A workspace `.cargo/config.toml` can
+be enough for `cargo publish`, but the registry form of `cargo install`
+[ignores workspace configuration](https://doc.rust-lang.org/cargo/commands/cargo-install.html#configuration-discovery).
+With `--smoke-install`, the upload can succeed and the install can then fail
+with `registry index was not found` or use a different index. Make sure both
+commands resolve the same staging registry. Check for a conflicting
+workspace entry even if you configured Cargo home.
+
+In CI you can set the index for both steps in the environment that runs
+Shipper. For the registry named `rehearsal`, use the same URL as above.
+
+```sh
+export CARGO_REGISTRIES_REHEARSAL_INDEX='sparse+https://staging.example.com/api/v1/crates/'
+```
+
 Use your staging registry's supported credential provider. Keep credentials
-out of the repository and logs. Ensure that the manifests permit publication
-to the staging registry. Use an empty instance if these versions have already
-been tested.
+out of the repository and logs. Check that the manifests permit publication
+to both the intended target and staging. Shipper omits packages restricted
+to staging when it builds the live plan. Use an empty instance if these
+versions have already been tested.
 
 In `.shipper.toml`, retain your real target under `[registry]`. Declare the
 alternate endpoint in the registry catalog and enable the rehearsal check.

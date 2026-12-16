@@ -346,8 +346,11 @@ workspace discovery.
   provide matching evidence in each registry's state directory. The CLI
   checks all required rehearsals before starting the first target.
 - `--smoke-install <crate>` on `rehearse` asks Cargo to install a binary
-  package from staging after all uploads. An unknown package stops the run
-  before uploads. On `publish` or `resume` the same option requires matching
+  package from staging after all uploads. Before starting, [configure the
+  staging index](../how-to/rehearse-against-an-alt-registry.md#configure-the-two-targets)
+  in Cargo home or the environment. This install ignores workspace Cargo
+  configuration. An unknown package stops the run before uploads.
+  On `publish` or `resume` the same option requires matching
   install evidence in the latest rehearsal journal. It requires a rehearsal
   registry and conflicts with `--skip-rehearsal`. No live install runs.
 - `--skip-rehearsal` explicitly bypasses the receipt check. It does not create

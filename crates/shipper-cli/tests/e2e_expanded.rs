@@ -1886,6 +1886,9 @@ fn help_rehearse_snapshot() {
     assert!(stdout.contains("matching `[[registries.registries]]` entry"));
     assert!(stdout.contains("rejects every crates.io-family host"));
     assert!(stdout.contains("does not prove DNS or administrative isolation"));
+    assert!(stdout.contains("`cargo install` ignores"));
+    assert!(stdout.contains("`$CARGO_HOME/config.toml`"));
+    assert!(stdout.contains("`CARGO_REGISTRIES_<NAME>_INDEX`"));
     assert!(!stdout.contains("throwaway alternate registry"));
     assert!(!stdout.contains("crates.io account"));
     assert_snapshot!(

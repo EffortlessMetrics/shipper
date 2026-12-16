@@ -831,10 +831,14 @@ Select a matching `[[registries.registries]]` entry with
 Shipper rejects every crates.io-family host and overlap with the configured live
 target. This does not prove DNS or administrative isolation.
 
-Use `--smoke-install` for a binary package in the plan. After all packages
-are visible, Shipper installs it from staging into a temporary directory.
-An unknown package is refused before uploads. To require that proof on
-publish or resume, pass the same option and keep the journal.
+Use `--smoke-install` for a binary package in the plan. Before uploading,
+check the staging index. This form of `cargo install` ignores the workspace
+`.cargo/config.toml`. Set the same index for both steps in
+`$CARGO_HOME/config.toml` or via `CARGO_REGISTRIES_<NAME>_INDEX`.
+
+An unknown package is refused before uploads. After all packages are
+visible, Shipper installs from staging into a temporary directory. To require
+that proof on publish or resume, pass the same option and keep the journal.
 
 The result is text only. Check the exit status, `rehearsal.json` and the
 latest run in `events.jsonl`. Earlier receipts are history. A failure or
