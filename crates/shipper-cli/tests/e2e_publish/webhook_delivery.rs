@@ -2,7 +2,6 @@
 
 use super::*;
 use serde_json::Value;
-use std::net::TcpListener;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponseMode {
@@ -203,10 +202,9 @@ fn exercise(mode: ResponseMode, parallel: bool, stop: bool, format: Output) -> R
             Some(receiver)
         }
         ResponseMode::Unavailable => {
-            let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-            command
-                .arg("--webhook-url")
-                .arg(format!("http://{port}/ENDPOINT_MARKER"));
+            // A released ephemeral port can be claimed by another test.
+            // Connecting to reserved port zero never selects a listener.
+            command.args(["--webhook-url", "http://127.0.0.1:0/ENDPOINT_MARKER"]);
             None
         }
         _ => {
@@ -392,7 +390,8 @@ fn delivery_does_not_change_publication_truth_or_structured_streams() -> Result<
             ResponseMode::Unavailable,
             ResponseMode::HoldCompletion,
         ] {
-            exercise(mode, parallel, false, Output::Json)?;
+            exercise(mode, parallel, false, Output::Json)
+                .with_context(|| format!("webhook receiver {mode:?}, parallel={parallel}"))?;
         }
     }
     Ok(())

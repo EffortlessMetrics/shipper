@@ -325,6 +325,7 @@ mod support;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::support::UNAVAILABLE_ADDR;
 
     #[test]
     fn webhook_type_default() {
@@ -758,9 +759,8 @@ mod tests {
 
     #[test]
     fn send_webhook_connection_refused_returns_error() {
-        // Port 1 is almost certainly not listening
         let config = WebhookConfig {
-            url: "http://127.0.0.1:1/webhook".to_string(),
+            url: format!("http://{UNAVAILABLE_ADDR}/webhook"),
             timeout_secs: 1,
             ..Default::default()
         };
@@ -775,7 +775,7 @@ mod tests {
     #[tokio::test]
     async fn send_webhook_async_connection_refused_returns_error() {
         let config = WebhookConfig {
-            url: "http://127.0.0.1:1/webhook".to_string(),
+            url: format!("http://{UNAVAILABLE_ADDR}/webhook"),
             timeout_secs: 1,
             ..Default::default()
         };
@@ -1198,7 +1198,7 @@ mod tests {
         #[test]
         fn error_connection_refused() {
             let config = WebhookConfig {
-                url: "http://127.0.0.1:1/webhook".to_string(),
+                url: format!("http://{UNAVAILABLE_ADDR}/webhook"),
                 timeout_secs: 1,
                 ..Default::default()
             };
@@ -1710,13 +1710,8 @@ mod tests {
 
         #[test]
         fn send_webhook_to_closed_port_fails_fast() {
-            // Use an ephemeral server, get its port, then drop it
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let addr = server.server_addr().to_ip().unwrap();
-            drop(server); // port is now closed
-
             let config = WebhookConfig {
-                url: format!("http://{addr}/gone"),
+                url: format!("http://{UNAVAILABLE_ADDR}/gone"),
                 timeout_secs: 2,
                 ..Default::default()
             };
@@ -1739,7 +1734,7 @@ mod tests {
             let results: Vec<_> = (0..3)
                 .map(|_| {
                     let config = WebhookConfig {
-                        url: "http://127.0.0.1:1/unreachable".to_string(),
+                        url: format!("http://{UNAVAILABLE_ADDR}/unreachable"),
                         timeout_secs: 1,
                         ..Default::default()
                     };
