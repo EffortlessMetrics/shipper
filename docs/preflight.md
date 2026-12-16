@@ -284,9 +284,9 @@ owner metadata still leaves publishing authority unproved. A `proven` assessment
 is evidence about selected inputs, not release authorization or a guarantee that
 a later registry operation will succeed.
 
-**Action:** Deliberately publish or rehearse with the same manifest, package,
-configuration, and registry selection. Shipper does not reconstruct a command
-that could silently drop that context.
+Get explicit approval before publishing or rehearsing with the same manifest,
+package, configuration and registry selection. Shipper leaves the command
+empty so copying a suggestion cannot silently drop that context.
 
 ### NotProven
 
@@ -295,10 +295,17 @@ missing. Examples include unverified publishing authority after a successful
 public owners query, a first publication, and skipped or unavailable dry-run
 evidence. A detected token is not proof of its actor or scopes.
 
-**Action:** If every selected package is new, no selected version is already
-published, and every selected dry run actually passed, review the advisory and
-deliberately publish or rehearse with the same selection. Otherwise investigate
-the named gaps before rerunning preflight. Skipped or missing verification,
+When no packages qualify for this registry, the report names the
+`no_publishable_packages` gap. Review `shipper plan` with the same manifest,
+package and registry selection. Check the workspace members and their Cargo
+`publish` settings. A failed workspace dry run still yields `failed`, even
+when the selection is empty.
+
+If every selected package is new, no selected version is already published
+and every selected dry run passed, review the gaps with the release owner.
+The first-publish suggestion requires explicit approval before any publish or
+rehearsal with that selection. The verdict remains `not_proven`. Otherwise,
+investigate the named gaps before rerunning preflight. Skipped or missing verification,
 contradictory registry observations, and uncertainty about an existing crate
 do not justify a first-publication recommendation.
 
@@ -344,7 +351,7 @@ agents and CI can route on:
 | `outcome` | Typed finishability, no-publication posture, and context-preserving next action used by both human and JSON rendering |
 | `proofs[]` | Checks Shipper completed and can treat as evidence |
 | `gaps[]` | Checks that did not prove a release prerequisite |
-| `failed_checks[]` | Checks that failed and block a proven release |
+| `failed_checks[]` | Executed checks that failed, including non-strict owner lookups. Read `outcome.status` for the overall verdict. |
 | `live_release_evidence[]` | Evidence Shipper records during `publish`/`resume`, not local preflight |
 | `registry_profile` | Registry pacing profile summary derived during preflight |
 | `artifacts[]` | Artifact descriptors for captured preflight evidence |
@@ -360,11 +367,13 @@ mean `unknown`; do not infer execution from a legacy boolean. The retained
 
 | Column | Meaning |
 |--------|---------|
-| `Published` | Whether the version already exists on the registry |
-| `New Crate` | Whether the crate doesn't exist on the registry yet |
-| `Auth Type` | Authentication method detected (`Token`, `Trusted`, `Unknown`, or `-`) |
-| `Ownership` | Whether publishing authority was established; a public owners query alone leaves it unverified |
-| `Dry-run` | The actual verification result; a skipped or unknown check is not an executed pass |
+| `Package` | The full Cargo name and version, including any prerelease and build identifiers |
+| `Published` | Whether the registry reports this version as published |
+| `New` | Whether the registry has no entry for this crate |
+| `Auth` | Authentication method detected (`Token`, `Trusted`, `Unknown`, or `-`) |
+| `Owners` | Result of the public owners query. Disabled checks show `skipped`. With checks enabled, new crates show `n/a`. |
+| `Authority` | Whether publishing authority was established. A public owners query alone leaves it unverified. |
+| `Dry-run` | Factual verification result. Only executed passes count toward the summary. |
 
 ## CI Integration
 
@@ -476,10 +485,16 @@ listing as publication authorization.
 
 The owners query was refused or could not complete. In strict mode this stops
 the command with an error. In non-strict mode the package has
-`owners_query_status: "failed"` and its authority remains unverified; a
-successful dry run can still yield `not_proven`. Inspect the actual error.
-Neither a failed query nor a public owners response establishes the
-credential's scopes.
+`owners_query_status: "failed"` and appears under `failed_checks` with
+`id: "owners_query"`. A successful dry run can still yield `not_proven`.
+A dry-run failure remains `failed` and both failures are listed.
+
+The `owners_query` proof names only successful lookups. Its status is
+`completed` for the full selection and `partial` for a nonempty subset.
+If none succeeded, the proof is absent. A skipped, unknown or inapplicable
+query does not count as a failure. Check the package rows and the named
+failures before retrying. Public owner information alone cannot establish
+the credential's scopes.
 
 For an existing crate, use
 `cargo owner --list --registry <registry> <crate-name>` to inspect the

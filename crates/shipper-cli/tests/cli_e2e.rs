@@ -695,11 +695,8 @@ Token Detected: ✗
 Finishability: NOT PROVEN
 
 Packages:
-┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
-│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
-├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ unverified  │ passed      │
-└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
+Package     Published New Auth    Owners  Authority  Dry-run
+demo@0.1.0  No        Yes -       skipped unverified passed
 
 Summary:
   Total packages: 1
@@ -724,7 +721,7 @@ Proof explanation:
     - registry acceptance and post-publish visibility are recorded during publish/resume.
 
 Result: preflight completed with advisory proof gaps; no packages were published
-Next: ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection
+Next: Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection.
 "#
     );
     registry.join();
@@ -829,7 +826,7 @@ fn preflight_command_with_json_flag() {
     assert!(json["outcome"]["next_action"].get("command").is_none());
     assert_eq!(
         json["outcome"]["next_action"]["reason"],
-        "ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection"
+        "Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection."
     );
     registry.join();
 }
@@ -1153,7 +1150,10 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
         });
         let registry = TestRegistry { base_url, handle };
         let (cargo, ledger) = preflight_cargo_fixture(td.path());
+        let audit = td.path().join("audit");
         let output = loopback_shipper_cmd()
+            .arg("--state-dir")
+            .arg(&audit)
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("--api-base")
@@ -1184,6 +1184,33 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
             String::from_utf8_lossy(&output.stderr)
         );
         registry.join();
+        let journals = fs::read_dir(&audit)
+            .expect("audit directory")
+            .map(|file| file.expect("audit entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect::<Vec<_>>();
+        let [journal] = journals.as_slice() else {
+            panic!("expected one assessment journal, got {journals:?}");
+        };
+        let events = fs::read_to_string(journal).expect("events");
+        let owners = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("event"))
+            .filter(|event| event["event_type"]["type"] == "preflight_ownership_check")
+            .map(|event| event["event_type"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            owners,
+            serde_json::json!([
+                {"type": "preflight_ownership_check", "crate_name": "demo",
+                 "owners_query_status": "passed", "verified": false},
+                {"type": "preflight_ownership_check", "crate_name": "other",
+                 "owners_query_status": "failed", "verified": false}
+            ])
+            .as_array()
+            .unwrap()
+            .as_slice()
+        );
         if format == "json" {
             let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
             assert_eq!(report["finishability"], "not_proven");
@@ -1195,6 +1222,17 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
                 .iter()
                 .find(|item| item["id"] == "owners_query")
                 .expect("query proof");
+            assert_eq!(query["status"], "partial");
+            let failed = report["failed_checks"].as_array().expect("failed checks");
+            assert_eq!(failed.len(), 1);
+            assert_eq!(failed[0]["id"], "owners_query");
+            assert_eq!(failed[0]["status"], "failed");
+            assert_eq!(failed[0]["packages"], serde_json::json!(["other@0.1.0"]));
+            assert_eq!(report["outcome"]["status"], "not_proven");
+            assert_eq!(
+                report["outcome"]["next_action"]["kind"],
+                "investigate_unknowns"
+            );
             assert_eq!(query["packages"], serde_json::json!(["demo@0.1.0"]));
             assert!(
                 query["summary"]
@@ -1206,11 +1244,20 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
             let stdout = shipper_output_sanitizer::strip_ansi(
                 &String::from_utf8(output.stdout).expect("stdout"),
             );
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line == "Finishability: NOT PROVEN")
+            );
+            assert!(stdout.contains("  Failed checks:\n    - public owners query failed for other@0.1.0.\n  Live-release evidence:"));
             assert!(stdout.contains("public owners queries succeeded for 1 of 2 packages"));
         }
         let calls = fs::read_to_string(ledger).expect("dry-run ledger");
         assert_eq!(calls.lines().count(), 1);
-        assert!(calls.contains("--dry-run"));
+        assert_eq!(
+            calls.trim(),
+            "publish --workspace --dry-run --registry crates-io --allow-dirty"
+        );
     }
 }
 

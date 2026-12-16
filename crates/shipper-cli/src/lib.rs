@@ -4586,52 +4586,8 @@ fn write_preflight(
             }
             writeln!(out)?;
 
-            // Display packages in table format
             writeln!(out, "Packages:")?;
-            writeln!(
-                out,
-                "┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐"
-            )?;
-            writeln!(
-                out,
-                "│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │"
-            )?;
-            writeln!(
-                out,
-                "├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤"
-            )?;
-            for p in &rep.packages {
-                let published = if p.already_published { "Yes" } else { "No" };
-                let new_crate = if p.is_new_crate { "Yes" } else { "No" };
-                let auth_type = match p.auth_type {
-                    Some(shipper_core::types::AuthType::Token) => "Token",
-                    Some(shipper_core::types::AuthType::TrustedPublishing) => "Trusted",
-                    Some(shipper_core::types::AuthType::Unknown) => "Unknown",
-                    None => "-",
-                };
-                let ownership = if p.ownership_verified {
-                    "verified"
-                } else {
-                    "unverified"
-                };
-                let dry_run = match p.dry_run_status {
-                    PreflightCheckStatus::Passed => "passed",
-                    PreflightCheckStatus::Failed => "failed",
-                    PreflightCheckStatus::Skipped => "skipped",
-                    PreflightCheckStatus::NotApplicable => "n/a",
-                    PreflightCheckStatus::Unknown => "unknown",
-                };
-
-                writeln!(
-                    out,
-                    "│ {:<19} │ {:<7} │ {:<8} │ {:<8} │ {:<13} │ {:<11} │ {:<11} │",
-                    p.name, p.version, published, new_crate, auth_type, ownership, dry_run
-                )?;
-            }
-            writeln!(
-                out,
-                "└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘"
-            )?;
+            output::preflight::write_packages(out, &rep.packages)?;
             writeln!(out)?;
 
             // Display dry-run failures if any
@@ -4714,13 +4670,17 @@ fn build_preflight_outcome(rep: &PreflightReport) -> PreflightOutcomeReport {
     let next_action = match rep.finishability {
         Finishability::Proven => OperatorAction::posture(
             ActionKind::Publish,
-            "publish or rehearse with the same manifest, package, configuration, and registry selection",
+            "Get explicit approval before publishing or rehearsing with the same manifest, package, configuration and registry selection.",
         )
         .with_confirmation(),
+        Finishability::NotProven if rep.packages.is_empty() => OperatorAction::posture(
+            ActionKind::Plan,
+            "review the manifest, package selection and registry in the plan before repeating preflight",
+        ),
         Finishability::NotProven if all_packages_are_first_publish_candidates(rep) => {
             OperatorAction::posture(
                 ActionKind::Publish,
-                "ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection",
+                "Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection.",
             )
             .with_confirmation()
         }
@@ -4795,10 +4755,10 @@ mod preflight_outcome_tests {
             is_new_crate,
             auth_type: None,
             ownership_verified,
-            owners_query_status: if ownership_verified {
-                PreflightCheckStatus::Passed
+            owners_query_status: if is_new_crate {
+                PreflightCheckStatus::NotApplicable
             } else {
-                PreflightCheckStatus::Failed
+                PreflightCheckStatus::Unknown
             },
             dry_run_passed,
             dry_run_status: if dry_run_passed {
@@ -4823,6 +4783,7 @@ mod preflight_outcome_tests {
         ensure!(outcome.next_action.kind == ActionKind::Publish);
         ensure!(outcome.next_action.command_line().is_none());
         ensure!(outcome.next_action.requires_confirmation);
+        ensure!(outcome.next_action.reason.contains("explicit approval"));
         Ok(())
     }
 
@@ -4837,7 +4798,10 @@ mod preflight_outcome_tests {
         ensure!(outcome.next_action.kind == ActionKind::Publish);
         ensure!(outcome.next_action.command_line().is_none());
         ensure!(outcome.next_action.requires_confirmation);
+        ensure!(outcome.next_action.reason.contains("explicit approval"));
         ensure!(outcome.next_action.reason.contains("first publish"));
+        ensure!(outcome.status == Finishability::NotProven);
+        ensure!(!outcome.publication_performed);
         Ok(())
     }
 
@@ -4948,6 +4912,95 @@ mod preflight_outcome_tests {
     }
 
     #[test]
+    fn empty_preflight_names_the_selection_gap_and_preserves_workspace_failure() {
+        for (status, action) in [
+            (Finishability::NotProven, ActionKind::Plan),
+            (Finishability::Failed, ActionKind::ResolveBlockers),
+        ] {
+            let assessment = report(status, true, vec![]);
+            let output = build_preflight_json_report(&assessment);
+            assert_eq!(output.outcome.next_action.kind, action);
+            assert!(!output.outcome.next_action.requires_confirmation);
+            assert!(output.proofs.is_empty());
+            assert!(
+                output
+                    .gaps
+                    .iter()
+                    .any(|item| item.id == "no_publishable_packages")
+            );
+            assert_eq!(
+                output.failed_checks.is_empty(),
+                assessment.finishability != Finishability::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn owner_lookup_failures_coexist_with_failed_checks_but_absences_do_not() {
+        let mut failed = package("failed", false, false, false);
+        failed.owners_query_status = PreflightCheckStatus::Failed;
+        let mut skipped = package("skipped", false, false, true);
+        skipped.owners_query_status = PreflightCheckStatus::Skipped;
+        let assessment = report(
+            Finishability::Failed,
+            true,
+            vec![
+                failed,
+                skipped,
+                package("new", true, false, true),
+                package("legacy", false, false, true),
+            ],
+        );
+        let output = build_preflight_json_report(&assessment);
+        assert!(output.proofs.iter().all(|item| item.id != "owners_query"));
+        assert_eq!(output.failed_checks.len(), 2);
+        assert_eq!(output.failed_checks[0].id, "local_dry_run");
+        assert_eq!(output.failed_checks[1].id, "owners_query");
+        assert!(
+            output
+                .failed_checks
+                .iter()
+                .all(|item| item.packages == ["failed@1.0.0"])
+        );
+        assert_eq!(output.outcome.next_action.kind, ActionKind::ResolveBlockers);
+    }
+
+    #[test]
+    fn preflight_columns_keep_full_package_identity_and_check_labels() -> Result<()> {
+        let mut long = package("shipper-registry-support", false, false, true);
+        long.version = "2.0.0-rc.1+build.123".into();
+        long.owners_query_status = PreflightCheckStatus::Failed;
+        let mut wide = package("工具", true, false, true);
+        wide.dry_run_status = PreflightCheckStatus::Unknown;
+        let mut bytes = Vec::new();
+        output::preflight::write_packages(&mut bytes, &[long, wide])?;
+        let text = String::from_utf8(bytes)?;
+        let mut lines = text.lines();
+        let header = lines.next().context("table header")?;
+        let owners = header.find("Owners").context("owners column")?;
+        let dry_run = header.find("Dry-run").context("verification column")?;
+        for (id, lookup, status) in [
+            (
+                "shipper-registry-support@2.0.0-rc.1+build.123",
+                "failed",
+                "passed",
+            ),
+            ("工具@1.0.0", "n/a", "unknown"),
+        ] {
+            let line = lines.next().context("package row")?;
+            assert!(line.starts_with(id));
+            let (prefix, _) = line.split_once(lookup).context("lookup")?;
+            assert_eq!(console::measure_text_width(prefix), owners);
+            assert_eq!(
+                console::measure_text_width(line.strip_suffix(status).context("dry run")?),
+                dry_run
+            );
+        }
+        assert!(lines.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn only_executed_failures_enter_failed_checks() {
         let failed = package("failed", false, false, false);
         let mut skipped = package("skipped", false, false, false);
@@ -5044,7 +5097,7 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     if !queried.is_empty() {
         proofs.push(PreflightEvidenceItem {
             id: "owners_query",
-            status: "completed",
+            status: if queried.len() == total { "completed" } else { "partial" },
             summary: format!(
                 "Public owners queries succeeded for {} of {} {}; this does not establish credential scope or publish authority.",
                 queried.len(), total, package_noun(total)
@@ -5054,6 +5107,14 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     }
 
     let mut gaps = Vec::new();
+    if total == 0 {
+        gaps.push(PreflightEvidenceItem {
+            id: "no_publishable_packages",
+            status: "not_proven",
+            summary: "No publishable packages were selected for this registry.".to_string(),
+            packages: Vec::new(),
+        });
+    }
     for (status, id, summary) in [
         (
             PreflightCheckStatus::Skipped,
@@ -5117,6 +5178,18 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
             packages: vec![package_ref(package)],
         })
         .collect();
+    // Non-strict preflight can finish after a lookup error. Preserve that
+    // observation without changing the engine verdict or hiding a dry-run failure.
+    for package in &rep.packages {
+        if package.owners_query_status == PreflightCheckStatus::Failed {
+            failed_checks.push(PreflightEvidenceItem {
+                id: "owners_query",
+                status: "failed",
+                summary: format!("Public owners query failed for {}.", package_ref(package)),
+                packages: vec![package_ref(package)],
+            });
+        }
+    }
     // The engine can report an executed workspace failure with no selected
     // packages. There is no package row on which to preserve that failure.
     if total == 0 && rep.finishability == Finishability::Failed {

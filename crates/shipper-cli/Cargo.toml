@@ -31,6 +31,7 @@ shipper-core.workspace = true
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 indicatif = "0.18.4"
+console = "0.16.3"
 anyhow = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -54,7 +55,6 @@ ctrlc = "=3.5.4"
 workspace = true
 
 [dev-dependencies]
-console = "0.16.3"
 assert_cmd = "2"
 insta = { workspace = true }
 predicates = "3"

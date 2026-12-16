@@ -4,4 +4,5 @@
 //! must not.
 
 pub(crate) mod outcome;
+pub(crate) mod preflight;
 pub(crate) mod progress;
