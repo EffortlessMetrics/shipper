@@ -6,6 +6,9 @@
 #[path = "support/registry.rs"]
 mod registry;
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use registry::TestRegistry;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -573,7 +576,7 @@ mod resumability {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
 
         // First publish (should succeed)
         let registry = spawn_registry(vec![404, 200, 404, 200, 404, 200], 6);
@@ -657,10 +660,7 @@ mod readiness_modes {
                         .args(["--api-base", &registry.base_url, "--allow-dirty"])
                         .args(["--readiness-method", method, "--readiness-timeout", "0ms"])
                         .args(["--state-dir", ".shipper", "--format", format, command])
-                        .env(
-                            "REAL_CARGO",
-                            std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
-                        )
+                        .env("REAL_CARGO", cargo_proxy::upstream())
                         .env("SHIPPER_CARGO_BIN", &cargo)
                         .env("SHIPPER_FAKE_PUBLISH_EXIT", "1")
                         .assert()
@@ -723,10 +723,7 @@ mod readiness_modes {
                 "both",
             ])
             .args(["--readiness-timeout", "0ms", "--format", "json", "publish"])
-            .env(
-                "REAL_CARGO",
-                std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
-            )
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env(
                 "SHIPPER_CARGO_BIN",
                 bin.join(if cfg!(windows) { "cargo.cmd" } else { "cargo" }),
@@ -764,7 +761,7 @@ mod readiness_modes {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
         #[cfg(windows)]
         let fake_cargo = bin_dir.join("cargo.cmd");
         #[cfg(not(windows))]
@@ -1216,7 +1213,7 @@ mod output_sanitization {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
 
         let registry = spawn_registry(vec![404, 200], 2);
 

@@ -370,7 +370,7 @@ fn run_script_with_authority(
     exit: &str,
     authority: &str,
 ) -> Result<std::process::Output> {
-    let mut command = Command::new("bash");
+    let mut command = Command::from_std(git_fixture::isolated_command("bash"));
     command
         .current_dir(root)
         .timeout(Duration::from_secs(20))
@@ -424,7 +424,7 @@ fn run_script_with_authority(
 
 #[cfg(unix)]
 fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    let output = Command::from_std(git_fixture::isolated_command("git"))
         .current_dir(root)
         .timeout(Duration::from_secs(10))
         .args([

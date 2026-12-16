@@ -196,7 +196,11 @@ fn command_with_budget(
         .arg("--state-dir")
         .arg(root.join(".shipper"))
         .env("SHIPPER_CARGO_BIN", root.join("fake-bin/cargo"))
-        .env("REAL_CARGO", std::env::var("CARGO").unwrap())
+        .env("REAL_CARGO", cargo_proxy::upstream())
+        // Real metadata must not wait on another build's package-cache
+        // lock inside the interruption and recovery deadlines.
+        .env("CARGO_HOME", root.join("cargo-home"))
+        .env("CARGO_NET_OFFLINE", "true")
         .env("SHIPPER_SIGNAL_FIXTURE", std::env::current_exe().unwrap())
         .env("CARGO_REGISTRY_TOKEN", "signal-fixture-token")
         .stdout(Stdio::piped())
@@ -209,6 +213,18 @@ fn command_with_budget(
     }
     command.arg(action);
     command
+}
+
+#[test]
+fn interruption_and_resume_use_a_private_offline_cargo_home() {
+    let root = tempdir().unwrap();
+    let home = root.path().join("cargo-home");
+    for action in ["publish", "resume"] {
+        let cmd = command(root.path(), "http://127.0.0.1:1", action, false);
+        let env = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+        assert_eq!(env("CARGO_HOME"), Some(home.as_os_str()));
+        assert_eq!(env("CARGO_NET_OFFLINE"), Some(std::ffi::OsStr::new("true")));
+    }
 }
 
 fn create_workspace(root: &Path) {

@@ -2426,8 +2426,34 @@ fn endpoint_covered(host: &str, allowed: &BTreeSet<String>) -> bool {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+#[cfg(not(test))]
+fn workflow_git() -> Command {
+    Command::new("git")
+}
+
+// The test adapter reads and writes temporary indices. The real policy
+// command must continue to see the caller's selected index.
+#[cfg(test)]
+fn workflow_git() -> Command {
+    let mut command = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key
+            .as_encoded_bytes()
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"GIT_"))
+        {
+            command.env_remove(key);
+        }
+    }
+    command.env("GIT_CONFIG_NOSYSTEM", "1").env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    );
+    command
+}
+
 fn tracked_workflow_files(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
+    let output = workflow_git()
         .arg("-C")
         .arg(workspace_root)
         .arg("ls-files")
@@ -4587,14 +4613,15 @@ network_policy = "ci"
                     .expect("write process ledger");
                 fs::write(root.join(NETWORK_ALLOWLIST), &profile_doc)
                     .expect("write network ledger");
-                let init = Command::new("git")
+                let init = workflow_git()
                     .arg("init")
                     .arg("--quiet")
                     .arg(&root)
                     .status()
                     .expect("initialize fixture repository");
                 assert!(init.success());
-                let add = Command::new("git")
+                assert!(root.join(".git").is_dir());
+                let add = workflow_git()
                     .arg("-C")
                     .arg(&root)
                     .args(["add", ".github/workflows/live.yml"])

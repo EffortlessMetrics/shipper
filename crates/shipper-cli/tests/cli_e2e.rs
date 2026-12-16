@@ -1,3 +1,6 @@
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -909,7 +912,7 @@ exec "$REAL_CARGO" "$@"
             .args(flags)
             .args(["preflight", "--preflight-only", "--format", "json"])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("CARGO_HOME", td.path().join("cargo-home"))
             .env_remove("CARGO_REGISTRY_TOKEN")
@@ -1002,7 +1005,7 @@ fn preflight_contradictory_registry_observations_remain_investigative() {
                 "json",
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "0")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1063,7 +1066,7 @@ fn preflight_empty_plan_reports_workspace_failure_without_registry_proof() {
                 format,
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "17")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1167,7 +1170,7 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
                 format,
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "0")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1256,7 +1259,7 @@ fn publish_command_e2e_with_fake_cargo() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1307,7 +1310,7 @@ fn publish_then_resume_e2e_with_absolute_state_dir() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     let abs_state = td.path().join("shipper-state-abs");
 
     let registry = spawn_registry(vec![404, 200], 2);
@@ -1392,7 +1395,7 @@ fn inspect_receipt_command_displays_new_fields() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1569,7 +1572,7 @@ fn preflight_command_finishability_failed() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     // Use SHIPPER_CARGO_BIN to point directly at the fake script, bypassing PATH resolution
     #[cfg(windows)]
@@ -1693,7 +1696,7 @@ fn inspect_receipt_command_with_git_context() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1765,7 +1768,7 @@ fn inspect_receipt_command_with_environment_fingerprint() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 

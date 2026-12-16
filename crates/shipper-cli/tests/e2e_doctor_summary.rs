@@ -12,6 +12,9 @@ use predicates::str::contains;
 use tempfile::tempdir;
 use tiny_http::{Header, Response, Server, StatusCode};
 
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
+
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create parent");
@@ -40,27 +43,22 @@ edition = "2021"
     write_file(&root.join("demo/src/lib.rs"), "pub fn demo() {}\n");
 }
 
-fn run_command(root: &Path, program: &str, args: &[&str]) {
-    let output = StdCommand::new(program)
-        .args(args)
+fn initialize_clean_git_workspace(root: &Path, cargo_home: &Path) {
+    let output = StdCommand::new("cargo")
+        .args(["generate-lockfile", "--offline"])
         .current_dir(root)
+        .env("CARGO_HOME", cargo_home)
         .output()
-        .unwrap_or_else(|error| panic!("run {program}: {error}"));
+        .expect("run cargo generate-lockfile");
     assert!(
         output.status.success(),
-        "{program} {:?} failed: {}",
-        args,
+        "generate fixture lockfile: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-fn initialize_clean_git_workspace(root: &Path) {
-    run_command(root, "cargo", &["generate-lockfile"]);
-    run_command(root, "git", &["init"]);
-    run_command(root, "git", &["add", "."]);
-    run_command(
+    git_fixture::git(root, &["init"]);
+    git_fixture::git(root, &["add", "."]);
+    git_fixture::git(
         root,
-        "git",
         &[
             "-c",
             "user.name=Shipper Test",
@@ -114,6 +112,10 @@ fn spawn_registry(expected_requests: usize) -> TestRegistry {
 fn configured_doctor_command(workspace: &Path, cargo_home: &Path, registry: &str) -> Command {
     let mut command = shipper_cmd();
     command
+        // Use the same Cargo configuration as generate-lockfile. An unpacked
+        // crate can have local sibling patches in an ancestor of the test
+        // runner. Cargo would record those as unused in the fixture lockfile.
+        .current_dir(workspace)
         .arg("--allow-loopback")
         .arg("--manifest-path")
         .arg(workspace.join("Cargo.toml"))
@@ -133,7 +135,9 @@ fn doctor_ready_summary_is_consistent_in_human_and_json_output() {
     let workspace = tempdir().expect("workspace tempdir");
     let cargo_home = tempdir().expect("cargo home tempdir");
     create_workspace(workspace.path());
-    initialize_clean_git_workspace(workspace.path());
+    initialize_clean_git_workspace(workspace.path(), cargo_home.path());
+    let lockfile = workspace.path().join("Cargo.lock");
+    let original_lockfile = fs::read(&lockfile).expect("read committed lockfile");
     // A ready fixture needs an existing directory whose effective access
     // Doctor can prove; a missing path correctly remains unknown.
     fs::create_dir(workspace.path().join(".shipper")).expect("create usable state directory");
@@ -149,6 +153,10 @@ fn doctor_ready_summary_is_consistent_in_human_and_json_output() {
         ))
         .stdout(contains("Next: shipper plan"))
         .stdout(predicates::str::contains("doctor-summary-secret").not());
+    assert_eq!(
+        fs::read(&lockfile).expect("read lockfile after human report"),
+        original_lockfile
+    );
 
     let output = configured_doctor_command(workspace.path(), cargo_home.path(), &registry.base_url)
         .arg("--format")
@@ -200,4 +208,55 @@ fn doctor_ready_summary_is_consistent_in_human_and_json_output() {
     );
 
     registry.join();
+    assert_eq!(
+        fs::read(&lockfile).expect("read lockfile after JSON report"),
+        original_lockfile
+    );
+}
+
+#[test]
+fn doctor_fixture_keeps_an_inherited_repository_and_index_unchanged() {
+    let parent = tempdir().expect("parent repository");
+    let root = parent.path();
+    git_fixture::git(root, &["init"]);
+    write_file(&root.join("staged"), "keep staged");
+    git_fixture::git(root, &["add", "staged"]);
+    write_file(&root.join("local"), "keep untracked");
+    let git = root.join(".git");
+    let index = fs::read(git.join("index")).expect("staged index");
+    let config = fs::read(git.join("config")).expect("parent configuration");
+
+    let mut child = Command::new(std::env::current_exe().expect("test binary"));
+    let result = child
+        .timeout(Duration::from_mins(1))
+        .args([
+            "--exact",
+            "doctor_ready_summary_is_consistent_in_human_and_json_output",
+        ])
+        .env("GIT_WORK_TREE", root)
+        .env("GIT_DIR", &git)
+        .env("GIT_COMMON_DIR", &git)
+        .env("GIT_INDEX_FILE", git.join("index"))
+        .output()
+        .expect("run isolated doctor fixture");
+
+    assert_eq!(fs::read(git.join("index")).expect("retained index"), index);
+    assert_eq!(
+        fs::read(git.join("config")).expect("retained config"),
+        config
+    );
+    assert!(
+        !git_fixture::git_output(root, &["rev-parse", "--verify", "HEAD"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        git_fixture::git(root, &["status", "--porcelain"]),
+        "A  staged\n?? local"
+    );
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{result:?}"
+    );
 }

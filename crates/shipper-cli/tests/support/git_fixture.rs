@@ -19,20 +19,34 @@ pub const REPOSITORY_ENV: &[&str] = &[
     "GIT_NAMESPACE",
 ];
 
-/// Use this form when the observation itself may legitimately fail.
-pub fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
-    let mut command = Command::new("git");
-    command.args(args).current_dir(root);
-    // Fixture writes must never target a hook's or test runner's repository.
+/// Use the same repository view for fixture writes and scripts that read them.
+pub fn isolated_command(program: &str) -> Command {
+    let mut command = Command::new(program);
     for variable in REPOSITORY_ENV {
         command.env_remove(variable);
     }
-    // In particular, GIT_CONFIG can redirect fixture `git config` writes.
+    // An inherited configuration can redirect writes, require signing or
+    // install hooks in a fixture repository.
     command
         .env_remove("GIT_CONFIG")
         .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_CONFIG_COUNT");
-    command.output().expect("run fixture Git command")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_TEMPLATE_DIR")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+    command
+}
+
+/// Use this form when the observation itself may legitimately fail.
+pub fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
+    isolated_command("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("run fixture Git command")
 }
 
 pub fn git(root: &Path, args: &[&str]) -> String {
@@ -42,6 +56,9 @@ pub fn git(root: &Path, args: &[&str]) -> String {
         "git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    if args.first() == Some(&"init") {
+        assert!(root.join(".git").is_dir(), "missing fixture repository");
+    }
     String::from_utf8(output.stdout)
         .expect("Git output is UTF-8")
         .trim()

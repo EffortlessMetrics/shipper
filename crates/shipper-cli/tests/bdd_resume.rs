@@ -10,6 +10,9 @@
 //! 5. Resuming from a specific package via `--resume-from`
 //! 6. The state file is updated atomically after each package
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -179,7 +182,7 @@ fn setup_fake_cargo(td: &Path) -> (String, String, String) {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     let fake_cargo = fake_cargo_bin_path(&bin_dir);
     (new_path, real_cargo, fake_cargo)
 }

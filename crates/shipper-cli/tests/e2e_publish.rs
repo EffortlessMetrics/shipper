@@ -6,6 +6,8 @@
 
 #[path = "support/checkout.rs"]
 mod checkout;
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
 
 #[path = "e2e_publish/ci_github_actions.rs"]
 mod ci_github_actions;
@@ -30,6 +32,9 @@ mod retained_admission;
 
 #[path = "support/registry.rs"]
 mod registry;
+
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
 
 use registry::TestRegistry;
 use std::fs;
@@ -492,7 +497,7 @@ fn fake_cargo_env(bin_dir: &Path) -> (String, String, String) {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     let fake_cargo = fake_cargo_bin_path(bin_dir);
     (new_path, real_cargo, fake_cargo)
 }
@@ -3044,3 +3049,36 @@ fn conclusive_not_published_stop_status_and_resume_preserve_completed_packages()
 
 #[path = "e2e_publish/webhook_delivery.rs"]
 mod webhook_delivery;
+
+#[test]
+fn fake_cargo_forwarding_never_depends_on_the_intercepted_path() {
+    const CHILD: &str = "SHIPPER_TEST_FORWARDING_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let root = tempdir().expect("fixture");
+        let (_, upstream, proxy) = setup_fake_cargo(root.path());
+        // Never execute a potentially recursive proxy in the negative control.
+        assert!(Path::new(&upstream).is_absolute(), "{upstream:?}");
+        assert_ne!(upstream, proxy);
+        assert_eq!(upstream, env!("CARGO"));
+        return;
+    }
+
+    for value in [None, Some("cargo")] {
+        let mut child = Command::new(std::env::current_exe().expect("test binary"));
+        child
+            .timeout(Duration::from_secs(10))
+            .args([
+                "--exact",
+                "fake_cargo_forwarding_never_depends_on_the_intercepted_path",
+            ])
+            .env(CHILD, "1")
+            .env_remove("CARGO");
+        if let Some(value) = value {
+            child.env("CARGO", value);
+        }
+        child
+            .assert()
+            .success()
+            .stdout(predicates::str::contains("1 passed"));
+    }
+}

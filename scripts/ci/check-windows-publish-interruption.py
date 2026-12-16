@@ -81,7 +81,9 @@ def cli_fixture(sh, root, stage, parallel):
         'exit /b 88\n:publish\n'
         'start "" /b /wait "%FIXTURE_PYTHON%" "%FIXTURE_SCRIPT%" fake "%FIXTURE_ROOT%"\n'
         'exit /b %errorlevel%\n:cargo\ncargo %*\nexit /b %errorlevel%\n')
-    env = dict(os.environ, CARGO_NET_OFFLINE="true", RUSTUP_TOOLCHAIN="1.95.0",
+    # Keep metadata independent of package-cache locks in other builds.
+    env = dict(os.environ, CARGO_HOME=str(root / "cargo-home"),
+               CARGO_NET_OFFLINE="true", RUSTUP_TOOLCHAIN="1.95.0",
                SHIPPER_CARGO_BIN=str(proxy), FIXTURE_ROOT=str(root),
                FIXTURE_PYTHON=sys.executable, FIXTURE_SCRIPT=str(HERE), FIXTURE_STAGE=stage)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Registry)

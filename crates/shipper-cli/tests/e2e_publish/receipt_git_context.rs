@@ -7,9 +7,7 @@ use tempfile::{TempDir, tempdir_in};
 
 use super::*;
 
-#[path = "../support/git_fixture.rs"]
-mod git_fixture;
-use git_fixture::{REPOSITORY_ENV, git};
+use super::git_fixture::{REPOSITORY_ENV, git};
 
 fn init_git(root: &Path, branch: &str) -> String {
     git(root, &["init", "-q", "-b", branch]);

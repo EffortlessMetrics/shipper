@@ -123,6 +123,11 @@ the CLI build with `--config`. This keeps the CLI's fixture workspaces
 from inheriting the patches. Otherwise Cargo can add unused patches to
 their lockfiles and make a clean Git fixture look dirty.
 
+The unpacked crates also lose the workspace's test profiles. Copy the
+two optimization settings below so the encrypted status checks can
+finish within their process timeouts. They exercise all 600,000 PBKDF2
+iterations. A timed-out child can have no exit code and empty output.
+
 ```bash
 (
   set -eu
@@ -140,11 +145,18 @@ their lockfiles and make a clean Git fixture look dirty.
       [[ $name == shipper || $name == shipper-cli ]] && continue
       printf '%s = { path = "%s" }\n' "$name" "$dir"
     done
+    echo '[profile.test.package.shipper-encrypt]'
+    echo 'opt-level = 3'
+    echo '[profile.test.package.sha2]'
+    echo 'opt-level = 3'
   } > .cargo/config.toml
   export CARGO_NET_OFFLINE=true
   cargo test --manifest-path shipper-core-*/Cargo.toml \
     --target-dir ../tests --lib workspace_metadata_
   mv .cargo/config.toml .cargo/siblings.toml
+  cargo --config .cargo/siblings.toml test \
+    --manifest-path shipper-cli-*/Cargo.toml --target-dir ../tests \
+    --test e2e_doctor_summary --test e2e_status_durable
   cargo --config .cargo/siblings.toml test \
     --manifest-path shipper-cli-*/Cargo.toml --target-dir ../tests --no-run
 )
