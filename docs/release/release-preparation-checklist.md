@@ -251,6 +251,9 @@ On Windows, use `target/install-smoke/bin/shipper.exe`.
 - [ ] Registry trust, redirect, resolved-address, and credential-authority evidence is current.
 - [ ] Webhook/config diagnostic non-disclosure evidence is current.
 - [ ] Semver checks against the published baseline cover all publishable crates, or the candidate record documents an exact non-product diff from a previously proved SHA.
+  For fresh [0.5 API comparisons](../release-runbook.md#check-rust-api-changes),
+  record checks run and skipped per crate, explain each finding and include
+  affected consumer test results.
 
 Evidence may be reused only when the record names the earlier SHA, the new SHA, and the complete diff boundary, and explains why that diff cannot affect the claim. The exact-head Rust gate is never reused.
 

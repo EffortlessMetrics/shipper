@@ -260,6 +260,42 @@ The release record must identify current evidence for:
 
 An earlier proof may be reused only when the checklist records both SHAs, the complete diff boundary, and why that diff cannot affect the claim. The exact-head Rust gate and release-authority rehearsal are always rerun.
 
+### Check Rust API changes
+
+For the 0.5 candidate, use [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)
+from the workspace root to compare all 13 publishable crates with their
+published 0.4.0 versions. Keep the tool version, output and exit status of
+each comparison in the external release record.
+
+```bash
+cargo semver-checks --version
+cargo semver-checks check-release --workspace --exclude xtask \
+  --baseline-version 0.4.0
+```
+
+**Read the counts for each crate.** Cargo treats 0.4 to 0.5 as a breaking
+release. For example, cargo-semver-checks 0.52.0 can exit 0 with `0 checks`
+on every crate. Record that the rules were skipped.
+
+Run this second comparison separately to find changes that could break
+downstream Rust code. `--release-type minor` changes the compatibility
+assumption for this check only. It leaves the release version unchanged.
+
+```bash
+cargo semver-checks check-release --workspace --exclude xtask \
+  --baseline-version 0.4.0 --release-type minor
+```
+
+This comparison can exit nonzero for an intentional change. For example,
+existing `RegistryConfig` literals that list every field need `allow_private`.
+Confirm that all 13 crates built and ran checks. Stop before freezing if a
+result is missing, a build failed or a change remains unexplained.
+
+Compare findings with the [migration notes](release/0.5.0-migration.md#rust-source-compatibility)
+and compile affected consumers. The checker can report a moved type such as
+`shipper_retry::RetryStrategyConfig` as missing even though the re-export
+still works. It can also miss the changed return type of `shipper_cli::run()`.
+
 ## 4. Freeze the candidate
 
 After the gate passes on merged swarm main:
