@@ -183,6 +183,14 @@ source revision and registry configuration. The gate refuses the staging
 name as a live target. A plan ID covers the API and ordered package versions.
 It cannot identify every source byte or distinguish Cargo registry aliases.
 
+**Upgrading a 0.4 rehearsal.** Run `shipper plan --format json` with the
+intended live configuration and package selection. Compare `plan_id` with
+the one in `rehearsal.json`. Shipper 0.4 could apply a custom live API from
+`.shipper.toml` after computing the ID, so the displayed registry and
+package list can match even when the IDs differ. If they differ, preserve
+the original evidence and review the target with the release owner.
+Never edit the receipt or change the target to force a match.
+
 When `enabled = true`, name the registry in the same section. A command
 can supply a missing name with `--rehearsal-registry`. An enabled
 requirement without a name fails validation. With rehearsal disabled and

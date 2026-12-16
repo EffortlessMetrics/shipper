@@ -244,6 +244,19 @@ in the PR so future queue stewards can audit what was proven.
 
 ## Native archive and cleanup checks
 
+To test the verifier locally on Linux x64 or either supported macOS host,
+run the workflow fixtures with the release toolchain from the repository
+root. A newer toolchain override can trigger
+`Rust and Cargo toolchain evidence must match 1.95.0` before the verifier
+reaches the archive checks.
+
+```bash
+cargo +1.95.0 test --locked -p xtask --test release_binary_workflow
+```
+
+These tests use synthetic archives. The native jobs below check the built
+Shipper executables.
+
 After the candidate merges, fetch the current swarm main commit and tree.
 Run this once for the selected source. Use the intended version from the
 release plan.
@@ -268,11 +281,19 @@ three Windows probe timings for capture, resource accounting and cleanup.
 Each stage runs in a fresh outer job with its own 25-second watchdog. The
 per-command and cleanup deadlines still apply inside the probes.
 
-Each host must also pass six ownership tests. Check the three core and three
-CLI results in `target/native-tests.txt`. They cover legacy guards, shared
-registry directories, safe rehearsal installs and a refused cleanup after
-a controlled stop. A locked Windows guard permits metadata inspection.
-Compare its bytes after releasing the lock.
+For each host, open **Verify shared evidence guards and cleanup** in the
+[candidate workflow](../../.github/workflows/native-candidate.yml) at the
+tested commit. For every name in `core_cases` and `cli_cases`, check for
+the exact line `test <name> ... ok` in that host's `target/native-tests.txt`.
+A successful Cargo summary can include a target with zero matching tests.
+
+The core cases cover shared directory ownership and the installed executable.
+The CLI cases cover cleanup and preserving the checkpoint after a refusal.
+For `--smoke-install`, they also check that a library or an empty install
+cannot pass and that the receipt matches the journal. A v1 success cannot
+prove an executable was installed.
+A locked Windows guard permits metadata inspection. Compare its bytes after
+releasing the lock.
 
 For a Windows failure, review the proposed fix and dispatch a diagnostic
 on its pushed development branch before merging. Use the exact reviewed
