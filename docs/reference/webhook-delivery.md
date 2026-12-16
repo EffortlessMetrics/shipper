@@ -7,9 +7,10 @@ notification gives no evidence that an upload failed.
 ## Enable notifications
 
 In a private [configuration file](../configuration.md#webhook), set a nonblank
-URL for an endpoint you trust. An empty URL disables delivery. Check for a
-`--webhook-url` override if notifications continue. Avoid putting private
-URLs and signing secrets in shell history, process arguments or source control.
+URL for an endpoint you trust. Remove any `enabled = false` left by an older
+template when enabling delivery. To disable it across versions, set `url = ""`
+and remove any `--webhook-url` override. Avoid putting private URLs and
+signing secrets in shell history, process arguments or source control.
 
 ```toml
 [webhook]

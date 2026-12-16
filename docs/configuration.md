@@ -396,12 +396,22 @@ webhook_type = "Generic"
 timeout_secs = 10
 ```
 
-An empty URL keeps notifications off. **A nonblank URL enables delivery**,
-even if an older template led you to add `enabled = false`. Remove the URL
-or leave it empty to disable notifications, and check for a `--webhook-url`
-override. Replace the old `timeout = "30s"` spelling with `timeout_secs = 30`.
-The timeout is an integer in seconds, defaulting to 30. Payload types are
+Set a nonblank URL to enable delivery. To disable it, remove the entire
+`[webhook]` section or set `url = ""`. Check for a `--webhook-url` override.
+The timeout is an integer in seconds, defaulting to 30. Replace the old
+`timeout = "30s"` spelling with `timeout_secs = 30`. Payload types are
 case-sensitive and support `Generic`, `Slack` and `Discord`.
+
+**Upgrading an older template.** Shipper 0.5 honors `enabled = false` in
+`[webhook]` by clearing the configured URL in memory. Older readers could
+ignore that switch and deliver to the saved URL. Use an empty URL to keep
+delivery off across versions. To turn it on, remove the switch and set the
+URL. If you keep `enabled`, use a Boolean without quotes. Even `true`
+requires a nonblank URL for delivery.
+
+An explicit `--webhook-url` takes precedence over the file's opt-out.
+It keeps the configured payload type, timeout and signing secret.
+`--webhook-secret` overrides the signing secret separately.
 
 A nonblank `secret` signs the payload. Keep signing secrets and private
 webhook URLs out of source control and logs. Treat notifications as best

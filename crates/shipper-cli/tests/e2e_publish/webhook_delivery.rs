@@ -7,6 +7,8 @@ use std::net::TcpListener;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResponseMode {
     Disabled,
+    DisabledInFile,
+    EnabledInFile,
     Accept,
     Delayed,
     Reject,
@@ -184,6 +186,22 @@ fn exercise(mode: ResponseMode, parallel: bool, stop: bool, format: Output) -> R
     }
     let receiver = match mode {
         ResponseMode::Disabled => None,
+        ResponseMode::DisabledInFile | ResponseMode::EnabledInFile => {
+            let receiver = Receiver::start(mode)?;
+            let opt_out = if mode == ResponseMode::DisabledInFile {
+                "enabled = false\n"
+            } else {
+                ""
+            };
+            fs::write(
+                root.join(".shipper.toml"),
+                format!(
+                    "[webhook]\n{opt_out}url = \"{}\"\nsecret = \"SIGNING_MARKER\"\n",
+                    receiver.url
+                ),
+            )?;
+            Some(receiver)
+        }
         ResponseMode::Unavailable => {
             let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
             command
@@ -278,7 +296,11 @@ fn exercise(mode: ResponseMode, parallel: bool, stop: bool, format: Output) -> R
             summaries.push(serde_json::from_slice::<Value>(&bytes)?);
         }
     }
-    if mode == ResponseMode::Disabled {
+    if matches!(mode, ResponseMode::Disabled | ResponseMode::DisabledInFile) {
+        ensure!(
+            observed.is_empty(),
+            "disabled webhook received {observed:?}"
+        );
         ensure!(summaries.is_empty());
         return Ok(());
     }
@@ -344,6 +366,16 @@ fn exercise(mode: ResponseMode, parallel: bool, stop: bool, format: Output) -> R
             ensure!(totals["acknowledged"] == offered, "{summary}");
             ensure!(observed.iter().all(|(_, ack)| *ack <= exited));
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
+fn older_webhook_opt_out_suppresses_requests_and_delivery_reports() -> Result<()> {
+    for parallel in [false, true] {
+        exercise(ResponseMode::DisabledInFile, parallel, false, Output::Json)?;
+        exercise(ResponseMode::EnabledInFile, parallel, false, Output::Json)?;
     }
     Ok(())
 }
