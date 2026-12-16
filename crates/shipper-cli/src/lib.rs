@@ -836,9 +836,11 @@ check the staging index. This form of `cargo install` ignores the workspace
 `.cargo/config.toml`. Set the same index for both steps in
 `$CARGO_HOME/config.toml` or via `CARGO_REGISTRIES_<NAME>_INDEX`.
 
-An unknown package is refused before uploads. After all packages are
-visible, Shipper installs from staging into a temporary directory. To require
-that proof on publish or resume, pass the same option and keep the journal.
+Shipper refuses missing packages and packages without a binary target
+before uploading. After all packages are visible, Shipper installs from
+staging into a temporary directory and checks for an executable without
+running it. To require that proof on publish or resume, pass the same
+option and keep the v2 rehearsal receipt and matching journal.
 
 The result is text only. Check the exit status, `rehearsal.json` and the
 latest run in `events.jsonl`. Earlier receipts are history. A failure or
@@ -3094,7 +3096,10 @@ pub fn run() -> Result<std::process::ExitCode> {
                 .map_or(std::process::ExitCode::SUCCESS, exit_code_for_result));
         }
         Commands::Rehearse => {
-            let outcome = engine::run_rehearsal(primary_plan()?, &opts, &mut reporter)?;
+            let outcome = planning_workspace
+                .as_ref()
+                .context("rehearsal requires workspace metadata")?
+                .run_rehearsal(primary_plan()?, &opts, &mut reporter)?;
 
             let mut out = std::io::stdout().lock();
             let result = if outcome.passed {
@@ -3103,14 +3108,17 @@ pub fn run() -> Result<std::process::ExitCode> {
                     "rehearsal OK: {} packages against '{}'",
                     outcome.packages_published, outcome.registry_name
                 )
+            } else if opts.rehearsal_skip {
+                writeln!(
+                    out,
+                    "rehearsal skipped against '{}'. No new receipt was written.",
+                    outcome.registry_name
+                )
             } else {
                 writeln!(
                     out,
-                    "rehearsal FAILED after {}/{} packages against '{}': {}",
-                    outcome.packages_published,
-                    outcome.packages_attempted,
-                    outcome.registry_name,
-                    outcome.summary
+                    "rehearsal FAILED against '{}'\n{}",
+                    outcome.registry_name, outcome.summary
                 )
             };
             result.and_then(|()| out.flush()).with_context(|| {

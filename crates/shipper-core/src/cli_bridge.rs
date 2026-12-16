@@ -1,4 +1,5 @@
-//! Unsupported read-only bridge for the separately packaged CLI adapter.
+//! Unsupported bridge for the separately packaged CLI adapter.
+//! Rehearsal execution explicitly forwards to the engine and can upload.
 
 use std::path::Path;
 
@@ -72,6 +73,17 @@ impl PlanningWorkspace {
 
     pub fn build_plan(&self, spec: &ReleaseSpec) -> Result<PlannedWorkspace> {
         crate::plan::build_plan_from_metadata(spec, &self.metadata)
+    }
+
+    /// Rehearse a plan built from this snapshot. Check a requested install
+    /// against its Cargo targets before the engine uploads to staging.
+    pub fn run_rehearsal(
+        &self,
+        ws: &PlannedWorkspace,
+        opts: &RuntimeOptions,
+        reporter: &mut dyn crate::engine::Reporter,
+    ) -> Result<crate::engine::RehearsalOutcome> {
+        crate::engine::run_rehearsal_with_metadata(ws, opts, reporter, Some(&self.metadata))
     }
 }
 

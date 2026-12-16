@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -6,9 +6,95 @@ use crate::engine::Reporter;
 use crate::plan::PlannedWorkspace;
 use crate::state::{
     events,
-    rehearsal::{CURRENT_REHEARSAL_VERSION, RehearsalReceipt},
+    rehearsal::{CURRENT_REHEARSAL_VERSION, EXIT_ONLY_REHEARSAL_VERSION, RehearsalReceipt},
 };
-use crate::types::{EventType, RuntimeOptions};
+use crate::types::{EventType, PlannedPackage, RuntimeOptions};
+
+/// Use the same metadata that selected the package. Examples and build
+/// scripts can have crate type `bin` but are not installable binary targets.
+pub(super) fn smoke_binaries(
+    metadata: &cargo_metadata::Metadata,
+    package: &PlannedPackage,
+) -> Result<Vec<String>> {
+    let member = metadata
+        .workspace_packages()
+        .into_iter()
+        .find(|member| {
+            member.manifest_path.as_std_path() == package.manifest_path
+                && member.name == package.name
+                && member.version.to_string() == package.version
+        })
+        .with_context(|| {
+            format!(
+                "smoke-install target '{}' does not match the planned workspace",
+                package.name
+            )
+        })?;
+    let binaries: Vec<_> = member
+        .targets
+        .iter()
+        .filter(|target| target.is_bin())
+        .map(|target| format!("{}{}", target.name, std::env::consts::EXE_SUFFIX))
+        .collect();
+    ensure!(
+        !binaries.is_empty(),
+        "smoke-install target '{}' has no binary target. Choose a package with a binary from the rehearsal plan",
+        package.name
+    );
+    Ok(binaries)
+}
+
+/// Cargo can exit zero when required features exclude every binary.
+/// Observe the disposable install tree without running staged code. The
+/// plan-only API has no target names, so it checks the output type alone.
+pub(super) fn verify_smoke_install(root: &Path, expected: Option<&[String]>) -> Result<()> {
+    let bin = root.join("bin");
+    for dir in [root, bin.as_path()] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => bail!("expected a regular installation directory"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                bail!("no installed executable found. Check required features and binary targets")
+            }
+            Err(error) => {
+                return Err(error).context("could not inspect the installation directory");
+            }
+        }
+    }
+    for entry in fs::read_dir(&bin).context("could not list installed executables")? {
+        let entry = entry.context("could not inspect an installed entry")?;
+        let name = entry.file_name();
+        if let Some(names) = expected
+            && !names.iter().any(|target| name == target.as_str())
+        {
+            continue;
+        }
+        let metadata = entry
+            .metadata()
+            .context("could not check the installed file")?;
+        // DirEntry::metadata does not follow symlinks.
+        if !metadata.is_file() || metadata.len() == 0 {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                continue;
+            }
+        }
+        #[cfg(windows)]
+        if !entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(std::ffi::OsStr::new("exe")))
+        {
+            continue;
+        }
+        return Ok(());
+    }
+    bail!("no installed executable found. Check required features and binary targets")
+}
 
 /// Check the configured rehearsal for this plan against one snapshot.
 /// Only the check under the publish reservation can authorize execution.
@@ -70,10 +156,16 @@ pub(crate) fn enforce_gate(
             state_dir.display(),
         )
     })?;
-    ensure!(
-        receipt.schema_version == CURRENT_REHEARSAL_VERSION,
-        "unsupported rehearsal receipt schema. Preserve the receipt and check the generating Shipper version"
-    );
+    match receipt.schema_version.as_str() {
+        CURRENT_REHEARSAL_VERSION => {}
+        EXIT_ONLY_REHEARSAL_VERSION => ensure!(
+            requested_install.is_none(),
+            "a v1 rehearsal cannot prove an installed executable. Preserve the original evidence. Do not rehearse over an unfinished publication. Check staging before authorizing a new rehearsal with --smoke-install"
+        ),
+        _ => bail!(
+            "unsupported rehearsal receipt schema. Preserve the receipt and check the generating Shipper version"
+        ),
+    }
     ensure!(
         receipt.registry == rehearsal_name,
         "rehearsal receipt is stale: it records a different rehearsal registry. Check the selected registry and evidence directory"
@@ -204,4 +296,51 @@ fn verify_latest_run(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smoke_requires_an_installed_executable_and_matches_any_declared_binary() {
+        let root = tempfile::tempdir().unwrap();
+        let names = ["gated", "renamed"].map(|s| format!("{s}{}", std::env::consts::EXE_SUFFIX));
+        let verify = || verify_smoke_install(root.path(), Some(&names));
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let installed = bin.join(&names[1]);
+        fs::write(&installed, b"").unwrap();
+        assert!(verify().is_err());
+        fs::write(&installed, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(verify().is_err());
+            fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        verify().unwrap();
+        verify_smoke_install(root.path(), None).unwrap();
+        assert!(verify_smoke_install(root.path(), Some(&names[..1])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_file_or_bin_directory_cannot_stand_in_for_a_smoke_install() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        let other = root.path().join("other");
+        fs::create_dir(&other).unwrap();
+        let file = other.join("tool");
+        fs::write(&file, b"fixture").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&other, &bin).unwrap();
+        assert!(verify_smoke_install(root.path(), None).is_err());
+        fs::remove_file(&bin).unwrap();
+        fs::create_dir(&bin).unwrap();
+        symlink(&file, bin.join("tool")).unwrap();
+        assert!(verify_smoke_install(root.path(), None).is_err());
+    }
 }

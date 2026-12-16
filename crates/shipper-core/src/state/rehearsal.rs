@@ -14,8 +14,13 @@ use serde::{Deserialize, Serialize};
 /// Canonical rehearsal receipt file name.
 pub const REHEARSAL_FILE: &str = "rehearsal.json";
 
-/// Current rehearsal receipt schema version.
-pub const CURRENT_REHEARSAL_VERSION: &str = "shipper.rehearsal.v1";
+/// A v1 smoke result only recorded Cargo's exit status. It can still
+/// establish a basic rehearsal when no install proof is required.
+pub(crate) const EXIT_ONLY_REHEARSAL_VERSION: &str = "shipper.rehearsal.v1";
+
+/// With v2 a successful smoke event requires an observed executable.
+/// The fields are unchanged. Keep the matching journal for install proof.
+pub const CURRENT_REHEARSAL_VERSION: &str = "shipper.rehearsal.v2";
 
 /// Persisted outcome of a single rehearsal run.
 ///
@@ -23,8 +28,8 @@ pub const CURRENT_REHEARSAL_VERSION: &str = "shipper.rehearsal.v1";
 /// caller remains responsible for checking the source and target identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RehearsalReceipt {
-    /// Readers may inspect other versions. Only the supported version
-    /// can authorize a release.
+    /// The publish gate checks which rehearsal and install claims this
+    /// writer could establish.
     pub schema_version: String,
     /// Plan ID the rehearsal ran against.
     pub plan_id: String,

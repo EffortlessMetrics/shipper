@@ -89,12 +89,15 @@ The second names the rehearsal target. The live plan stays intact. Do not
 pass the staging catalog selection to a live publish.
 
 If you also want an install check, add `--smoke-install my-cli` to that
-**same** rehearsal invocation, substituting the actual binary package name.
-A missing package stops the command before uploads. Choose a crate with a
-binary target. Cargo checks installability after the uploads, so a library-only
-target can still fail late. Shipper reserves a fresh temporary installation
-root before uploading. On Unix, ensure `TMPDIR` is writable and has a valid
-UTF-8 name.
+**same** rehearsal invocation. Use the package name even if its executable
+has a different name. Before uploading, the CLI checks that the package
+is in the plan and Cargo reports a binary target. An example or build
+script alone does not qualify. A refusal leaves prior evidence untouched.
+
+Cargo still checks installability after the uploads. Required features,
+missing files or a compiler error can prevent installation. Shipper reserves
+a fresh temporary installation root before uploading. On Unix, ensure
+`TMPDIR` is writable and has a valid UTF-8 name.
 
 1. Shipper checks the target, plan and state directory ownership.
 2. Before a new start, it moves any current `rehearsal.json` to a unique
@@ -104,8 +107,10 @@ UTF-8 name.
    order. Shipper checks visibility immediately after each upload. A delayed
    index or API can leave a successful upload unconfirmed.
 4. If requested, Cargo installs the planned version from staging with
-   `--locked` into the temporary root. Installation is separate from the
-   package counts. A failed install fails the rehearsal.
+   `--locked` into the temporary root. Cargo can return zero when features
+   exclude every binary. The CLI checks for at least one declared executable
+   in `bin` and fails the rehearsal if none was installed. A failed install
+   leaves the package counts unchanged.
 5. Shipper appends events to `events.jsonl` and saves the final
    `rehearsal.json`. The command fails if the receipt cannot be saved,
    even if the last event records successful uploads.
@@ -117,7 +122,7 @@ the journal and the receipt from the workspace root.
 
 ```sh
 shipper inspect-events
-jq '{registry, plan_id, passed, packages_attempted, packages_published, summary}' .shipper/rehearsal.json
+jq '{schema_version, registry, plan_id, passed, packages_attempted, packages_published, summary}' .shipper/rehearsal.json
 ```
 
 Check the process exit status and the latest `RehearsalStarted` through
@@ -126,6 +131,14 @@ for `RehearsalSmokeCheckSucceeded` if an install was required. The final
 receipt should match the plan and registry and report a complete pass.
 Archive the full state directory, including the journal, alongside the
 source revision and plan. Rehearsal leaves the live `state.json` alone.
+
+The install check looks for a nonempty regular file with an executable
+mode on Unix or a native `.exe` name on Windows. A package can ship
+several binaries. One matching executable is sufficient. Shipper removes
+the temporary installation without launching it. Verify cross-target
+builds and runtime behavior separately. The Rust `run_rehearsal` API
+accepts a plan without Cargo metadata, so it can check the installed
+file but cannot match declared names or reject libraries up front.
 
 `shipper clean` removes the journal. To prevent an earlier pass from qualifying
 again, it first moves any current rehearsal receipt to a unique
@@ -157,11 +170,15 @@ ownership. A registry or its files can still change between checks. If a
 later target stops, inspect all target directories before doing anything
 else. Earlier uploads remain in place.
 
-A transferred v1 receipt without rehearsal events can establish the basic
-check. It cannot establish an install check. To require one, pass the same
-`--smoke-install my-cli` on the live command with rehearsal enabled. This
-checks the latest journal for the matching package and version. It never
-installs from the live registry. The operator must independently verify the
+A transferred v1 or v2 receipt without rehearsal events can establish the
+basic check. For an install check, pass the same `--smoke-install my-cli`
+on the live command with rehearsal enabled. Keep the
+`shipper.rehearsal.v2` receipt and the latest journal proving success for
+that package and version. A v1 success can mean Cargo exited zero without
+installing anything. Never relabel a v1 receipt. Preserve any unfinished
+publication and inspect staging before approving a fresh rehearsal.
+
+The live command never installs a package. Independently verify the
 source revision and registry configuration. The gate refuses the staging
 name as a live target. A plan ID covers the API and ordered package versions.
 It cannot identify every source byte or distinguish Cargo registry aliases.

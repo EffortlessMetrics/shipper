@@ -99,6 +99,8 @@ edition = "2021"
         );
         write_file(&root.join(format!("{name}/src/lib.rs")), "pub fn hi() {}\n");
     }
+    // The package name selects the install, even when its binary has another name.
+    write_file(&root.join("crate-c/src/bin/tool.rs"), "fn main() {}\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -123,7 +125,13 @@ fn write_fake_cargo(bin_dir: &Path) -> PathBuf {
 setlocal EnableDelayedExpansion\r\n\
 set ARGS=%*\r\n\
 if defined SHIPPER_FAKE_CARGO_LOG echo !ARGS!>>\"%SHIPPER_FAKE_CARGO_LOG%\"\r\n\
-if \"%~1\"==\"install\" if defined SHIPPER_FAKE_INSTALL_EXIT exit /b !SHIPPER_FAKE_INSTALL_EXIT!\r\n\
+if \"%~1\"==\"install\" (\r\n\
+  if defined SHIPPER_FAKE_INSTALL_EXIT exit /b !SHIPPER_FAKE_INSTALL_EXIT!\r\n\
+  if not \"%~4\"==\"--root\" exit /b 90\r\n\
+  mkdir \"%~5\\bin\" || exit /b 91\r\n\
+  echo fixture>\"%~5\\bin\\tool.exe\"\r\n\
+  exit /b 0\r\n\
+)\r\n\
 set MATCH=\r\n\
 echo !ARGS! | findstr /C:\"crate-c\" >nul && set MATCH=C\r\n\
 echo !ARGS! | findstr /C:\"crate-b\" >nul && if \"!MATCH!\"==\"\" set MATCH=B\r\n\
@@ -144,7 +152,12 @@ exit /b 0\r\n";
 if [ -n \"${SHIPPER_FAKE_CARGO_LOG:-}\" ]; then\n\
   printf '%s\\n' \"$*\" >> \"$SHIPPER_FAKE_CARGO_LOG\"\n\
 fi\n\
-if [ \"$1\" = install ]; then exit \"${SHIPPER_FAKE_INSTALL_EXIT:-0}\"; fi\n\
+if [ \"$1\" = install ]; then\n\
+  if [ -n \"$SHIPPER_FAKE_INSTALL_EXIT\" ]; then exit \"$SHIPPER_FAKE_INSTALL_EXIT\"; fi\n\
+  [ \"$4\" = --root ] || exit 90\n\
+  mkdir \"$5/bin\" && echo fixture > \"$5/bin/tool\" && chmod +x \"$5/bin/tool\"\n\
+  exit $?\n\
+fi\n\
 case \"$*\" in\n\
   *crate-c*) exit \"${SHIPPER_FAKE_EXIT_FOR_C:-0}\" ;;\n\
   *crate-b*) exit \"${SHIPPER_FAKE_EXIT_FOR_B:-0}\" ;;\n\
@@ -523,7 +536,7 @@ fn smoke_install_rejects_non_utf8_temp_root_before_claim_or_upload() {
         ])
         .arg("--state-dir")
         .arg(&state_dir)
-        .args(["--force", "--smoke-install", "crate-a", "rehearse"])
+        .args(["--force", "--smoke-install", "crate-c", "rehearse"])
         .env("TMPDIR", &scratch)
         .env("SHIPPER_CARGO_BIN", &fake_cargo)
         .env("SHIPPER_FAKE_CARGO_LOG", &cargo_log)
@@ -663,6 +676,46 @@ fn rehearsal_missing_smoke_target_refuses_before_first_upload_even_in_quiet_mode
 
 #[test]
 #[serial]
+fn rehearsal_refuses_library_smoke_target_before_claim_or_upload() {
+    let fixture = RehearsalFixture::new();
+    let root = fixture.workspace.path();
+    // Cargo reports a binary crate type for examples and build scripts too.
+    write_file(&root.join("crate-a/examples/demo.rs"), "fn main() {}\n");
+    write_file(&root.join("crate-a/build.rs"), "fn main() {}\n");
+    let refuse = |extra: &[&str]| {
+        let result = fixture
+            .rehearse()
+            .args(extra)
+            .args(["--smoke-install", "crate-a"])
+            .assert()
+            .failure();
+        let reason = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            reason.contains("smoke-install target 'crate-a' has no binary target"),
+            "{reason}"
+        );
+        assert!(reason.contains("package with a binary"), "{reason}");
+        assert!(!fixture.calls.exists());
+        assert_eq!(fixture.staging_requests.load(Ordering::SeqCst), 0);
+        fixture.assert_no_live_effects();
+    };
+    refuse(&[]);
+    assert!(!fixture.state.exists());
+
+    let lock = shipper_core::lock::lock_path(&fixture.state, Some(root));
+    let receipt = fixture.state.join("rehearsal.json");
+    let journal = fixture.state.join("events.jsonl");
+    write_file(&lock, "uncertain predecessor");
+    write_file(&receipt, "prior receipt");
+    write_file(&journal, "prior journal");
+    refuse(&["--force", "--quiet"]);
+    assert_eq!(fs::read(&lock).unwrap(), b"uncertain predecessor");
+    assert_eq!(fs::read(&receipt).unwrap(), b"prior receipt");
+    assert_eq!(fs::read(&journal).unwrap(), b"prior journal");
+}
+
+#[test]
+#[serial]
 fn rehearsal_interrupted_after_an_older_pass_cannot_authorize_live_publication() {
     let fixture = RehearsalFixture::new();
     fixture.rehearse().assert().success();
@@ -766,6 +819,122 @@ fn rehearsal_failed_smoke_install_does_not_count_an_extra_publish() {
 
 #[test]
 #[serial]
+fn rehearsal_failure_distinguishes_attempted_packages_from_confirmed_uploads() {
+    let fixture = RehearsalFixture::new();
+    let result = fixture
+        .rehearse()
+        .arg("--quiet")
+        .env("SHIPPER_FAKE_EXIT_FOR_B", "9")
+        .assert()
+        .failure();
+    let report = String::from_utf8_lossy(&result.get_output().stdout);
+    assert!(
+        report.contains("rehearsal FAILED against 'rehearsal'"),
+        "{report}"
+    );
+    assert!(
+        report.contains("2/3 packages attempted, 1 confirmed visible."),
+        "{report}"
+    );
+    assert!(report.contains("crate-b@0.1.0"), "{report}");
+    assert_eq!(
+        fs::read_to_string(&fixture.calls).unwrap().lines().count(),
+        2
+    );
+    fixture.assert_no_live_effects();
+}
+
+#[test]
+#[serial]
+fn rehearsal_cannot_pass_when_cargo_skips_every_binary_and_exits_zero() {
+    let fixture = RehearsalFixture::new();
+    let smoke = ["--smoke-install", "crate-c"];
+    let output = fixture
+        .rehearse()
+        .args(smoke)
+        .env("SHIPPER_FAKE_INSTALL_EXIT", "0")
+        .assert()
+        .failure();
+    let report = String::from_utf8_lossy(&output.get_output().stdout);
+    assert!(
+        report.contains("3/3") && report.contains("no installed executable"),
+        "{report}"
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("rehearsal.json")).unwrap()).unwrap();
+    assert_eq!(receipt["passed"], false);
+    assert_eq!(receipt["packages_attempted"], 3);
+    assert_eq!(receipt["packages_published"], 3);
+    let events = read_events(&fixture.state.join("events.jsonl"));
+    for (kind, count) in [
+        ("RehearsalSmokeCheckStarted", 1),
+        ("RehearsalSmokeCheckFailed", 1),
+        ("RehearsalSmokeCheckSucceeded", 0),
+        ("RehearsalComplete", 1),
+    ] {
+        assert_eq!(
+            count_events_matching(&events, |e| event_type_matches(e, kind)),
+            count,
+            "{kind}"
+        );
+    }
+    assert_eq!(events.last().unwrap()["event_type"]["passed"], false);
+    fixture.publish().args(smoke).assert().failure();
+    fixture.publish().assert().failure();
+    fixture.assert_no_live_effects();
+    assert_eq!(
+        fs::read_to_string(&fixture.calls).unwrap().lines().count(),
+        4
+    );
+}
+
+#[test]
+#[serial]
+fn rehearsal_v2_receipt_alone_cannot_establish_an_install() {
+    let fixture = RehearsalFixture::new();
+    let smoke = ["--smoke-install", "crate-c"];
+    fixture.rehearse().args(smoke).assert().success();
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("rehearsal.json")).unwrap()).unwrap();
+    assert_eq!(receipt["schema_version"], "shipper.rehearsal.v2");
+    let journal = fixture.state.join("events.jsonl");
+    let saved = fixture.workspace.path().join("saved-journal");
+    fs::rename(&journal, &saved).unwrap();
+    let result = fixture.publish().args(smoke).assert().failure();
+    let reason = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        reason.contains("no matching smoke-install success"),
+        "{reason}"
+    );
+    fixture.assert_no_live_effects();
+    assert!(!journal.exists());
+    fs::rename(&saved, &journal).unwrap();
+    fixture.publish().args(smoke).assert().success();
+}
+
+#[test]
+#[serial]
+fn rehearsal_v1_journal_cannot_prove_an_executable_was_installed() {
+    let fixture = RehearsalFixture::new();
+    let smoke = ["--smoke-install", "crate-c"];
+    fixture.rehearse().args(smoke).assert().success();
+    let path = fixture.state.join("rehearsal.json");
+    let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["schema_version"] = serde_json::json!("shipper.rehearsal.v1");
+    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+    let result = fixture.publish().args(smoke).assert().failure();
+    let reason = String::from_utf8_lossy(&result.get_output().stderr);
+    assert!(
+        reason.contains("v1") && reason.contains("installed executable"),
+        "{reason}"
+    );
+    fixture.assert_no_live_effects();
+    // This is still a valid ordinary rehearsal, including its full journal.
+    fixture.publish().assert().success();
+}
+
+#[test]
+#[serial]
 fn rehearsal_gate_accepts_a_new_pass_after_a_failed_smoke_install() {
     let fixture = RehearsalFixture::new();
     let smoke = ["--smoke-install", "crate-c"];
@@ -820,10 +989,17 @@ fn rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times(
         .success();
     let calls = fs::read_to_string(&fixture.calls).unwrap();
     assert_eq!(calls.lines().count(), 4, "{calls}");
-    assert_eq!(
-        calls.lines().filter(|l| l.starts_with("install ")).count(),
-        1
+    let mut installs = calls.lines().filter(|l| l.starts_with("install "));
+    let install = installs.next().expect("one smoke install");
+    assert!(
+        install.starts_with("install crate-c --version=0.1.0 --root "),
+        "{install}"
     );
+    assert!(
+        install.ends_with(" --force --locked --registry rehearsal"),
+        "{install}"
+    );
+    assert_eq!(installs.next(), None);
 }
 
 #[test]
@@ -831,6 +1007,10 @@ fn rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times(
 fn rehearsal_gate_requires_the_matching_smoke_journal_but_accepts_a_standalone_v1_receipt() {
     let fixture = RehearsalFixture::new();
     fixture.rehearse().assert().success();
+    let path = fixture.state.join("rehearsal.json");
+    let mut receipt: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    receipt["schema_version"] = serde_json::json!("shipper.rehearsal.v1");
+    fs::write(&path, serde_json::to_vec(&receipt).unwrap()).unwrap();
     let journal = fixture.state.join("events.jsonl");
     let archive = fixture.workspace.path().join("saved-journal");
     fs::rename(&journal, archive).unwrap();

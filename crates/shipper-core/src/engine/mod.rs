@@ -842,6 +842,9 @@ pub struct RehearsalOutcome {
 /// Resolve the configured target and any requested install package before
 /// the first upload. Each successful upload gets a visibility check. An
 /// optional Cargo install runs only after all packages are visible.
+/// The install check requires an executable in a fresh install root.
+/// This API has no Cargo target metadata and cannot match a binary name
+/// or reject a library-only selection before staging uploads.
 ///
 /// This writes `events.jsonl` and a final `rehearsal.json`, leaving the
 /// publish projection alone. A failure may follow a real staging upload.
@@ -850,6 +853,15 @@ pub fn run_rehearsal(
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
+) -> Result<RehearsalOutcome> {
+    run_rehearsal_with_metadata(ws, opts, reporter, None)
+}
+
+pub(crate) fn run_rehearsal_with_metadata(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    reporter: &mut dyn Reporter,
+    metadata: Option<&cargo_metadata::Metadata>,
 ) -> Result<RehearsalOutcome> {
     require_supported_execution_encryption(opts.encryption.enabled)?;
     crate::ops::process::interruption::check()?;
@@ -908,6 +920,10 @@ pub fn run_rehearsal(
             format!("smoke-install target '{name}' is not in the rehearsal plan. Check the selected packages with `shipper plan` before uploading")
         })
     }).transpose()?;
+    let expected_binaries = metadata
+        .zip(smoke_package)
+        .map(|(metadata, package)| rehearsal::smoke_binaries(metadata, package))
+        .transpose()?;
     let workspace_root = &ws.workspace_root;
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
     validate_publish_cleanup_safety(&state_dir)?;
@@ -1051,7 +1067,7 @@ pub fn run_rehearsal(
         // `version_exists` â€” same mechanism live publish trusts.
         if !rehearsal_client.version_exists(&p.name, &p.version)? {
             let msg = format!(
-                "rehearsal: cargo publish succeeded but {pkg_label} is not visible on '{rehearsal_name}'"
+                "Cargo publish succeeded but {pkg_label} is not visible on '{rehearsal_name}'. Check staging before retrying"
             );
             reporter.error(&msg);
             event_log.record(PublishEvent {
@@ -1118,7 +1134,43 @@ pub fn run_rehearsal(
             None,
         )?;
 
-        if out.exit_code == 0 {
+        let failure = if out.exit_code != 0 {
+            Some((
+                format!("cargo exit {}", out.exit_code),
+                format!(
+                    "cargo install exited {} for {smoke_name}@{}. stderr tail:\n{}",
+                    out.exit_code, smoke_pkg.version, out.stderr_tail
+                ),
+            ))
+        } else {
+            rehearsal::verify_smoke_install(install_root.path(), expected_binaries.as_deref())
+                .err()
+                .map(|reason| {
+                    (
+                        reason.to_string(),
+                        format!(
+                            "cargo install exited 0 for {smoke_name}@{}, but {reason:#}",
+                            smoke_pkg.version
+                        ),
+                    )
+                })
+        };
+        if let Some((reason, message)) = failure {
+            reporter.error(&message);
+            event_log.record(PublishEvent {
+                timestamp: Utc::now(),
+                event_type: EventType::RehearsalSmokeCheckFailed {
+                    name: smoke_pkg.name.clone(),
+                    version: smoke_pkg.version.clone(),
+                    message,
+                },
+                package: format!("{smoke_name}@{}", smoke_pkg.version),
+            });
+            first_failure = Some(format!(
+                "smoke-install of {smoke_name}@{} failed: {reason}",
+                smoke_pkg.version
+            ));
+        } else {
             let duration_ms = smoke_start.elapsed().as_millis();
             event_log.record(PublishEvent {
                 timestamp: Utc::now(),
@@ -1133,25 +1185,6 @@ pub fn run_rehearsal(
                 "smoke-install OK for {smoke_name}@{}",
                 smoke_pkg.version
             ));
-        } else {
-            let msg = format!(
-                "cargo install exited {} for {smoke_name}@{}. stderr tail:\n{}",
-                out.exit_code, smoke_pkg.version, out.stderr_tail
-            );
-            reporter.error(&msg);
-            event_log.record(PublishEvent {
-                timestamp: Utc::now(),
-                event_type: EventType::RehearsalSmokeCheckFailed {
-                    name: smoke_pkg.name.clone(),
-                    version: smoke_pkg.version.clone(),
-                    message: msg.clone(),
-                },
-                package: format!("{smoke_name}@{}", smoke_pkg.version),
-            });
-            first_failure = Some(format!(
-                "smoke-install of {smoke_name}@{} failed: cargo exit {}",
-                smoke_pkg.version, out.exit_code
-            ));
         }
         event_log.write_to_file(&events_path)?;
         event_log.clear();
@@ -1162,8 +1195,7 @@ pub fn run_rehearsal(
         format!("rehearsed {packages_published} packages against '{rehearsal_name}' successfully")
     } else {
         format!(
-            "rehearsal stopped at {}/{}: {}",
-            packages_attempted,
+            "{packages_attempted}/{} packages attempted, {packages_published} confirmed visible. {}",
             ws.plan.packages.len(),
             first_failure.as_deref().unwrap_or("")
         )
@@ -1348,7 +1380,14 @@ mod tests {
         {
             fs::write(
                 bin_dir.join("cargo.cmd"),
-                "@echo off\r\nif not \"%SHIPPER_CARGO_ARGS_LOG%\"==\"\" echo %*>>\"%SHIPPER_CARGO_ARGS_LOG%\"\r\nif not \"%SHIPPER_CARGO_STDOUT%\"==\"\" echo %SHIPPER_CARGO_STDOUT%\r\nif not \"%SHIPPER_CARGO_STDERR%\"==\"\" echo %SHIPPER_CARGO_STDERR% 1>&2\r\nif \"%SHIPPER_CARGO_EXIT%\"==\"\" (exit /b 0) else (exit /b %SHIPPER_CARGO_EXIT%)\r\n",
+                "@echo off\r\nif not \"%SHIPPER_CARGO_ARGS_LOG%\"==\"\" echo %*>>\"%SHIPPER_CARGO_ARGS_LOG%\"\r\n\
+if \"%~1\"==\"install\" (\r\n\
+  if defined SHIPPER_SKIP_INSTALL_FILE exit /b 0\r\n\
+  if not \"%~4\"==\"--root\" exit /b 90\r\n\
+  mkdir \"%~5\\bin\" || exit /b 91\r\n\
+  echo fixture>\"%~5\\bin\\demo.exe\"\r\n\
+)\r\n\
+if not \"%SHIPPER_CARGO_STDOUT%\"==\"\" echo %SHIPPER_CARGO_STDOUT%\r\nif not \"%SHIPPER_CARGO_STDERR%\"==\"\" echo %SHIPPER_CARGO_STDERR% 1>&2\r\nif \"%SHIPPER_CARGO_EXIT%\"==\"\" (exit /b 0) else (exit /b %SHIPPER_CARGO_EXIT%)\r\n",
             )
             .expect("write fake cargo");
         }
@@ -1360,7 +1399,13 @@ mod tests {
             let path = bin_dir.join("cargo");
             fs::write(
                 &path,
-                "#!/usr/bin/env sh\nif [ -n \"$SHIPPER_CARGO_ARGS_LOG\" ]; then\n  echo \"$*\" >>\"$SHIPPER_CARGO_ARGS_LOG\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDERR\" ]; then\n  echo \"$SHIPPER_CARGO_STDERR\" >&2\nfi\nexit \"${SHIPPER_CARGO_EXIT:-0}\"\n",
+                "#!/usr/bin/env sh\nif [ -n \"$SHIPPER_CARGO_ARGS_LOG\" ]; then\n  echo \"$*\" >>\"$SHIPPER_CARGO_ARGS_LOG\"\nfi\n\
+if [ \"$1\" = install ]; then\n\
+  if [ -n \"$SHIPPER_SKIP_INSTALL_FILE\" ]; then exit 0; fi\n\
+  [ \"$4\" = --root ] || exit 90\n\
+  mkdir \"$5/bin\" && echo fixture > \"$5/bin/demo\" && chmod +x \"$5/bin/demo\" || exit 91\n\
+fi\n\
+if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDERR\" ]; then\n  echo \"$SHIPPER_CARGO_STDERR\" >&2\nfi\nexit \"${SHIPPER_CARGO_EXIT:-0}\"\n",
             )
             .expect("write fake cargo");
             let mut perms = fs::metadata(&path).expect("meta").permissions();
@@ -9431,11 +9476,20 @@ mod tests {
     }
 
     /// #97 PR 4 â€” smoke-install happy path. --smoke-install names a
-    /// crate in the plan; fake cargo returns 0 for the install call;
-    /// rehearsal emits smoke-check events and passes.
+    /// crate in the plan. Fake Cargo writes an executable and returns zero.
     #[test]
     #[serial]
     fn run_rehearsal_smoke_install_happy_path_emits_succeeded_event() {
+        check_rehearsal_smoke_output(true);
+    }
+
+    #[test]
+    #[serial]
+    fn run_rehearsal_smoke_install_requires_a_file_even_without_metadata() {
+        check_rehearsal_smoke_output(false);
+    }
+
+    fn check_rehearsal_smoke_output(installed: bool) {
         let td = tempdir().expect("tempdir");
         let install = td.path().join(".shipper/smoke-install");
         fs::create_dir_all(&install).unwrap();
@@ -9450,6 +9504,10 @@ mod tests {
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let mut env_vars = fake_program_env_vars(&bin);
+        env_vars.push((
+            "SHIPPER_SKIP_INSTALL_FILE",
+            (!installed).then(|| "1".to_string()),
+        ));
         env_vars.push(("SHIPPER_CARGO_ARGS_LOG", Some(log.display().to_string())));
         temp_env::with_vars(env_vars, || {
             let rehearsal_server = spawn_registry_server(
@@ -9472,7 +9530,7 @@ mod tests {
 
             let mut reporter = CollectingReporter::default();
             let outcome = run_rehearsal(&ws, &opts, &mut reporter).expect("rehearse");
-            assert!(outcome.passed, "outcome: {outcome:?}");
+            assert_eq!(outcome.passed, installed, "outcome: {outcome:?}");
             assert_eq!(fs::read(&prior).unwrap(), prior_bytes);
             // Verify guard bytes only after releasing the exclusive Windows range lock.
             owner.release().unwrap();
@@ -9497,8 +9555,14 @@ mod tests {
                 types.contains(&"rehearsal_smoke_check_started".to_string()),
                 "types: {types:?}"
             );
-            assert!(
+            assert_eq!(
                 types.contains(&"rehearsal_smoke_check_succeeded".to_string()),
+                installed,
+                "types: {types:?}"
+            );
+            assert_eq!(
+                types.contains(&"rehearsal_smoke_check_failed".to_string()),
+                !installed,
                 "types: {types:?}"
             );
             rehearsal_server.join();

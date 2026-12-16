@@ -131,7 +131,7 @@ pub mod auth {
     };
 }
 
-/// Unsupported read-only bridge used by the separately packaged Shipper CLI.
+/// Unsupported bridge for CLI observations, planning and rehearsal execution.
 ///
 /// This module is public because Rust crate privacy cannot span the
 /// `shipper-core` and `shipper-cli` package boundary. It is deliberately not

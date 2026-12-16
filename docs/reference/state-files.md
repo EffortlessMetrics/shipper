@@ -126,6 +126,7 @@ runs:
 | File | Authority | Purpose | When written | Format |
 |---|---|---|---|---|
 | `auth-evidence.json` | Auth evidence | Observed Trusted Publishing/fallback context without token values | Release workflow auth setup | JSON |
+| `rehearsal.json` | Latest staging result | A basic rehearsal can use v1 or v2. [Install proof](../how-to/rehearse-against-an-alt-registry.md#check-the-result) requires v2 and a matching journal. | At rehearsal completion | `shipper.rehearsal.v2` |
 | `reconciliation.json` | Ambiguity evidence | Registry-truth evidence for ambiguous publish outcomes | When ambiguous cargo output is reconciled | JSON |
 | `remediation-plan.json` | Remediation plan | Dry-run containment and fix-forward plan derived from a receipt | `shipper remediate --dry-run` | JSON |
 | `plan.txt` | Captured output | Plan JSON captured for workflow artifacts | Release workflow plan stage | Text containing JSON |

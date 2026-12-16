@@ -349,9 +349,13 @@ workspace discovery.
   package from staging after all uploads. Before starting, [configure the
   staging index](../how-to/rehearse-against-an-alt-registry.md#configure-the-two-targets)
   in Cargo home or the environment. This install ignores workspace Cargo
-  configuration. An unknown package stops the run before uploads.
-  On `publish` or `resume` the same option requires matching
-  install evidence in the latest rehearsal journal. It requires a rehearsal
+  configuration. Use the package name even when its executable has a
+  different name. The CLI stops before uploads if the package is absent
+  from the plan or has no binary target. Cargo must install at least one
+  matching executable. Shipper does not run it.
+  On `publish` or `resume` the same option requires a passing v2 rehearsal
+  receipt and matching install evidence in the latest journal. A v1
+  receipt can still establish a basic rehearsal. The option requires a rehearsal
   registry and conflicts with `--skip-rehearsal`. No live install runs.
 - `--skip-rehearsal` explicitly bypasses the receipt check. It does not create
   a passing receipt. The bypass warning goes to stderr in ordinary text mode.

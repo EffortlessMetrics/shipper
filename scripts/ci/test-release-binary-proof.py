@@ -450,17 +450,24 @@ cargo() {
             "ops::lock::ownership::tests::held_legacy_workspace_guard_refuses_other_workspace_even_with_force",
             "ops::lock::ownership::tests::canonical_registry_directory_does_not_hide_a_held_legacy_guard",
             "engine::tests::run_rehearsal_smoke_install_happy_path_emits_succeeded_event",
+            "engine::tests::run_rehearsal_smoke_install_requires_a_file_even_without_metadata",
+            "engine::rehearsal::tests::smoke_requires_an_installed_executable_and_matches_any_declared_binary",
         ]
         cli = [
             "clean_refuses_a_held_legacy_guard_beside_a_canonical_registry_directory",
             "clean_preserves_a_child_guard_across_refusal_and_success",
             "retained_admission::retained_admission_reports_refusal_without_consuming_the_checkpoint",
+            "rehearsal_refuses_library_smoke_target_before_claim_or_upload",
+            "rehearsal_cannot_pass_when_cargo_skips_every_binary_and_exits_zero",
+            "rehearsal_v2_receipt_alone_cannot_establish_an_install",
+            "rehearsal_v1_journal_cannot_prove_an_executable_was_installed",
+            "rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times",
         ]
         stub = r'''
 cargo() {
     case "$*" in
       "test --locked --offline -p shipper-core --lib -- --test-threads=1 --exact "*) printf '%s' "$CORE" ;;
-      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
+      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish --test e2e_rehearse -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
       *) return 95 ;;
     esac
     return "$STATUS"
