@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep inspect-events --follow and status --watch running when a journal write splits a UTF-8 character. Completed records with invalid text still stop both views.
+time: 2026-12-15T23:24:55.319824632-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

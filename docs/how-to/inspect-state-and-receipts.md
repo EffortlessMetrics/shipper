@@ -107,6 +107,14 @@ order. Use `--format json` to retain the recorded timestamp precision. See the
 [ordering contract](../INVARIANTS.md#event-order-and-wall-clock-time) for the
 distinct live and rebuilt state timestamp semantics.
 
+While a writer is active, `shipper inspect-events --follow` waits for the
+newline before printing each event. If a write stops partway through a UTF-8
+character, both follow mode and `shipper status --watch` keep showing the
+complete records and retry the last line. An invalid byte sequence in a
+completed line stops both views. If the writer has exited, run
+`shipper inspect-events` without `--follow` to check the saved journal.
+Preserve the original file if inspection fails.
+
 ### Count events by type
 
 ```bash

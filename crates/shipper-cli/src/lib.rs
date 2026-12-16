@@ -6246,6 +6246,18 @@ fn follow_authoritative_event_log(state_dir: &Path, format: &str) -> Result<()> 
     }
 }
 
+// A live write may end inside a UTF-8 character. Retry that whole record
+// on the next poll. A definite encoding error, even at EOF, is still fatal.
+fn live_event_text(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => {
+            let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            std::str::from_utf8(&bytes[..end])
+        }
+        result => result,
+    }
+}
+
 fn write_event_lines_since<W: Write>(
     events_path: &Path,
     offset: u64,
@@ -6262,18 +6274,23 @@ fn write_event_lines_since<W: Write>(
         .with_context(|| format!("failed to seek event log {}", events_path.display()))?;
 
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut bytes = Vec::new();
     loop {
-        line.clear();
+        bytes.clear();
         let line_start = next_offset;
         let read = reader
-            .read_line(&mut line)
+            .read_until(b'\n', &mut bytes)
             .with_context(|| format!("failed to read event log {}", events_path.display()))?;
         if read == 0 {
             break;
         }
+        let line = live_event_text(&bytes).with_context(|| {
+            format!(
+                "failed to decode event log {} at byte offset {line_start}",
+                events_path.display()
+            )
+        })?;
         if !line.ends_with('\n') {
-            next_offset = line_start;
             break;
         }
         next_offset += read as u64;
@@ -6869,8 +6886,10 @@ fn read_status_watch_events(events_path: &Path) -> Result<Vec<PublishEvent>> {
         return Ok(Vec::new());
     }
 
-    let content = std::fs::read_to_string(events_path)
+    let bytes = std::fs::read(events_path)
         .with_context(|| format!("failed to read event log {}", events_path.display()))?;
+    let content = live_event_text(&bytes)
+        .with_context(|| format!("failed to decode event log {}", events_path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
     let has_complete_tail = content.ends_with('\n');
     let mut events = Vec::new();
@@ -7816,6 +7835,7 @@ fn run_completion(shell: &Shell) -> Result<()> {
 mod tests {
     mod clean_lock_ownership;
     mod cleanup_incomplete;
+    mod live_event_text;
 
     use std::fs;
 
