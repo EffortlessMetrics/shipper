@@ -18,7 +18,7 @@ categories = ["command-line-utilities", "development-tools", "development-tools:
 #     -> shipper-cli           CLI adapter (clap, subcommands, output)
 #          -> shipper-core     engine (plan, preflight, publish, resume)
 #
-# The `shipper` binary is a three-line forward to `shipper_cli::run()`.
+# The `shipper` binary calls `shipper_cli::run_process()`.
 # The library target re-exports `shipper-core`'s public surface so the
 # historical `shipper::engine`, `shipper::plan`, etc. paths keep
 # resolving for callers that depend on the product name.
@@ -35,6 +35,11 @@ cli = ["dep:shipper-cli"]
 [[bin]]
 name = "shipper"
 path = "src/bin/shipper.rs"
+required-features = ["cli"]
+
+# These tests launch the same binary. Library-only builds omit both.
+[[test]]
+name = "facade_cli"
 required-features = ["cli"]
 
 [dependencies]

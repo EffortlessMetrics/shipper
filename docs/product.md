@@ -16,15 +16,15 @@ The full audience definition lives in [../MISSION.md](../MISSION.md#audience).
 
 ## Product shape
 
-Shipper ships as three crates with distinct roles:
+Three crates define the product interface.
 
 | Crate | Role | What it owns |
 |---|---|---|
-| **`shipper`** | Install face | The `shipper` binary (3-line forwarder), plus a curated library re-export of `shipper-core` for drivers that prefer the product name. This is the user-facing facade package and the stable `cargo install shipper --locked` handle. |
-| **`shipper-cli`** | CLI adapter | `clap` parsing, subcommand dispatch, help text, progress rendering. Exposes `pub fn run() -> anyhow::Result<()>` as the embedding entry point. |
+| **`shipper`** | Install face | Install with `cargo install shipper --locked`. The binary calls `shipper_cli::run_process()` and forwards its exit code. The library re-exports selected `shipper-core` modules. |
+| **`shipper-cli`** | CLI adapter | Clap parsing, dispatch, help and progress. [CLI wrappers](release/0.5.0-migration.md#propagate-the-return-code-in-cli-wrappers) call `run()`, propagate its `ExitCode` and use `report_error()` on failure. |
 | **`shipper-core`** | Engine library | Plan, preflight, publish, resume, reconcile, rehearsal, remediate, state/events/receipts. **No CLI dependencies.** This is the stable embedding surface for IDP plugins, dashboards, and automation. |
 
-All 13 workspace crates publish to crates.io on the same train. Engine internals (`shipper-types`, `shipper-registry`, `shipper-cargo-failure`, `shipper-retry`, `shipper-sparse-index`, `shipper-output-sanitizer`, `shipper-config`, `shipper-duration`, `shipper-encrypt`, `shipper-webhook`) live as peer library crates. See [structure.md](structure.md) for the full crate map and module layout.
+The 13 publishable crates share one release version. The workspace also contains the private `xtask` tool. Engine internals (`shipper-types`, `shipper-registry`, `shipper-cargo-failure`, `shipper-retry`, `shipper-sparse-index`, `shipper-output-sanitizer`, `shipper-config`, `shipper-duration`, `shipper-encrypt`, `shipper-webhook`) live as peer library crates. See [structure.md](structure.md) for the full crate map and module layout.
 
 ## What Shipper does today
 

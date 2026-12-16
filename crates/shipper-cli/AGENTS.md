@@ -8,8 +8,8 @@ This file provides agent-specific guidance for working in crate shipper-cli.
 
 - Crate: shipper-cli
 - Path: crates/shipper-cli
-- Workspace root: repository root for the current checkout; use repo-relative paths from this file
-- Primary entry: src/lib.rs (`run()`); `src/main.rs` is the thin binary shim
+- Use the current checkout root for workspace commands.
+- `src/lib.rs` owns `run()` and `run_process()`. The binary in `src/main.rs` calls `run_process()` and forwards the exit code.
 
 ## Useful commands
 

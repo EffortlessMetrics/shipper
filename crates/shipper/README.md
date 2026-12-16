@@ -33,40 +33,54 @@ From a checkout, exercise the same facade with:
 cargo run -p shipper -- --help
 ```
 
-## First useful path
+## Preview a release
+
+Start in the workspace root. Use the installed version's `--help` to check
+which options it supports. These commands show the destination, package
+versions and dependency order without uploading anything.
 
 ```bash
-shipper doctor      # diagnose workspace, auth, and registry posture
-shipper plan        # preview the dependency-ordered graph
-shipper preflight   # assess readiness as PROVEN / NOT PROVEN / FAILED
-shipper publish     # publish missing versions and retain evidence
-
-shipper status          # registry-aware status
-shipper inspect-events  # chronological event detail
-shipper inspect-receipt # summarized retained evidence
-shipper resume          # continue from agreeing retained evidence
+shipper --version
+shipper plan
 ```
 
-The 0.5.0 candidate also adds `shipper status --durable`, a local,
-registry-bypassing view that refuses to call a run resumable when evidence or
-liveness is inconclusive. Use `shipper --help` and
-`shipper <command> --help` as the canonical command surface.
+When reporting a problem with 0.5, include the output of
+`shipper --version --verbose`. It adds the CLI source commit when known,
+the build profile and the Rust compiler version.
+
+Check the registry and the publishable and skipped packages against your
+release decision. For automation, `shipper plan --format json` prints the
+plan to stdout. Save it explicitly if you need it for review.
+
+### Check readiness in 0.5
+
+Start from a clean commit with `/.shipper/` ignored by Git. Keep any existing
+release evidence. Run `shipper doctor` to check your setup, then
+`shipper preflight --preflight-only` for a standalone assessment. This
+keeps the assessment's events separate from the publication journal.
+
+**Read the verdict even on exit code 0.** Stop on `FAILED` or `NOT PROVEN`.
+If the result is `PROVEN`, rehearse and get explicit release approval before
+following the [publishing guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/how-to/publish-missing-workspace-crates.md).
+Running `shipper publish` can permanently add versions to the registry.
+
+### Inspect an interrupted run
+
+Preserve the state directory and use the release binary. Check
+`shipper inspect-events` and, if a receipt exists, `shipper inspect-receipt`.
+In 0.5, `shipper status --durable` checks retained evidence without querying
+live publication status. Cargo may still fetch dependencies during workspace
+discovery. Use `shipper resume` only when the evidence agrees and the
+reported next action recommends it. Stop if the result is inconclusive.
 
 ## Facade ownership
 
-`shipper` is the user-facing package: the binary most operators install and a
-curated product-name library surface. It wraps:
+The `shipper` binary calls `shipper_cli::run_process()` and propagates the
+exit code. [`shipper-cli`](https://crates.io/crates/shipper-cli) handles
+argument parsing, command dispatch, terminal output and process signals.
 
-- a small binary that forwards to `shipper_cli::run()`;
-- curated re-exports of engine modules for product-name embedders;
-- install-facing documentation.
-
-The sibling crates own the implementation seams:
-
-- [`shipper-cli`](https://crates.io/crates/shipper-cli) owns Clap parsing,
-  command dispatch, rendering, and exit behavior;
-- [`shipper-core`](https://crates.io/crates/shipper-core) owns the reusable
-  engine without CLI dependencies.
+[`shipper-core`](https://crates.io/crates/shipper-core) provides the engine
+without CLI dependencies.
 
 Most library consumers should use `shipper-core` or the curated `shipper`
 re-exports. Direct `shipper-cli` use is for specialized command embedding.

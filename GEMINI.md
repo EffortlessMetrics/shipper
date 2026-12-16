@@ -17,8 +17,8 @@
 - **Main Technologies:** Rust (Edition 2024), `clap` (CLI), `anyhow` (Error Handling), `serde` (Serialization), `tokio` (Async - though much of the current logic is sync with thread sleeps), `chrono` (Time).
 - **Architecture (three-crate product shape, #95):**
     - **`crates/shipper-core` (Engine):** Library only, no CLI deps. Owns planning, preflight, engine execution, registry interaction, state/receipts/events, remediation primitives. Stable embedding surface.
-    - **`crates/shipper-cli` (CLI adapter):** Owns `clap` parsing, subcommand dispatch, help text, progress rendering. Exposes `pub fn run()`.
-    - **`crates/shipper` (Install face):** 3-line binary forwarding to `shipper_cli::run()`; library re-exports a curated subset of `shipper-core`. This is what users `cargo install`.
+    - **`crates/shipper-cli` (CLI adapter):** Owns `clap` parsing, subcommand dispatch, help text, progress rendering. Wrappers call `run()` and propagate its `ExitCode`.
+    - **`crates/shipper` (Install face):** The installed binary calls `shipper_cli::run_process()`. The library re-exports a curated subset of `shipper-core`.
 
 ## Building and Running
 
@@ -62,11 +62,11 @@
     - `runtime/`: Error classification, policy, environment fingerprinting.
     - `types.rs`: Shared data structures (re-exports `shipper-types`).
 - `crates/shipper-cli/src/`:
-    - `lib.rs`: `pub fn run()` — argparse + subcommand dispatch.
-    - `main.rs`: 3-line wrapper over `shipper_cli::run()`.
+    - `lib.rs` handles Clap parsing and dispatch in `run()`.
+    - `main.rs`: calls `shipper_cli::run_process()`.
     - `output/`: Progress bars, formatting.
 - `crates/shipper/src/`:
     - `lib.rs`: Curated re-export of `shipper-core`.
-    - `bin/shipper.rs`: 3-line wrapper over `shipper_cli::run()`.
+    - `bin/shipper.rs`: calls `shipper_cli::run_process()`.
 - `templates/`: Example CI/CD configurations (GitHub/GitLab).
 - `fuzz/`: Fuzzing targets for robust state loading and token resolution.

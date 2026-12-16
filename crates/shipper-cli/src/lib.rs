@@ -12,19 +12,21 @@
 //! shipper (install façade) -> shipper-cli (this crate) -> shipper-core (engine)
 //! ```
 //!
-//! The `shipper` binary on crates.io is a three-line wrapper that
-//! calls [`run`]. This crate also ships its own `shipper-cli` binary,
-//! another three-line wrapper over [`run`], for callers that want the
-//! adapter crate installed directly (`cargo install shipper-cli`) or
-//! for workspace-local development.
+//! The `shipper` and `shipper-cli` binaries call [`run_process`] to install
+//! process-level termination handling, then report errors with [`report_error`].
+//! Install `shipper` for normal use.
 //!
 //! ## Embedding
 //!
-//! Most callers should use the `shipper` CLI directly. If you need to
-//! embed the exact CLI surface in another Rust program — for example,
-//! a wrapper that invokes `shipper` with extra preflight steps — call
-//! [`run`]. For programmatic use without a `clap` dependency, depend
-//! on [`shipper_core`](https://crates.io/crates/shipper-core) instead.
+//! Call [`run`] when your wrapper owns signal handling. It reads the process
+//! arguments. Propagate its exit code and render failures with [`report_error`].
+//! Clap may exit the process for help or usage errors. Use [`shipper_core`]
+//! to drive the engine directly without parsing process arguments.
+
+// Compile the wrapper shipped on the crate page without running its CLI.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
@@ -52,26 +54,10 @@ mod containment;
 mod doctor;
 mod output;
 mod status_durable;
+mod version;
 
 use crate::output::outcome::{ActionKind, OperatorAction};
 use crate::output::progress::ProgressReporter;
-
-/// Extra build metadata shown by `shipper --version --verbose`.
-///
-/// Format:
-/// ```text
-/// commit: abc1234
-/// build:  release
-/// rustc:  rustc 1.92.0 (... )
-/// ```
-const RICH_VERSION_DETAILS: &str = concat!(
-    "commit: ",
-    env!("SHIPPER_GIT_SHA"),
-    "\nbuild:  ",
-    env!("SHIPPER_BUILD_PROFILE"),
-    "\nrustc:  ",
-    env!("SHIPPER_RUSTC_VERSION"),
-);
 
 #[derive(Parser, Debug)]
 #[command(name = "shipper", version, disable_version_flag = true)]
@@ -2318,7 +2304,7 @@ pub fn run() -> Result<std::process::ExitCode> {
     let mut cli = Cli::from_arg_matches(&matches)?;
 
     if cli.version {
-        print_version(cli.verbose);
+        version::print_version(cli.verbose).context("failed to write version output")?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -3817,13 +3803,6 @@ fn print_first_run_guidance() -> std::io::Result<()> {
         "Run `shipper --help` for every command, or `shipper <command> --help` for one.\n",
     );
     std::io::stderr().lock().write_all(GUIDANCE.as_bytes())
-}
-
-fn print_version(verbose: bool) {
-    println!("shipper {}", env!("CARGO_PKG_VERSION"));
-    if verbose {
-        println!("{RICH_VERSION_DETAILS}");
-    }
 }
 
 #[derive(Debug, Serialize)]

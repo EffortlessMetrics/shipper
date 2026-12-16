@@ -54,11 +54,13 @@ shipper (install face)
        -> shipper-core (engine; stable embedding surface)
 ```
 
-- Users install the `shipper` facade package; it carries the `shipper` binary, which forwards to `shipper_cli::run()`. Public registry installs use `cargo install shipper --locked`; local checkout install smoke uses `cargo install --path crates/shipper --locked`.
+- Install the `shipper` binary with `cargo install shipper --locked`. Test a checkout with `cargo install --path crates/shipper --locked`.
+- Both binaries call `shipper_cli::run_process()`. [CLI wrappers](release/0.5.0-migration.md#propagate-the-return-code-in-cli-wrappers) that own signal handling call `shipper_cli::run()` and propagate its exit code.
 - Embedders add `shipper-core` to their `Cargo.toml` — no `clap`, no `indicatif`, no progress rendering pulled into their dep graph.
 - The `shipper` library surface re-exports a curated subset of `shipper-core` (`engine`, `plan`, `types`, `config`, `state`, `store`) for drivers that prefer the product name. Engine internals reach through `shipper-core` directly.
 
-All 13 workspace crates are published to crates.io. There is no separate "workspace-internal" tier — when a concern needs ownership, it lives as a module inside an owner crate (see [architecture.md](architecture.md)).
+The workspace contains 13 publishable crates and the private `xtask` tool.
+See [architecture.md](architecture.md) for module ownership.
 
 ## `crates/shipper-core` module map
 
@@ -109,8 +111,11 @@ contract is exercised by the #153 corpus in
 
 ```
 crates/shipper-cli/src/
-├── lib.rs                # pub fn run() — argparse, subcommand dispatch
-├── main.rs               # 3-line wrapper: shipper_cli::run()
+├── lib.rs                # Clap parsing and dispatch in run()
+├── ci.rs                 # Generated CI recipes
+├── process_signals.rs    # Termination handling for run_process()
+├── version.rs            # Version and source information
+├── main.rs               # Calls shipper_cli::run_process()
 └── output/               # Human output: progress bars, snapshots, formatting
     └── progress/         # Terminal progress rendering
 ```
@@ -122,7 +127,7 @@ crates/shipper/
 ├── src/
 │   ├── lib.rs            # Curated re-export of shipper-core
 │   └── bin/
-│       └── shipper.rs    # 3-line wrapper: shipper_cli::run()
+│       └── shipper.rs    # Calls shipper_cli::run_process()
 ├── README.md             # Product landing page
 └── tests/                # Integration tests exercising the façade
 ```

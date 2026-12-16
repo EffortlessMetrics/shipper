@@ -229,13 +229,14 @@ success. Check the exit status and the `PackageYanked` events in
 
 | Command | Inputs and output | What to check next | Executable coverage in `shipper-cli` |
 |---|---|---|---|
+| `--version` | No workspace or state. Plain text on stdout even with `--quiet` or `--format json`. | [Include build details](#check-the-installed-version) when reporting a problem. | `e2e_expanded version_output` |
 | `doctor` | Tools, configuration and registry probes. Text or JSON. | Resolve missing prerequisites. An owners lookup alone cannot prove publish authority. | `e2e_doctor` |
 | `rehearse` | A distinct configured target. Real uploads, a text result and `rehearsal.json`. | Check the selected endpoint, event and rehearsal result before any live run. | `e2e_rehearse` |
 | `inspect-events` | Plaintext journal and audit files. Text labels or JSON Lines. | Check the exit status for completeness and consult the journal for publish history. | `e2e_expanded retained_inspection` |
 | `inspect-receipt` | A plaintext receipt. Text or one JSON object. | Compare the result and package rows with the journal. A missing receipt cannot rule out an upload. | `e2e_expanded retained_inspection` |
 | `clean` | Inactive state directory and its immediate subdirectories. Prints the file actions in text or JSON. | Archive evidence first. `--keep-receipt` also keeps reconciliation. Any current rehearsal receipt becomes history. An active guard, incomplete cleanup or linked evidence file blocks removal. | `e2e_resume clean_cleanup_incomplete` |
 | `config init`, `config validate` | A local path. Text confirmation, silent success with `-q`. | Use a new output path, then validate the same file. No checkout required. | `e2e_expanded config` |
-| `completion`, `ci` | A shell or CI provider. The script or YAML goes to stdout even in quiet mode. | Review the generated output before installing it. Redirect to a new file to avoid replacing an existing one. | `e2e_expanded completion`, `bdd_publish template` |
+| `completion`, `ci` | A shell or CI provider. The script or YAML goes to stdout even in quiet mode. | Review the generated output before installing it. Redirect to a new file to avoid replacing an existing one. | `e2e_expanded completion`, `e2e_publish ci_providers`, `e2e_publish ci_github_actions` |
 | `plan-yank`, `fix-forward` | A receipt and workspace. Print review text or JSON without registry changes. | Compare the target, order and versions. A suggested `-next` version is a placeholder. | `e2e_expanded containment_help_examples` |
 | `remediate --dry-run` | A receipt, package, version and reason. Writes `remediation-plan.json` and prints text or JSON. | Review that exact file in the selected state directory. | `e2e_expanded remediate_dry_run` |
 | `yank`, `remediate --execute-plan` | One registry, exclusive state ownership and approval from the operator. Text only. | A nonzero exit can follow a registry change. Reconcile `events.jsonl` and remote facts before acting. | `e2e_expanded containment_context` |
@@ -258,6 +259,18 @@ Both commands return exit code `1` on a failed stdout write, including a
 closed pipe or a full destination. The error goes to stderr even with
 `--quiet`. Treat any partial output as incomplete. `inspect-receipt` adds
 status colors only on a terminal and honors a nonempty `NO_COLOR`.
+
+## Check the installed version
+
+Use `shipper --version` for the package version on one line.
+`shipper --version --verbose` also prints the CLI source commit, build
+profile and Rust compiler version. A checkout build uses the local Git
+revision. A packaged build uses the short commit recorded by Cargo when
+available. Incomplete, dirty or unreadable package metadata yields
+`unknown`, even if the crate lives inside another Git repository.
+These details help reproduce a problem. They do not verify a release.
+If stdout cannot accept the version output, the command reports the write
+error on stderr and exits with code 1.
 
 ## Most-used flags
 

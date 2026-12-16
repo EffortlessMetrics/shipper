@@ -6,8 +6,8 @@ This file provides agent-specific guidance for working in crate shipper-cli.
 
 - Crate: shipper-cli
 - Path: crates/shipper-cli
-- Workspace root: h:\Code\Rust\shipper
-- Primary entry: src/main.rs
+- Use the current checkout root for workspace commands.
+- `src/lib.rs` owns `run()` and `run_process()`. The binary in `src/main.rs` calls `run_process()` and forwards the exit code.
 
 ## Useful commands
 

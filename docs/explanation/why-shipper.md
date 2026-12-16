@@ -90,10 +90,9 @@ shipper
        -> shipper-core
 ```
 
-`shipper` is the install face and product-name facade. Users install it with
-the `shipper` install facade; its binary forwards to `shipper_cli::run()`.
-Public registry installs use `cargo install shipper --locked`; release
-operators can pin an exact version when reproducibility matters.
+Install the public `shipper` package with `cargo install shipper --locked`.
+For reproducible installs, pin an exact published version. The binary calls
+`shipper_cli::run_process()` and propagates the exit code.
 Its library re-exports a curated subset of `shipper-core` for callers that want
 the product name without depending on every engine crate directly.
 
