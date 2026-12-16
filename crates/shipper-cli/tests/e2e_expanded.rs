@@ -317,9 +317,9 @@ fn normalize_tempdir_stderr(raw: &str, tempdir: &Path) -> String {
     )
 }
 
-fn normalize_preflight_stderr(raw: &str, workspace: &Path) -> String {
+fn normalize_evidence_stderr(raw: &str, workspace: &Path) -> String {
     // Match the whole workspace before the generic formatter splits paths on
-    // whitespace. A hint pointing at a different workspace must still fail.
+    // whitespace. A path pointing at a different state directory must still fail.
     let stderr = normalize_tempdir_stderr(raw, workspace);
     assert!(stderr.contains("<TMPDIR>/.shipper"), "{stderr}");
     normalize_output(&stderr)
@@ -3544,7 +3544,7 @@ fn resume_no_state_file_exit_code() {
 #[test]
 #[serial_test::serial]
 fn resume_corrupted_state_file_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
     let state_dir = td.path().join(".shipper");
     fs::create_dir_all(&state_dir).expect("mkdir");
@@ -3563,7 +3563,7 @@ fn resume_corrupted_state_file_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "resume_corrupted_state_file",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -3571,7 +3571,7 @@ fn resume_corrupted_state_file_snapshot() {
 #[test]
 #[serial_test::serial]
 fn resume_empty_state_file_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
     let state_dir = td.path().join(".shipper");
     fs::create_dir_all(&state_dir).expect("mkdir");
@@ -3590,7 +3590,7 @@ fn resume_empty_state_file_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "resume_empty_state_file",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -3622,7 +3622,7 @@ fn preflight_non_git_directory_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_non_git_directory",
-        normalize_preflight_stderr(&stderr, td.path())
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -5160,7 +5160,7 @@ fn preflight_json_format_non_git_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_json_format_non_git",
-        normalize_preflight_stderr(&stderr, td.path())
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 

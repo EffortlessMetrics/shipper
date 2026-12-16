@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -1095,10 +1096,10 @@ class SourceIdentityProof(unittest.TestCase):
     def test_raw_other_source_bytes_cannot_be_hidden_by_clean_filter(self):
         # Git diff HEAD succeeds because the filter restores the committed
         # source bytes. The actual working file must still be rejected.
-        cleaner = self.repo / ".git" / "clean-mask.sh"
+        cleaner = self.repo / ".git" / "clean mask.sh"
         cleaner.write_text('#!/bin/sh\nprintf "approved\\n"\n', encoding="utf-8")
         cleaner.chmod(0o755)
-        self.git(self.repo, "config", "filter.mask.clean", str(cleaner))
+        self.git(self.repo, "config", "filter.mask.clean", shlex.quote(str(cleaner)))
         (self.repo / ".git" / "info" / "attributes").write_text(
             "source.txt filter=mask\n", encoding="utf-8"
         )
