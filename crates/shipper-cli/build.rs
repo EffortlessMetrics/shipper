@@ -18,7 +18,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
+    // A shared target can retain another worktree's absolute Git paths.
+    // Give Cargo an absolute input inside this checkout, resolved at run
+    // time because Cargo can reuse the build script executable too.
+    let script = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("build.rs");
+    println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo::rustc-check-cfg=cfg(shipper_packaged)");
 
     // Both Cargo markers are required to skip checkout-only tests. Even one

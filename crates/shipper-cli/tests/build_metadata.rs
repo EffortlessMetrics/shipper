@@ -2,13 +2,14 @@
 //! vendored as tracked source inside an unrelated project.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 #[path = "support/git_fixture.rs"]
 mod git_fixture;
 use git_fixture::{REPOSITORY_ENV, git};
 
-fn commit(root: &std::path::Path) {
+fn commit(root: &Path) {
     git(
         root,
         &[
@@ -96,11 +97,7 @@ fn archive_markers_never_borrow_a_vendor_revision() {
     }
 }
 
-#[test]
-#[serial_test::serial]
-fn checkout_build_reuses_unchanged_sources_and_follows_packed_branches() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn init_checkout(root: &Path) {
     fs::create_dir(root.join("src")).unwrap();
     fs::write(root.join("build.rs"), include_bytes!("../build.rs")).unwrap();
     fs::write(
@@ -115,33 +112,61 @@ fn checkout_build_reuses_unchanged_sources_and_follows_packed_branches() {
     .unwrap();
     git(root, &["init", "-q"]);
     git(root, &["add", "-f", "build.rs", "Cargo.toml", "src"]);
-    let check = || {
-        let expected = git(root, &["rev-parse", "--short", "HEAD"]);
-        for repeat in [false, true] {
-            let output = fixture_command(env!("CARGO"))
-                .current_dir(root)
-                .args(["run", "--offline", "--message-format=json"])
-                .env("CARGO_TARGET_DIR", root.join("target"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            assert_eq!(stdout.lines().last(), Some(expected.as_str()), "{stdout}");
-            if repeat {
-                let binary = stdout
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .find(|item| item["executable"].is_string())
-                    .expect("Cargo must report the binary");
-                assert_eq!(binary["fresh"], true, "{stdout}");
-            }
-        }
-    };
+    commit(root);
+}
 
-    commit(root);
-    check();
+fn check_build(root: &Path, target: &Path) {
+    let expected = git(root, &["rev-parse", "--short", "HEAD"]);
+    for repeat in [false, true] {
+        let output = fixture_command(env!("CARGO"))
+            .current_dir(root)
+            .args(["run", "--offline", "--message-format=json"])
+            .env("CARGO_TARGET_DIR", target)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(stdout.lines().last(), Some(expected.as_str()), "{stdout}");
+        if repeat {
+            let binary = stdout
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|item| item["executable"].is_string())
+                .expect("Cargo must report the binary");
+            assert_eq!(binary["fresh"], true, "{stdout}");
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn checkout_build_reuses_unchanged_sources_and_follows_packed_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = root.join("target");
+    init_checkout(root);
+    check_build(root, &target);
     git(root, &["pack-refs", "--all", "--prune"]);
-    check();
+    check_build(root, &target);
     commit(root);
-    check();
+    check_build(root, &target);
+}
+
+#[test]
+#[serial_test::serial]
+fn shared_target_follows_the_worktree_being_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = root.join("target");
+    init_checkout(root);
+    // Use distinct commits with identical files. Create all three linked
+    // worktrees first so no source is newer than the shared cache. A third
+    // checkout catches a path baked into the first build script executable.
+    for name in ["first", "second", "third"] {
+        commit(root);
+        git(root, &["worktree", "add", "-q", "--detach", name, "HEAD"]);
+    }
+    for name in ["first", "second", "third", "first"] {
+        check_build(&root.join(name), &target);
+    }
 }
