@@ -25,7 +25,7 @@ impl Drop for WorkerPermit {
 
 pub(crate) fn spawn_bounded(worker: impl FnOnce(WorkerPermit) + Send + 'static) -> bool {
     if WORKERS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
             (n < MAX_WORKERS).then_some(n + 1)
         })
         .is_err()
