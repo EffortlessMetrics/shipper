@@ -1912,15 +1912,23 @@ mod tests {
         assert!(json.contains("\"publish\":[\"custom-registry\"]"));
     }
 
-    // Keep one smoke test for the actual checkout. The serial lock prevents
-    // a concurrent credentials fixture from swapping Cargo's home or PATH.
+    // Cargo runs this test from the package directory in both the checkout
+    // and the standalone .crate. Only the checkout includes the CLI facade.
+    // Serialize with fixtures that temporarily replace Cargo's home or PATH.
     #[test]
     #[serial]
     fn workspace_metadata_loads_current_workspace() {
         let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let members = workspace_member_names(&metadata);
-        assert!(members.iter().any(|name| name == "shipper"));
-        assert!(members.iter().any(|name| name == "shipper-core"));
+        let current = metadata
+            .workspace_members()
+            .into_iter()
+            .find(|package| package.name.as_str() == env!("CARGO_PKG_NAME"))
+            .expect("the tested crate must be a workspace member");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(
+            current.manifest_path.as_std_path().canonicalize().unwrap(),
+            manifest.canonicalize().unwrap()
+        );
         assert!(metadata.workspace_root().join("Cargo.toml").is_file());
     }
 
