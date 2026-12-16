@@ -58,6 +58,63 @@ fn default_toml_template_is_loadable_via_file_api() {
 }
 
 #[test]
+#[serial_test::serial]
+fn parse_errors_locate_the_problem_without_echoing_settings() {
+    let td = tempdir().unwrap();
+    let path = td.path().join(".shipper.toml");
+    for (source, location, hint) in [
+        (
+            "# private\r\n[webhook]\r\nurl = \"https://example.org/PRIVATE_URL\r\n",
+            "line 3, column 39",
+            "closing",
+        ),
+        (
+            "[webhook]\nurl = \"\"\nwebhook_type = \"PRIVATE_CHOICE\"\n",
+            "line 3, column 16",
+            "spelling",
+        ),
+        (
+            "webhook = { url = \"🌐\", timeout_secs = \"PRIVATE_TIMEOUT\" }",
+            "line 1, column 39",
+            "integer",
+        ),
+        (
+            "[retry]\nbase_delay = \"2PRIVATE_UNIT\"\n",
+            "line 2, column 14",
+            "duration",
+        ),
+        (
+            "[flags]\nallow_dirty = \"PRIVATE_FLAG\"\n",
+            "line 2, column 15",
+            "true or false",
+        ),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        for load in [
+            ShipperConfig::load_from_file,
+            ShipperConfig::load_from_file_for_diagnostics,
+            ShipperConfig::load_from_file_without_value_validation,
+        ] {
+            let error = load(&path).expect_err("must reject invalid TOML");
+            let report = format!("{error:#}");
+            assert!(report.contains(".shipper.toml"));
+            for rendered in [
+                report.clone(),
+                format!("{error:?}"),
+                format!("{error:#?}"),
+                error.root_cause().to_string(),
+            ] {
+                assert!(!rendered.contains("PRIVATE_"));
+            }
+            assert!(error.downcast_ref::<toml::de::Error>().is_none());
+            assert!(report.contains(location), "{report}");
+            assert!(report.contains(hint), "{report}");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    }
+}
+
+#[test]
 fn build_runtime_options_can_merge_cli_and_file_defaults_without_panic() {
     let config = ShipperConfig::default();
     let overrides = shipper_config::CliOverrides {

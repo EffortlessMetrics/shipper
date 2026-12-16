@@ -394,6 +394,34 @@ fn config_validate_invalid_toml_fails() {
 
 #[test]
 #[serial_test::serial]
+fn config_validate_points_to_the_error_without_printing_the_webhook_table() {
+    let td = tempdir().expect("tempdir");
+    let path = td.path().join(".shipper.toml");
+    fs::write(
+        &path,
+        r#"# Check the type on the next line
+webhook = { url = "https://example.org/ENDPOINT_MARKER", secret = "SIGNING_MARKER", webhook_type = "VALUE_MARKER" }
+"#,
+    )
+    .unwrap();
+
+    for quiet in [false, true] {
+        let mut command = shipper_cmd();
+        command.current_dir(td.path()).args(["config", "validate"]);
+        if quiet {
+            command.arg("--quiet");
+        }
+        let result = command.assert().code(1).stdout("");
+        let report = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(report.contains(".shipper.toml"));
+        assert!(report.contains("TOML parse error at line 2, column "));
+        assert!(!report.contains("_MARKER"));
+        assert!(report.contains("spelling"));
+    }
+}
+
+#[test]
+#[serial_test::serial]
 fn config_validate_missing_file_fails() {
     let td = tempdir().expect("tempdir");
     let missing = td.path().join("nonexistent.toml");

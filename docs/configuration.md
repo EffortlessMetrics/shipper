@@ -50,6 +50,11 @@ while retaining failures on stderr. Validation checks TOML, the schema version
 and supported value constraints. Some unrecognized keys are ignored. A valid
 file alone cannot establish registry access, credentials or release readiness.
 
+If parsing fails, open the file at the reported line and column. For an
+inline table, check each key and value on that line. Shipper leaves the
+source line and rejected value out of TOML errors because a single line
+can include a private URL or signing secret. Keep the original file private.
+
 ## Using a Configuration File
 
 Workspace commands discover `.shipper.toml` next to the workspace's root

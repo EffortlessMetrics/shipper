@@ -57,6 +57,7 @@ pub mod runtime;
 
 mod retry_support;
 mod runtime_options;
+mod toml_error;
 
 pub use retry_support::{validate_jitter, validate_per_error_config};
 
@@ -624,7 +625,10 @@ impl ShipperConfig {
         }
     }
 
-    /// Load configuration from a specific file path
+    /// Load configuration from a specific file path.
+    ///
+    /// TOML errors include the location when available. The diagnostic omits
+    /// the source line and rejected value, which can contain credentials.
     pub fn load_from_file(path: &Path) -> Result<Self> {
         Self::load_from_file_with_validation(path, true)
     }
@@ -654,6 +658,7 @@ impl ShipperConfig {
             .with_context(|| format!("Failed to read config file: {}", path.display()))?;
 
         let config: ShipperConfig = toml::from_str(&content)
+            .map_err(|error| toml_error::diagnostic(&content, error))
             .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
 
         // Config decoding is not forward-compatible by default: a future
