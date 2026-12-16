@@ -141,6 +141,48 @@ fn package_names(report: &Value) -> Vec<&str> {
         .collect()
 }
 
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn unavailable_workspace_config_never_falls_back_to_the_public_registry() {
+    use std::os::unix::fs::symlink;
+
+    for destination in ["missing.toml", ".shipper.toml"] {
+        let fixture = Fixture::new();
+        let link = fixture.root().join(".shipper.toml");
+        fixture.config("https://private.example/api");
+        fs::rename(&link, fixture.root().join("settings.toml")).unwrap();
+        symlink(destination, &link).unwrap();
+
+        let server = LocalRegistry::new(&fixture, "crates-io");
+        for command in ["plan", "preflight", "publish", "resume"] {
+            let mut cmd = fixture.command();
+            cmd.args(["--manifest-path", "private-only/Cargo.toml", "--quiet"]);
+            if command != "plan" {
+                cmd.args(["--allow-loopback", "--api-base", &server.api]);
+            }
+            cmd.arg(command)
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(predicates::str::contains(".shipper.toml"));
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new(destination));
+            fixture.assert_no_execution();
+            server.assert_no_requests();
+        }
+
+        let plan = json(
+            fixture
+                .command()
+                .args(["plan", "--config", "settings.toml"]),
+        );
+        assert_eq!(plan["registry"]["name"], "private-reg");
+        assert_eq!(package_names(&plan), ["common", "private-only"]);
+        fixture.assert_no_execution();
+        server.assert_no_requests();
+    }
+}
+
 #[test]
 #[serial_test::serial]
 fn config_and_flags_plan_the_same_private_selection_and_existing_id_contract() {

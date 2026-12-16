@@ -584,13 +584,10 @@ fn default_max_delay() -> Duration {
 impl ShipperConfig {
     /// Load configuration from workspace root by searching for .shipper.toml
     ///
-    /// Returns `Ok(None)` if no config file exists.
+    /// Returns `Ok(None)` only when the entry is absent. A broken link or
+    /// unreadable file must not silently select the default registry.
     pub fn load_from_workspace(workspace_root: &Path) -> Result<Option<Self>> {
-        let config_path = workspace_root.join(".shipper.toml");
-        if !config_path.exists() {
-            return Ok(None);
-        }
-        Self::load_from_file(&config_path).map(Some)
+        Self::load_from_workspace_with_validation(workspace_root, true)
     }
 
     /// Load a workspace configuration for diagnostic reporting without
@@ -607,11 +604,22 @@ impl ShipperConfig {
     pub fn load_from_workspace_without_value_validation(
         workspace_root: &Path,
     ) -> Result<Option<Self>> {
-        let config_path = workspace_root.join(".shipper.toml");
-        if !config_path.exists() {
-            return Ok(None);
+        Self::load_from_workspace_with_validation(workspace_root, false)
+    }
+
+    fn load_from_workspace_with_validation(
+        workspace_root: &Path,
+        validate_values: bool,
+    ) -> Result<Option<Self>> {
+        let path = workspace_root.join(".shipper.toml");
+        // Inspect the entry itself. The file loader follows a link only after
+        // we know a configuration was supplied, so any read failure is fatal.
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => Self::load_from_file_with_validation(&path, validate_values).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("Failed to inspect config file: {}", path.display())),
         }
-        Self::load_from_file_without_value_validation(&config_path).map(Some)
     }
 
     /// Load configuration from a specific file path

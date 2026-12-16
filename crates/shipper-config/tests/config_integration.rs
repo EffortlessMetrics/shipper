@@ -69,3 +69,44 @@ fn build_runtime_options_can_merge_cli_and_file_defaults_without_panic() {
     assert_eq!(options.output_lines, 99);
     assert!(!options.no_verify);
 }
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn workspace_loaders_follow_valid_links_and_reject_dangling_links() {
+    use std::os::unix::fs::symlink;
+
+    let td = tempdir().unwrap();
+    let root = td.path();
+    let link = root.join(".shipper.toml");
+    let loaders = [
+        ShipperConfig::load_from_workspace,
+        ShipperConfig::load_from_workspace_for_diagnostics,
+        ShipperConfig::load_from_workspace_without_value_validation,
+    ];
+    for load in loaders {
+        assert!(load(root).unwrap().is_none());
+    }
+
+    symlink("settings.toml", &link).unwrap();
+    for load in loaders {
+        let error = load(root).unwrap_err();
+        assert!(format!("{error:#}").contains(".shipper.toml"));
+    }
+    std::fs::write(root.join("settings.toml"), "[output]\nlines = 19\n").unwrap();
+    for load in loaders {
+        assert_eq!(load(root).unwrap().unwrap().output.lines, 19);
+        // A regular file in place of the root prevents even inspecting the entry.
+        let error = load(&root.join("settings.toml")).unwrap_err();
+        assert!(format!("{error:#}").contains("Failed to inspect config file"));
+    }
+    std::fs::write(root.join("settings.toml"), "[output]\nlines = 0\n").unwrap();
+    assert!(ShipperConfig::load_from_workspace(root).is_err());
+    for load in &loaders[1..] {
+        assert_eq!(load(root).unwrap().unwrap().output.lines, 0);
+    }
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        Path::new("settings.toml")
+    );
+}
