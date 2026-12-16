@@ -1,5 +1,5 @@
 kind: fixed
-body: Refuse filters that cannot narrow cleanup or containment. Build incident plans from the matching release checkout and registry, verify receipt versions and any recorded commit, and show affected versions in review order. Remove package and API overrides from affected scripts and select the intended state directory before cleanup.
+body: Cleanup and containment reject package and API overrides with exit 2. Match the receipt's versions, registry and any recorded commit when planning. Before cleanup, archive the inactive directory and select it with `--state-dir`.
 time: 2026-12-15T20:25:00Z
 custom:
   Audience: Operators

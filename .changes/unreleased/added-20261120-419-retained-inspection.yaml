@@ -1,5 +1,5 @@
 kind: added
-body: Inspect retained events and receipts from an absolute state directory without Cargo or the source checkout. Archive inspection reports unavailable workspace correlation and grants no permission to rerun. Broken journal and preflight sidecar links report their paths before retained events are displayed. A malformed event reports the file and line without echoing the record. Check the exit status because a damaged later log can leave earlier complete logs on stdout.
+body: Inspect archived events and receipts with an absolute `--state-dir` without Cargo or a checkout. Check the exit code for partial output. Malformed events report the file and line. Inspection alone cannot authorize a retry.
 time: 2026-11-20T00:00:00Z
 custom:
   Audience: Operators
