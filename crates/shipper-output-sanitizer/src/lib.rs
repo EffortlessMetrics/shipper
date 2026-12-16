@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Output sanitization helpers for cargo command logs and evidence payloads.
 
 /// Strip ANSI escape sequences (CSI/OSC/etc.) from a string.

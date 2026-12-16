@@ -1,8 +1,10 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Registry API client for shipper.
 //!
 //! This crate provides API clients for interacting with crate registries
 //! like crates.io, supporting version existence checks, sparse-index visibility
-//! polling, ownership verification, and readiness backoff loops.
+//! polling, public owners queries and readiness backoff loops.
 //!
 //! # Modules
 //!
@@ -17,13 +19,19 @@
 //!
 //! # Example
 //!
+//! This example uses `shipper-registry` and `shipper-types` and makes an HTTP request.
+//!
 //! ```no_run
 //! use shipper_registry::RegistryClient;
 //! use shipper_types::Registry;
 //!
-//! let registry = Registry::crates_io();
-//! let client = RegistryClient::new(registry).expect("client");
-//! let visible = client.version_exists("serde", "1.0.0").unwrap_or(false);
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let client = RegistryClient::new(Registry::crates_io())?;
+//!     // Preserve request errors. An unavailable registry cannot prove absence.
+//!     let visible = client.version_exists("serde", "1.0.0")?;
+//!     println!("Version visible: {visible}");
+//!     Ok(())
+//! }
 //! ```
 
 pub mod context;

@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! State file encryption using AES-256-GCM with PBKDF2 key derivation.
 //!
 //! This crate provides transparent encryption and decryption of sensitive data using
@@ -208,7 +210,7 @@ impl fmt::Display for StateEncryption {
 /// * `passphrase` - The passphrase to derive the encryption key from
 ///
 /// # Returns
-/// Base64-encoded encrypted data with format: salt || nonce || ciphertext
+/// Base64 text containing the v2 header, salt, nonce and authenticated ciphertext.
 ///
 /// # Example
 ///

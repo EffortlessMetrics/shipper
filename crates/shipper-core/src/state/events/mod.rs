@@ -29,26 +29,44 @@
 //!
 //! # Examples
 //!
-//! ## Append events and persist
-//! ```ignore
-//! use chrono::Utc;
-//! use shipper::state::events::{EventLog, events_path};
-//! use shipper_types::{EventType, PublishEvent};
-//! use std::path::Path;
+//! ## Inspect an event in memory
+//!
+//! ```rust
+//! use shipper_core::state::events::EventLog;
+//! use shipper_core::types::{EventType, PublishEvent};
 //!
 //! let mut log = EventLog::new();
-//! let event = PublishEvent {
-//!     timestamp: Utc::now(),
+//! log.record(PublishEvent {
+//!     timestamp: std::time::SystemTime::now().into(),
 //!     event_type: EventType::PackageStarted {
-//!         name: "my-crate".to_string(),
-//!         version: "1.0.0".to_string(),
+//!         name: "demo".into(),
+//!         version: "1.0.0".into(),
 //!     },
-//!     package: "my-crate@1.0.0".to_string(),
-//! };
+//!     package: "demo@1.0.0".into(),
+//! });
+//! assert_eq!(log.events_for_package("demo@1.0.0").len(), 1);
+//! assert!(log.events_for_package("demo@1.0.1").is_empty());
+//! ```
 //!
-//! log.record(event);
-//! let path = events_path(Path::new(".shipper"));
-//! log.write_to_file(&path).expect("write events");
+//! ## Persist a pending batch
+//!
+//! A writer with exclusive access can append its pending events. A log read
+//! from disk already contains recorded history. Writing that history again
+//! would duplicate events. Clear a pending batch only after a successful write.
+//! An error can leave appended bytes, so preserve the evidence for inspection.
+//!
+//! ```no_run
+//! use shipper_core::state::events::{EventLog, events_path};
+//! use std::path::Path;
+//!
+//! fn append_batch(
+//!     pending: &mut EventLog,
+//!     state_dir: &Path,
+//! ) -> Result<(), Box<dyn std::error::Error>> {
+//!     pending.write_to_file(&events_path(state_dir))?;
+//!     pending.clear();
+//!     Ok(())
+//! }
 //! ```
 
 use std::fs::{self, File, OpenOptions};

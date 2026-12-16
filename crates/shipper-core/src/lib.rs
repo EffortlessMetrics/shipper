@@ -2,9 +2,10 @@
 //!
 //! A reliability layer around `cargo publish` for Rust workspaces — library only.
 //!
-//! `shipper-core` provides deterministic, resumable crate publishing with
-//! comprehensive safety checks and evidence collection. It makes `cargo publish`
-//! safe to start and safe to re-run for multi-crate workspaces.
+//! `shipper-core` plans a publish in dependency order, checks readiness and
+//! records evidence as it works. After an interruption, keep the state
+//! directory intact. An upload can succeed before Cargo reports an error.
+//! Resolve uncertain registry results before retrying.
 //!
 //! This crate contains **no CLI code**. The `shipper` CLI lives in the
 //! [`shipper-cli`](https://crates.io/crates/shipper-cli) crate, and the
@@ -17,7 +18,8 @@
 //! - **Deterministic ordering** — Crates publish in a reproducible order based on the
 //!   dependency graph, ensuring dependencies are always published before dependents.
 //! - **Preflight verification** — Catch issues before publishing: git cleanliness,
-//!   registry reachability, dry-run compilation, version existence, and ownership checks.
+//!   registry reachability, dry-run compilation, version existence and public
+//!   owners queries. A successful owners query cannot prove publish authority.
 //! - **Readiness verification** — Confirm crates are visible on the registry after
 //!   publishing, with configurable polling and backoff strategies.
 //! - **Resumable execution** — Interrupted publishes can be resumed from where they
@@ -26,8 +28,8 @@
 //!   publish operation, including attempt counts, durations, and error classifications.
 //! - **Parallel publishing** — Independent crates can be published concurrently for
 //!   faster workspace releases (opt-in via [`types::ParallelConfig`]).
-//! - **Multiple authentication methods** — Supports token-based authentication and
-//!   GitHub Trusted Publishing.
+//! - **Authentication evidence** — Distinguish detected credentials from
+//!   evidence of a successful upload.
 //!
 //! ## Pipeline
 //!
@@ -36,36 +38,52 @@
 //! 1. [`plan::build_plan`] reads the workspace via `cargo_metadata`, filters
 //!    publishable crates, and topologically sorts them.
 //! 2. [`engine::run_preflight`] validates git cleanliness, registry
-//!    reachability, dry-run, version existence, and optional ownership.
+//!    reachability, dry-run, version existence and optional owners queries.
 //! 3. [`engine::run_publish`] executes the plan with retry/backoff,
 //!    verifying registry visibility after each crate.
-//! 4. [`engine::run_resume`] reloads persisted state and continues from
-//!    the first pending or failed package.
+//! 4. [`engine::run_resume`] checks retained state against the plan and target
+//!    and continues eligible work. Uploaded packages still need verification.
 //!
-//! ## Example
+//! ## Inspect a plan without publishing
 //!
-//! ```ignore
-//! use std::path::PathBuf;
-//! use shipper_core::{plan, engine, types};
+//! This example chooses crates.io explicitly and uses built-in defaults.
+//! Planning invokes Cargo metadata, which may resolve dependencies and write
+//! a lockfile. It does not upload packages.
 //!
-//! // Build a publish plan from the workspace
-//! let spec = types::ReleaseSpec {
-//!     manifest_path: PathBuf::from("Cargo.toml"),
-//!     registry: types::Registry::crates_io(),
-//!     selected_packages: None,
-//! };
-//! let workspace = plan::build_plan(&spec)?;
+//! ```no_run
+//! use shipper_core::config::ShipperConfig;
+//! use shipper_core::plan::build_plan;
+//! use shipper_core::types::{Registry, ReleaseSpec};
 //!
-//! // Configure runtime options (all fields must be provided)
-//! let opts = types::RuntimeOptions { /* ... */ };
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let workspace = build_plan(&ReleaseSpec {
+//!         manifest_path: "Cargo.toml".into(),
+//!         registry: Registry::crates_io(),
+//!         selected_packages: None,
+//!     })?;
+//!     let config = ShipperConfig::default();
+//!     config.validate()?;
+//!     let options = config.build_runtime_options(Default::default());
+//!     println!("Plan ID: {}", workspace.plan.plan_id);
+//!     println!("Attempt limit per package: {}", options.max_attempts);
+//!     for package in &workspace.plan.packages {
+//!         println!("{}@{}", package.name, package.version);
+//!     }
+//!     Ok(())
+//! }
 //! ```
+//!
+//! If your driver uses a project file, load it with
+//! [`config::ShipperConfig::load_from_workspace`] and choose the intended registry
+//! before building the plan. Keep that target consistent across preflight,
+//! publish and resume.
 //!
 //! ## Key Types
 //!
 //! - `ReleaseSpec` — Input specification (manifest path, registry, package filter)
 //! - `ReleasePlan` — Deterministic, SHA256-identified publish plan
 //! - `RuntimeOptions` — All runtime knobs (retry, readiness, policy, etc.)
-//! - `Receipt` — Audit receipt with evidence for each published crate
+//! - `Receipt` — Evidence for packages covered by this invocation
 //! - `PreflightReport` — Preflight assessment with finishability verdict
 //! - `PublishPolicy` — Policy presets for safety vs. speed tradeoffs
 //!
@@ -80,7 +98,7 @@
 //! - [`registry`] — Registry API and sparse-index client
 //! - [`state`] — Layer 3 persistence: state, events, receipts
 //! - [`git`] — Git operations (cleanliness check, context capture)
-//! - [`lock`] — Distributed lock to prevent concurrent publishes
+//! - [`lock`] — Local filesystem guard for cooperating Shipper processes
 //! - [`store`] — `StateStore` trait for pluggable persistence backends
 //! - [`cargo`] — Workspace metadata via `cargo_metadata`
 //! - [`cargo_failure`] — Cargo publish failure classification heuristics
@@ -103,9 +121,7 @@ pub(crate) mod ops;
 /// Token resolution: `CARGO_REGISTRY_TOKEN` → `CARGO_REGISTRIES_<NAME>_TOKEN`
 /// → `$CARGO_HOME/credentials.toml`.
 ///
-/// Facade re-exporting the crate-private `ops::auth` module so external
-/// consumers keep using `shipper::auth::*` after the `shipper-auth`
-/// microcrate absorption.
+/// Use `shipper_core::auth` to access these helpers from a driver.
 pub mod auth {
     pub use crate::ops::auth::{
         AuthInfo, CARGO_HOME_ENV, CARGO_REGISTRIES_TOKEN_PREFIX, CARGO_REGISTRY_TOKEN_ENV,
@@ -123,11 +139,7 @@ pub mod auth {
 #[doc(hidden)]
 pub mod cli_bridge;
 
-/// Workspace metadata and publish execution via cargo.
-///
-/// Absorbed from the former `shipper-cargo` microcrate into
-/// [`crate::ops::cargo`]. The historical public path `shipper::cargo`
-/// is preserved for backward compatibility.
+/// Workspace metadata and publish execution via Cargo.
 pub use crate::ops::cargo;
 
 /// Configuration file (`.shipper.toml`) loading and merging.
@@ -139,12 +151,7 @@ pub mod engine;
 /// Git operations (cleanliness check, context capture).
 pub mod git;
 
-/// Distributed lock to prevent concurrent publishes.
-///
-/// Re-export of [`crate::ops::lock`] (absorbed from the `shipper-lock`
-/// microcrate during the decrating effort — see
-/// `docs/decrating-plan.md` §6 Phase 2). The historical public path
-/// `shipper::lock` is preserved for backward compatibility.
+/// Local filesystem guard for cooperating processes sharing a state directory.
 pub use crate::ops::lock;
 
 /// Workspace analysis and topological plan generation.

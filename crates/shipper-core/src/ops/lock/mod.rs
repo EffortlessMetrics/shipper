@@ -14,21 +14,24 @@
 //!
 //! # Example
 //!
-//! ```
+//! Acquire directly. [`LockFile::is_locked`] checks advisory metadata and
+//! cannot establish ownership. The engine manages its own guards during
+//! publication. This example is for a separate local operation.
+//!
+//! ```no_run
 //! use shipper_core::lock::LockFile;
 //! use std::path::Path;
 //!
-//! # fn example() -> anyhow::Result<()> {
-//! // Acquire a lock
-//! let lock = LockFile::acquire(Path::new(".shipper"), None)?;
-//!
-//! // Check if locked
-//! assert!(LockFile::is_locked(Path::new(".shipper"), None)?);
-//!
-//! // Lock is automatically released when dropped
-//! drop(lock);
-//! # Ok(())
-//! # }
+//! fn with_guard(
+//!     state_dir: &Path,
+//!     work: impl FnOnce(),
+//! ) -> Result<(), Box<dyn std::error::Error>> {
+//!     let lock = LockFile::acquire(state_dir, None)?;
+//!     work();
+//!     // Explicit release reports errors. Drop is best effort.
+//!     lock.release()?;
+//!     Ok(())
+//! }
 //! ```
 
 use std::fs;

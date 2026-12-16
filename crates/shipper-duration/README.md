@@ -1,32 +1,30 @@
 # shipper-duration
 
-# shipper-duration
+Parse human time spans for a CLI and share the same duration codec across
+Shipper configuration and retained evidence.
 
-Duration parsing and serde codecs for human-readable time values.
+## Parse a time span
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+```rust
+use shipper_duration::parse_duration;
+use std::time::Duration;
 
-## License
-
-MIT OR Apache-2.0
-
-
-## Purpose
-
-Duration parsing and serde codecs for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Development commands
-
-```bash
-cargo check -p shipper-duration
-cargo test -p shipper-duration
-cargo test -p shipper-duration --all-features
-cargo fmt -p shipper-duration
-cargo clippy -p shipper-duration --all-targets --all-features -- -D warnings
+let delay = parse_duration("1m 250ms").expect("duration with units");
+assert_eq!(delay, Duration::from_millis(60_250));
+assert!(parse_duration("later").is_err());
 ```
 
-## Contributing
+When deriving Serde types, use `shipper_duration::deserialize_duration`
+with `deserialize_with` and `shipper_duration::serialize_duration` with
+`serialize_with`. The decoder accepts a string with units or an unsigned
+integer **in milliseconds**. The encoder writes whole milliseconds,
+so sub-millisecond precision is lost. Use values representable as a
+`u64` count of milliseconds when round-tripping.
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-duration` to check the crate and its
+documentation examples.
+
+Licensed under MIT OR Apache-2.0.

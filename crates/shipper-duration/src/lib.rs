@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Duration parsing and serde codecs for shipper.
 //!
 //! This crate centralizes duration handling so CLI parsing and config/state

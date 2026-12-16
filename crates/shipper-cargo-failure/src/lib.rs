@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Cargo publish failure classification.
 //!
 //! This crate isolates error classification heuristics used by shipper's

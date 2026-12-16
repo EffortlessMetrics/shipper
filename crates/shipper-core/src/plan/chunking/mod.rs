@@ -1,30 +1,18 @@
 //! Chunking helpers for bounded-size parallel work batches.
 //!
-//! This crate isolates the "split work list by max concurrency" concern from the
-//! parallel publish engine so it can be validated and fuzzed independently.
+//! The scheduler uses this internal helper to limit work within a level.
 
 mod partition;
 mod size;
 
 /// Split a list of items into contiguous chunks bounded by `max_concurrent`.
 ///
-/// - `max_concurrent <= 0` is treated as `1`.
+/// - `max_concurrent == 0` is treated as `1`.
 /// - Empty input returns an empty list of chunks.
 /// - Item order is preserved across chunks.
 ///
-/// # Examples
-///
-/// ```ignore
-/// use shipper::plan::chunking::chunk_by_max_concurrent;
-///
-/// let items = vec!["a", "b", "c", "d", "e"];
-/// let chunks = chunk_by_max_concurrent(&items, 2);
-/// assert_eq!(chunks, vec![vec!["a", "b"], vec!["c", "d"], vec!["e"]]);
-///
-/// // Empty input returns no chunks
-/// let empty: Vec<i32> = vec![];
-/// assert!(chunk_by_max_concurrent(&empty, 3).is_empty());
-/// ```
+/// For example, a concurrency limit of two splits `[a, b, c, d, e]` into
+/// `[a, b]`, `[c, d]` and `[e]`.
 pub fn chunk_by_max_concurrent<T: Clone>(items: &[T], max_concurrent: usize) -> Vec<Vec<T>> {
     let batch_size = size::normalized_batch_size(max_concurrent);
     partition::contiguous_chunks(items, batch_size)

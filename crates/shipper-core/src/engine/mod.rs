@@ -397,7 +397,8 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 
 /// Run preflight verification checks before publishing.
 ///
-/// This is the backward-compatible read-only entry point for embedders.
+/// This entry point leaves the caller's plan unchanged. It can run Cargo,
+/// query the registry and write preflight evidence.
 /// Call [`run_preflight_in_place`] if you want preflight to stamp the detected
 /// [`crate::types::PublishRegime`] onto each `PlannedPackage` for a subsequent
 /// publish in the same process.
@@ -407,7 +408,7 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 /// - Registry reachability
 /// - Dry-run compilation verification
 /// - Version existence check (skip already-published versions)
-/// - Ownership verification (optional, based on policy)
+/// - Public owners query (optional, based on policy)
 ///
 /// # Arguments
 ///
@@ -424,13 +425,28 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 ///
 /// # Example
 ///
-/// ```ignore
-/// let ws = plan::build_plan(&spec)?;
-/// let opts = types::RuntimeOptions { /* ... */ };
-/// let mut reporter = MyReporter::default();
-/// let report = engine::run_preflight(&ws, &opts, &mut reporter)?;
-/// println!("Finishability: {:?}", report.finishability);
+/// ```no_run
+/// use shipper_core::engine::{Reporter, run_preflight};
+/// use shipper_core::types::{Finishability, PlannedWorkspace, PreflightReport, RuntimeOptions};
+///
+/// fn assess(
+///     workspace: &PlannedWorkspace,
+///     options: &RuntimeOptions,
+///     reporter: &mut dyn Reporter,
+/// ) -> Result<PreflightReport, Box<dyn std::error::Error>> {
+///     let report = run_preflight(workspace, options, reporter)?;
+///     match report.finishability {
+///         Finishability::Proven => println!("Preflight passed under the selected policy"),
+///         Finishability::NotProven => println!("Inspect skipped checks and missing evidence"),
+///         Finishability::Failed => println!("Resolve the reported blockers"),
+///     }
+///     Ok(report)
+/// }
 /// ```
+///
+/// Inspect the report even when the call returns `Ok`. A successful public
+/// owners query does not establish the caller's authority to publish.
+///
 /// With no retained execution, append to `events.jsonl`. Otherwise,
 /// keep this assessment in a session sidecar. Equivalent to
 /// `run_preflight_with_options(ws, opts, reporter, Default::default())`.
@@ -671,8 +687,8 @@ fn run_publish_with_state_requirement(
 /// This function loads existing state from the state directory and continues
 /// publishing from where it left off. It handles:
 /// - Packages that were never attempted (Pending)
-/// - Packages that failed and should be retried
-/// - Packages that were uploaded but not verified (Uploaded)
+/// - Failed packages eligible for retry within the remaining budget
+/// - Uploaded packages that still need verification (Uploaded)
 /// - Already-successful packages (Published/Skipped) - skipped automatically
 ///
 /// # Arguments
@@ -683,7 +699,9 @@ fn run_publish_with_state_requirement(
 ///
 /// # Returns
 ///
-/// Returns a [`Receipt`] similar to [`run_publish`].
+/// Returns a [`Receipt`] similar to [`run_publish`]. Its package list can
+/// cover only part of the plan. Use [`run_resume_with_state`] for the
+/// full-plan state verified with this receipt.
 ///
 /// # Error Handling
 ///
@@ -695,12 +713,23 @@ fn run_publish_with_state_requirement(
 ///
 /// # Example
 ///
-/// ```ignore
-/// let mut ws = plan::build_plan(&spec)?;
-/// let opts = types::RuntimeOptions { /* ... */ };
-/// let mut reporter = MyReporter::default();
-/// let receipt = engine::run_resume(&ws, &opts, &mut reporter)?;
-/// println!("Published {} packages", receipt.packages.len());
+/// Resume can upload packages. Supply the original target, package selection
+/// and state directory after checking the retained evidence.
+///
+/// ```no_run
+/// use shipper_core::engine::{Reporter, run_resume};
+/// use shipper_core::types::{PlannedWorkspace, Receipt, RuntimeOptions};
+///
+/// fn resume(
+///     workspace: &PlannedWorkspace,
+///     options: &RuntimeOptions,
+///     reporter: &mut dyn Reporter,
+/// ) -> Result<Receipt, Box<dyn std::error::Error>> {
+///     let receipt = run_resume(workspace, options, reporter)?;
+///     println!("Execution result: {:?}", receipt.execution_result);
+///     println!("Packages in this receipt: {}", receipt.packages.len());
+///     Ok(receipt)
+/// }
 /// ```
 pub fn run_resume(
     ws: &PlannedWorkspace,
