@@ -114,6 +114,8 @@ fn per_error_cli_refuses_class_configuration_before_effects() -> Result<()> {
                             "--max-attempts",
                             "9",
                         ])
+                        .env("CARGO_HOME", directory.path().join("cargo-home"))
+                        .env("CARGO_NET_OFFLINE", "true")
                         .env("PATH", &new_path)
                         .env("REAL_CARGO", &real_cargo)
                         .env("SHIPPER_CARGO_BIN", &fake_cargo)
@@ -207,6 +209,8 @@ fn invalid_jitter_never_starts_publication_or_changes_evidence() -> Result<()> {
                 .arg("--state-dir")
                 .arg(evidence)
                 .arg(format!("--retry-jitter={flag}"))
+                .env("CARGO_HOME", root.join("cargo-home"))
+                .env("CARGO_NET_OFFLINE", "true")
                 .env("PATH", &path)
                 .env("REAL_CARGO", &real_cargo)
                 .env("SHIPPER_CARGO_BIN", &fake_cargo)
@@ -268,6 +272,8 @@ fn per_error_omitted_and_empty_keep_global_cli_retry_budget() -> Result<()> {
                     "--verify-mode",
                     "none",
                 ])
+                .env("CARGO_HOME", directory.path().join("cargo-home"))
+                .env("CARGO_NET_OFFLINE", "true")
                 .env("PATH", &new_path)
                 .env("REAL_CARGO", &real_cargo)
                 .env("SHIPPER_CARGO_BIN", &fake_cargo)
