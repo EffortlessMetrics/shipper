@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -12,7 +11,12 @@ use shipper_core::state::rebuild::{StateRebuildOptions, rebuild_state_from_event
 
 #[path = "journey/fixture.rs"]
 mod fixture;
+#[path = "journey/preflight.rs"]
+mod preflight;
+#[path = "journey/refusals.rs"]
+mod refusals;
 use fixture::{Registry, checkout, evidence, setup};
+use refusals::{check_refusal, refusal_controls};
 
 const PACKAGES: [&str; 3] = ["z-base", "mid", "a-app"];
 const FIRST: &str = "publish -p z-base --registry journey";
@@ -71,7 +75,15 @@ fn first_contact(cli: &Registry, source: &Path) -> Result<String> {
         ensure!(human.contains(&format!("{}. {name}@0.1.0", index + 1)));
     }
 
-    let args = ["preflight", "--preflight-only"];
+    let args = [
+        "--policy",
+        "fast",
+        "--verify-mode",
+        "none",
+        "--skip-ownership-check",
+        "preflight",
+        "--preflight-only",
+    ];
     let assessment = cli.json(source, &args)?;
     let human = cli.text(source, &args)?;
     ensure!(
@@ -97,6 +109,7 @@ fn first_contact(cli: &Registry, source: &Path) -> Result<String> {
         cli.uploads()?.is_empty(),
         "a read-only step tried to publish"
     );
+    preflight::check(cli, source, id)?;
     Ok(id.into())
 }
 
@@ -169,10 +182,13 @@ fn live_checkpoint(cli: &Registry, source: &Path, id: &str) -> Result<()> {
                 "package_attempted",
                 "package_output",
                 "package_uploaded",
-                "readiness_started"
+                "readiness_started",
+                "readiness_poll_scheduled"
             ],
         "{lifecycle:?}"
     );
+    let scheduled = events.last().context("first visibility probe")?;
+    ensure!(scheduled["event_type"]["attempt"] == 1);
     ensure!(ordered_events(&events, "execution_finished").is_empty());
     ensure!(!state_dir.join("receipt.json").exists() && cli.uploads()? == [FIRST]);
     durable(cli, source, id, "live", "status", false)?;
@@ -181,12 +197,27 @@ fn live_checkpoint(cli: &Registry, source: &Path, id: &str) -> Result<()> {
     let reads = cli.observations();
     let refusal: Value = serde_json::from_str(&cli.refusal(source, &["publish"], true)?)?;
     ensure!(refusal["category"] == "state_conflict" && refusal["safe_to_rerun"]["value"] == false);
-    ensure!(
-        cli.refusal(source, &["resume"], true)?
-            .contains("publish admission was refused")
-    );
+    let refusal = cli.refusal(source, &["resume"], true)?;
+    check_refusal(
+        &refusal,
+        &state_dir,
+        "state_conflict",
+        "inspect_events",
+        "publish admission was refused",
+    )?;
     ensure!(cli.observations() == reads && evidence(&state_dir)? == before);
-    let audit = cli.json(source, &["preflight", "--preflight-only"])?;
+    let audit = cli.json(
+        source,
+        &[
+            "--policy",
+            "fast",
+            "--verify-mode",
+            "none",
+            "--skip-ownership-check",
+            "preflight",
+            "--preflight-only",
+        ],
+    )?;
     ensure!(
         audit["plan_id"] == id
             && audit["finishability"] == "not_proven"
@@ -212,94 +243,65 @@ fn live_checkpoint(cli: &Registry, source: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-// Refusal controls use disposable copies. A broken continuation cannot
-// consume the source evidence needed for the eventual successful recovery.
-fn refusal_controls(cli: &Registry, root: &Path, commit: &str) -> Result<()> {
-    let reads = cli.observations();
-    for (name, args, expected) in [
-        (
-            "wrong-plan",
-            &["--package", "z-base", "resume"][..],
-            "does not match current plan_id",
-        ),
-        ("bad-counter", &["resume"][..], "attempt count drift"),
-    ] {
-        let broken = checkout(root, name, commit)?;
-        if name == "bad-counter" {
-            let state = broken.join(".shipper/state.json");
-            let mut corrupt = json_file(&state)?;
-            ensure!(corrupt["packages"]["mid@0.1.0"]["attempts"] == 0);
-            corrupt["packages"]["mid@0.1.0"]["attempts"] = 8.into();
-            fs::write(&state, serde_json::to_vec(&corrupt)?)?;
-        }
-        let before = evidence(&broken.join(".shipper"))?;
-        for json in [true, false] {
-            let failure = cli.refusal(&broken, args, json)?;
-            ensure!(failure.contains(expected), "{name} produced {failure}");
-        }
-        // Taking the OS guard in a new checkout can create an empty, keyed
-        // sidecar. It must not change any predecessor bytes or claim ownership.
-        let mut after = evidence(&broken.join(".shipper"))?;
-        for (path, bytes) in before {
-            ensure!(
-                after.remove(&path) == Some(bytes),
-                "refusal changed {path:?}"
-            );
-        }
-        ensure!(after.len() <= 1 && cli.observations() == reads);
-        for (path, bytes) in after {
-            let key = path
-                .to_str()
-                .and_then(|name| name.strip_prefix("lock_"))
-                .and_then(|name| name.strip_suffix(".guard"))
-                .context("unexpected new evidence")?;
-            ensure!(
-                bytes.is_empty() && key.len() == 16 && key.bytes().all(|ch| ch.is_ascii_hexdigit())
-            );
-        }
-        ensure!(cli.uploads()? == [FIRST]);
-    }
-
-    let unavailable = checkout(root, "registry-down", commit)?;
-    cli.offline.store(true, Ordering::SeqCst);
-    let failure = cli.refusal(&unavailable, &["resume"], true)?;
-    cli.offline.store(false, Ordering::SeqCst);
-    ensure!(
-        failure.contains("503") && failure.contains("visibility"),
-        "{failure}"
-    );
-    ensure!(cli.observations()[reads.len()..] == [("/api/v1/crates/z-base/0.1.0".into(), 503)]);
-    let state = json_file(&unavailable.join(".shipper/state.json"))?;
-    ensure!(state["packages"]["z-base@0.1.0"]["state"]["state"] == "uploaded");
-    ensure!(
-        state["attempt_history"]
-            .as_array()
-            .context("attempts")?
-            .len()
-            == 1
-    );
-    ensure!(cli.uploads()? == [FIRST]);
-    evidence(&unavailable.join(".shipper"))?;
-    Ok(())
-}
-
 fn verify_recovery(
     cli: &Registry,
     dest: &Path,
     plan: &str,
     commit: &str,
     prefix: &[u8],
+    json: bool,
 ) -> Result<()> {
     let before = cli.observations().len();
-    let report = cli.json(dest, &["resume"])?;
-    ensure!(
-        report["schema_version"] == "shipper.resume.v1"
-            && report["plan_id"] == plan
-            && report["published"] == 3
-            && report["outcome"]["status"] == "success"
-            && report["outcome"]["next_action"]["kind"] == "none_complete",
-        "{report}"
-    );
+    let receipt = if json {
+        let report = cli.json(dest, &["resume"])?;
+        ensure!(
+            report["schema_version"] == "shipper.resume.v1"
+                && report["plan_id"] == plan
+                && report["published"] == 3
+                && report["outcome"]["status"] == "success"
+                && report["outcome"]["safe_to_resume"]["value"] == true
+                && report["outcome"]["next_action"]["kind"] == "none_complete",
+            "{report}"
+        );
+        let packages = report["packages"].as_array().context("resume packages")?;
+        ensure!(packages.len() == PACKAGES.len());
+        for (package, expected) in packages.iter().zip(PACKAGES) {
+            ensure!(
+                package["name"] == expected
+                    && package["version"] == "0.1.0"
+                    && package["state"] == "published"
+                    && package["attempts"] == 1,
+                "{package}"
+            );
+        }
+        for kind in ["state", "events", "receipt"] {
+            ensure!(
+                report["artifacts"][kind]["exists"] == true,
+                "missing {kind}"
+            );
+        }
+        let receipt = json_file(&dest.join(".shipper/receipt.json"))?;
+        ensure!(receipt == report["receipt"]);
+        receipt
+    } else {
+        let text = cli.text(dest, &["resume"])?;
+        ensure!(
+            text.contains("Result: success")
+                && text.contains(plan)
+                && text.contains(&cli.url)
+                && PACKAGES
+                    .iter()
+                    .all(|name| text.contains(&format!("{name}@0.1.0: Published (attempts=1,")))
+                && text.contains("Safe to resume: yes")
+                && text.contains("Next: resume completed the publish run")
+                && text.contains("Evidence:")
+                && text.contains("state.json")
+                && text.contains("events.jsonl")
+                && text.contains("receipt.json"),
+            "{text}"
+        );
+        json_file(&dest.join(".shipper/receipt.json"))?
+    };
     let records = cli.observations();
     let expected: Vec<_> = [
         ("z-base", 200),
@@ -317,10 +319,8 @@ fn verify_recovery(
     );
     let dir = dest.join(".shipper");
     let state = json_file(&dir.join("state.json"))?;
-    let receipt = json_file(&dir.join("receipt.json"))?;
     ensure!(
-        receipt == report["receipt"]
-            && receipt["git_context"]["commit"] == commit
+        receipt["git_context"]["commit"] == commit
             && receipt["execution_result"] == "success"
             && receipt["plan_id"] == plan
             && state["plan_id"] == plan
@@ -408,6 +408,14 @@ fn verify_recovery(
         "final version lookups: {status_reads:?}"
     );
     durable(cli, dest, plan, "terminal", "none_complete", false)?;
+    let summary = cli.text(dest, &["inspect-receipt"])?;
+    ensure!(
+        summary.contains(plan)
+            && summary.contains("Execution result: success")
+            && summary.contains(&cli.url)
+            && PACKAGES.iter().all(|name| summary.contains(name)),
+        "{summary}"
+    );
     let archived = cli.inspect(dest, "inspect-receipt")?;
     ensure!(serde_json::from_slice::<Value>(&archived)? == receipt);
     ensure!(journal(&cli.inspect(dest, "inspect-events")?)?.starts_with(&history));
@@ -426,6 +434,18 @@ fn verify_recovery(
 #[test]
 #[serial_test::serial]
 fn recover_after_process_loss_at_first_uploaded_checkpoint() -> Result<()> {
+    recover(true)
+}
+
+// Each format gets its own checkout, registry, checkpoint and independent
+// Cargo ledger. Replaying a completed run would miss the real resume path.
+#[test]
+#[serial_test::serial]
+fn human_recovery_after_process_loss_at_first_uploaded_checkpoint() -> Result<()> {
+    recover(false)
+}
+
+fn recover(json: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let source = root.join("source");
@@ -436,13 +456,32 @@ fn recover_after_process_loss_at_first_uploaded_checkpoint() -> Result<()> {
     durable(&cli, &source, &id, "interrupted", "resume", true)?;
     let retained = evidence(&source.join(".shipper"))?;
     let prefix = &retained[Path::new("events.jsonl")];
-    refusal_controls(&cli, root, &commit)?;
+    if json {
+        // The refusal controls already exercise both formats.
+        refusal_controls(&cli, root, &commit)?;
+    }
     let dest = checkout(root, "recovery", &commit)?;
     ensure!(evidence(&dest.join(".shipper"))? == retained);
     ensure!(cli.json(&dest, &["plan"])?["plan_id"] == id);
+    let requests = cli.observations();
+    let events = cli.text(&dest, &["inspect-events"])?;
+    ensure!(
+        events.contains("Event log:")
+            && events.contains("package_uploaded")
+            && events.contains("z-base@0.1.0")
+    );
     ensure!(journal(&cli.inspect(&dest, "inspect-events")?)?.starts_with(&journal(prefix)?));
+    for structured in [true, false] {
+        let missing = cli.refusal(&dest, &["inspect-receipt"], structured)?;
+        ensure!(
+            missing.contains("no receipt at")
+                && missing.contains("shipper inspect-events")
+                && missing.contains("shipper status --durable")
+        );
+    }
+    ensure!(cli.observations() == requests && evidence(&dest.join(".shipper"))? == retained);
     durable(&cli, &dest, &id, "interrupted", "resume", true)?;
-    verify_recovery(&cli, &dest, &id, &commit, prefix)?;
+    verify_recovery(&cli, &dest, &id, &commit, prefix, json)?;
     cli.finish()?;
     ensure!(evidence(&source.join(".shipper"))? == retained);
     Ok(())

@@ -1,7 +1,10 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
-expression: normalize_output(&normalize_stderr(&stderr))
+assertion_line: 3452
+expression: "normalize_output(&normalize_tempdir_stderr(&stderr, td.path()))"
 ---
 Error: nothing to resume: no publish state at <STATE_DIR>/state.json
-  * run `shipper plan` to preview the release
-  * run `shipper publish` to start it — `resume` continues an interrupted run, it does not begin one
+
+Result: failed — no retained run was found for this target
+Safe to resume: no — no retained run was found for this target
+Next: Check the workspace, registry and state directory. Restore any prior evidence. For a new release, run `shipper plan` and review preflight. Only run `shipper publish` with explicit release approval.

@@ -1420,7 +1420,9 @@ enum ExecutionCommand {
 }
 
 #[derive(Debug)]
-struct BlockedExecutionError {
+struct StoppedExecutionError {
+    // Only a verified controlled stop can authorize another resume.
+    verified_resume: bool,
     category: &'static str,
     summary: &'static str,
     next_action: OperatorAction,
@@ -1430,16 +1432,16 @@ struct BlockedExecutionError {
     evidence: Vec<String>,
 }
 
-impl std::fmt::Display for BlockedExecutionError {
+impl std::fmt::Display for StoppedExecutionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.summary)
     }
 }
 
-impl std::error::Error for BlockedExecutionError {}
+impl std::error::Error for StoppedExecutionError {}
 
 #[derive(Serialize)]
-struct BlockedExecutionReport<'a> {
+struct StoppedExecutionReport<'a> {
     schema_version: &'static str,
     command: &'static str,
     status: &'static str,
@@ -1454,8 +1456,8 @@ struct BlockedExecutionReport<'a> {
     evidence: &'a [String],
 }
 
-impl BlockedExecutionError {
-    fn report(&self) -> BlockedExecutionReport<'_> {
+impl StoppedExecutionError {
+    fn report(&self) -> StoppedExecutionReport<'_> {
         let (schema_version, command, safe_to_rerun, safe_to_resume) = match self.command {
             ExecutionCommand::Publish => (
                 "shipper.publish.error.v1",
@@ -1471,12 +1473,12 @@ impl BlockedExecutionError {
                 "resume",
                 None,
                 Some(ResumeSafeToResume {
-                    value: false,
+                    value: self.verified_resume,
                     reason: self.summary.to_string(),
                 }),
             ),
         };
-        BlockedExecutionReport {
+        StoppedExecutionReport {
             schema_version,
             command,
             status: "failed",
@@ -1497,7 +1499,8 @@ fn mark_cleanup_incomplete_error(
     command: ExecutionCommand,
     evidence_state_dir: &Path,
 ) -> anyhow::Error {
-    BlockedExecutionError {
+    StoppedExecutionError {
+        verified_resume: false,
         category: "cleanup_incomplete",
         summary: CLEANUP_INCOMPLETE_REASON,
         next_action: cleanup_incomplete_action(),
@@ -1554,7 +1557,8 @@ fn check_batch_rehearsals(
             error, format, command, &state_dir,
         ));
     }
-    Err(BlockedExecutionError {
+    Err(StoppedExecutionError {
+        verified_resume: false,
         category: "state_conflict",
         summary: "cannot inspect retained publication evidence for this target",
         next_action: OperatorAction::posture(
@@ -1583,7 +1587,8 @@ fn mark_rehearsal_gate_error(
     .filter(|path| path.is_file())
     .map(|path| path.display().to_string())
     .collect();
-    BlockedExecutionError {
+    StoppedExecutionError {
+        verified_resume: false,
         category: "state_conflict",
         summary: "the required rehearsal could not be verified for this target",
         next_action: OperatorAction::posture(
@@ -1744,7 +1749,7 @@ fn still_unknown_evidence(state_dir: &Path, reconciliation_written: bool) -> Vec
     }
     paths
         .into_iter()
-        .filter(|path| path.exists())
+        .filter(|path| path.is_file())
         .map(|path| path.display().to_string())
         .collect()
 }
@@ -1994,26 +1999,76 @@ fn mark_resume_engine_error(
             evidence_state_dir,
         );
     }
-    if shipper_core::cli_bridge::is_empty_resume(&error) {
-        if let Some(registry) = multi_target {
-            return anyhow::anyhow!(
-                "no publish state for registry '{registry}' in {}. Other targets may have published. \
-                 Preserve each directory and run `shipper status --durable` separately with \
-                 each registry's `--state-dir` and a single-registry `--config` matching its \
-                 name, API, index and policy before continuing.",
-                evidence_state_dir.display()
-            );
+    // A resume failure may follow an acknowledged upload. Limit the claim
+    // to this invocation and direct operators to the retained evidence.
+    let stop = engine::classify_publish_stop(&error);
+    let verified_resume = matches!(
+        stop,
+        Some(engine::PublishStopClassification::RecoverableNotPublished {
+            evidence_consistent: true
+        })
+    ) && !engine::is_stop_evidence_failure(&error);
+    // An older report or even a directory can survive a failed write.
+    // Only the engine can attribute reconciliation to the current stop.
+    let reconciliation_written = verified_resume
+        || matches!(
+            stop,
+            Some(engine::PublishStopClassification::StillUnknown {
+                reconciliation_written: true
+            })
+        );
+    let stopped = |error: anyhow::Error, category, summary, next_action| {
+        StoppedExecutionError {
+            verified_resume,
+            category,
+            summary,
+            next_action,
+            format: format.to_owned(),
+            command: ExecutionCommand::Resume,
+            rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+                .trim_end()
+                .to_string(),
+            evidence: still_unknown_evidence(evidence_state_dir, reconciliation_written),
         }
-        return anyhow::anyhow!(
-            "nothing to resume: no publish state at {}\n  \
-             * run `shipper plan` to preview the release\n  \
-             * run `shipper publish` to start it — `resume` continues \
-             an interrupted run, it does not begin one",
-            shipper_core::state::execution_state::state_path(evidence_state_dir).display()
+        .into()
+    };
+    if shipper_core::cli_bridge::is_empty_resume(&error) {
+        let (detail, next_action) = if let Some(registry) = multi_target {
+            (
+                anyhow::anyhow!(
+                    "no publish state for registry '{registry}' in {}. Other targets may have published.",
+                    evidence_state_dir.display()
+                ),
+                OperatorAction::posture(
+                    ActionKind::StopAndInvestigate,
+                    "Preserve each directory and run `shipper status --durable` separately with \
+                     each registry's `--state-dir` and a single-registry `--config` matching its \
+                     name, API, index and policy before continuing.",
+                ),
+            )
+        } else {
+            (
+                anyhow::anyhow!(
+                    "nothing to resume: no publish state at {}",
+                    shipper_core::state::execution_state::state_path(evidence_state_dir).display()
+                ),
+                OperatorAction::posture(
+                    ActionKind::Plan,
+                    "Check the workspace, registry and state directory. Restore any prior evidence. \
+                     For a new release, run `shipper plan` and review preflight. \
+                     Only run `shipper publish` with explicit release approval.",
+                ),
+            )
+        };
+        return stopped(
+            detail,
+            "no_state",
+            "no retained run was found for this target",
+            next_action,
         );
     }
     if matches!(
-        engine::classify_publish_stop(&error),
+        stop,
         Some(engine::PublishStopClassification::CleanupIncomplete)
     ) {
         return mark_cleanup_incomplete_error(
@@ -2025,25 +2080,88 @@ fn mark_resume_engine_error(
     }
     if engine::is_stop_evidence_failure(&error) {
         let hint = recovery_hint(&error, FAILED_STOP_RECOVERY);
-        return error.context(hint);
+        return stopped(
+            error,
+            "state_conflict",
+            "resume stopped without reliable recovery evidence",
+            OperatorAction::posture(ActionKind::InspectEvents, hint),
+        );
     }
-    if matches!(
-        engine::classify_publish_stop(&error),
-        Some(engine::PublishStopClassification::Interrupted)
-    ) {
+    if matches!(stop, Some(engine::PublishStopClassification::Interrupted)) {
         let hint = recovery_hint(&error, INTERRUPTED_RECOVERY);
-        return error.context(format!("resume was interrupted. {hint}"));
+        return stopped(
+            error,
+            "interrupted",
+            "resume was interrupted",
+            OperatorAction::posture(ActionKind::InspectEvents, hint),
+        );
+    }
+    if let Some(engine::PublishStopClassification::RecoverableNotPublished {
+        evidence_consistent,
+    }) = stop
+    {
+        let (summary, action) = if evidence_consistent {
+            (
+                "registry confirmed the package absent and retained evidence permits a controlled resume",
+                OperatorAction::posture(
+                    ActionKind::Resume,
+                    "review a higher cumulative --max-attempts ceiling before resuming with the same plan, registry, workspace, state directory and readiness settings",
+                ),
+            )
+        } else {
+            (
+                "registry confirmed the package absent but recovery evidence is missing or inconsistent",
+                OperatorAction::posture(
+                    ActionKind::InspectEvents,
+                    "inspect the retained state, events and reconciliation before considering another resume",
+                ),
+            )
+        };
+        return stopped(error, "recoverable_stop", summary, action);
     }
     let Some(budget) = engine::classify_resume_retry_budget(&error) else {
         if engine::is_publish_admission_error(&error) {
-            return error.context(
-                "resume was refused before changing retained evidence or dispatching a publish attempt; inspect the lock, state, events, and reconciliation evidence before retrying",
+            return stopped(
+                error.context("resume was refused before changing retained evidence or dispatching a publish attempt"),
+                "state_conflict",
+                "resume conflicts with retained evidence or invocation ownership",
+                OperatorAction::posture(
+                    ActionKind::InspectEvents,
+                    "preserve the directory and inspect the lock, state, events and reconciliation evidence before retrying",
+                ),
             );
         }
         if let Some(hint) = inconclusive_precheck_hint(&error) {
-            return error.context(hint);
+            return stopped(
+                error,
+                "registry_unreachable",
+                "registry visibility is inconclusive before upload",
+                OperatorAction::posture(ActionKind::StopAndInvestigate, hint),
+            );
         }
-        return error.context(resume_failure_hint(evidence_state_dir));
+        if matches!(
+            stop,
+            Some(engine::PublishStopClassification::StillUnknown { .. })
+        ) {
+            return stopped(
+                error,
+                "ambiguous",
+                "the registry outcome is still unknown",
+                OperatorAction::posture(
+                    ActionKind::Reconcile,
+                    "restore registry access and inspect retained events and reconciliation evidence before any retry",
+                ),
+            );
+        }
+        return stopped(
+            error.context(resume_failure_hint(evidence_state_dir)),
+            "resume_failed",
+            "the failed invocation cannot establish that another resume is safe",
+            OperatorAction::posture(
+                ActionKind::StopAndInvestigate,
+                "preserve the run, check `shipper status --durable` and verify registry visibility before continuing",
+            ),
+        );
     };
     let evidence = still_unknown_evidence(evidence_state_dir, true);
     let (safe_to_resume, next_action, next_action_reason) = match budget.minimum_max_attempts {
@@ -2121,23 +2239,32 @@ pub fn report_error(error: &anyhow::Error) {
 }
 
 fn write_error(out: &mut impl Write, error: &anyhow::Error) -> std::io::Result<()> {
-    if let Some(blocked) = error.downcast_ref::<BlockedExecutionError>() {
-        let report = blocked.report();
-        if blocked.format == "json" {
+    if let Some(stopped) = error.downcast_ref::<StoppedExecutionError>() {
+        let report = stopped.report();
+        if stopped.format == "json" {
             match serde_json::to_string_pretty(&report) {
                 Ok(json) => writeln!(out, "{json}")?,
-                Err(_) => writeln!(out, "{}", blocked.rendered_error)?,
+                Err(_) => writeln!(out, "{}", stopped.rendered_error)?,
             }
             return Ok(());
         }
-        writeln!(out, "{}", blocked.rendered_error)?;
+        writeln!(out, "{}", stopped.rendered_error)?;
         writeln!(out)?;
         writeln!(out, "Result: failed — {}", report.summary)?;
-        let action = match blocked.command {
+        let action = match stopped.command {
             ExecutionCommand::Publish => "rerun",
             ExecutionCommand::Resume => "resume",
         };
-        writeln!(out, "Safe to {action}: no — {}", report.summary)?;
+        let answer = if report
+            .safe_to_resume
+            .as_ref()
+            .is_some_and(|safe| safe.value)
+        {
+            "yes"
+        } else {
+            "no"
+        };
+        writeln!(out, "Safe to {action}: {answer} — {}", report.summary)?;
         writeln!(out, "Next: {}", report.next_action.reason)?;
         if !report.evidence.is_empty() {
             writeln!(out, "Evidence: {}", report.evidence.join(", "))?;
@@ -5222,7 +5349,8 @@ fn mark_report_error(
         execution_result_name(&receipt.execution_result),
         error
     );
-    BlockedExecutionError {
+    StoppedExecutionError {
+        verified_resume: false,
         category: "report_failed",
         summary: "reporting failed after execution returned a receipt",
         next_action: OperatorAction::posture(

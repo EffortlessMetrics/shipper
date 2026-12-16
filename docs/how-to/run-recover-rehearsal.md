@@ -9,30 +9,48 @@ persistence, reconciliation or the Actions handoff.
 
 Run the [three-crate journey](../../crates/shipper-cli/tests/recovery/journey.rs)
 from a checkout with the pinned Rust toolchain, Git and permission to bind
-loopback. Verify that the test runs once. On other platforms the Linux test
-is excluded because the positive process-identity check is Linux-specific.
+loopback. Verify that both tests run. Other platforms exclude these tests
+because the positive process-identity check is Linux-specific.
 
 ```bash
 cargo test --locked -p shipper-cli --test e2e_rehearse \
-  journey::recover_after_process_loss_at_first_uploaded_checkpoint -- --exact
+  journey::
 ```
 
-The test creates local Git checkouts and real package archives. It runs
-doctor, planning and isolated preflight before attempting a simulated
-release. Preflight reports `NotProven` because the fixture deliberately
-skips dry runs and owner queries. Only the fake publisher proceeds.
+Each format gets fresh local Git checkouts, real package archives, a
+loopback registry and a separate upload log. The tests run doctor,
+planning and isolated preflight. A fast assessment records skipped checks.
+The safe policy then runs a simulated workspace dry run. The fixture
+checks both outcomes in human and JSON reports against the matching
+journal and dry-run log.
+
+- Stop on `failed` even when the assessment exits zero. Standalone
+  preflight cannot prevent a separate invocation of `publish`.
+- After a successful dry run, first-time ownership remains unverified.
+  The verdict is `not_proven`. The suggested action requires confirmation.
+  Only the simulated publisher proceeds. Both assessments must leave
+  registry acceptance and visibility pending.
+
+The test verifies the recovery checkout's commit separately. A matching
+plan ID alone cannot establish source identity. The fake Cargo process
+records invocations. It never uploads the real package archives, so this
+test cannot prove the bytes a live registry would receive.
 
 1. A local registry holds the first visibility request open. The test
    confirms that the journal and state record an accepted upload and that
    a second publisher cannot start. It then kills the original CLI process.
 2. `status --durable` changes from `live` to `interrupted`. The test
    copies the full state directory to a new checkout of the same commit.
+   Inspecting the absent receipt must point to events and durable status.
    Separate copies exercise a changed plan, a corrupt attempt counter and
-   an unavailable registry. None may trigger another upload.
+   an unavailable registry. The tests check the entire JSON error against
+   human guidance. None may trigger another upload. A visibility outage
+   leaves the acknowledged upload pending verification.
 3. `resume` checks visibility for the first crate, then uploads the other
    two in order. The test checks the original journal prefix, rebuilt state,
    receipt and exact registry versions against three calls in an external
-   fake Cargo log.
+   fake Cargo log. Both human and JSON runs must report completion and
+   point to the retained evidence.
 
 This covers process loss on one Linux host. It cannot establish power-loss
 durability, artifact delivery after runner loss or permission to publish.

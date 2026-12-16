@@ -157,7 +157,7 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
             ExecutionCommand::Resume => mark_resume_engine_error(error, "json", td.path(), None),
         };
         let held = marked
-            .downcast_ref::<BlockedExecutionError>()
+            .downcast_ref::<StoppedExecutionError>()
             .context("typed CLI cleanup stop")?;
         assert!(!held.rendered_error.contains("CLEANUP_ERROR_SECRET"));
         assert!(!held.rendered_error.contains("shipper publish"));

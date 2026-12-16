@@ -104,11 +104,15 @@ fn retained_admission_reports_refusal_without_consuming_the_checkpoint() -> Resu
                 ensure!(report["safe_to_rerun"]["value"] == false);
                 ensure!(report["next_action"]["kind"] == "inspect_events");
             } else {
-                // Non-budget resume failures retain their diagnostic contract;
-                // the existing typed retry-budget JSON is checked below.
-                let stderr = String::from_utf8_lossy(&refused.stderr);
-                ensure!(stderr.contains("resume was refused before changing retained evidence"));
-                ensure!(stderr.contains("lacks the current controlled-stop marker"));
+                let report: serde_json::Value = serde_json::from_slice(&refused.stderr)?;
+                ensure!(report["schema_version"] == "shipper.resume.error.v1");
+                ensure!(report["category"] == "state_conflict");
+                ensure!(report["safe_to_resume"]["value"] == false);
+                ensure!(report["next_action"]["kind"] == "inspect_events");
+                ensure!(report["next_action"].get("command").is_none());
+                let detail = report["detail"].as_str().unwrap_or_default();
+                ensure!(detail.contains("resume was refused before changing retained evidence"));
+                ensure!(detail.contains("lacks the current controlled-stop marker"));
             }
             assert_secret_absent_from_output_and_state(&refused, &state_dir);
             ensure!(snapshot()? == retained);

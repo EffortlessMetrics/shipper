@@ -342,12 +342,19 @@ fn resume_budget_advice_requires_consistent_upload_evidence() -> Result<()> {
         for ceiling in ["2", "3"] {
             let refused = resume(ceiling)?;
             ensure!(refused.status.code() == Some(1) && refused.stdout.is_empty());
-            let error = String::from_utf8(refused.stderr)?;
+            let report: serde_json::Value = serde_json::from_slice(&refused.stderr)?;
+            ensure!(report["schema_version"] == "shipper.resume.error.v1");
+            ensure!(report["category"] == "state_conflict");
+            ensure!(report["safe_to_resume"]["value"] == false);
+            ensure!(report["next_action"].get("command").is_none());
             ensure!(
-                error.contains("resume was refused before changing retained evidence"),
-                "{error}"
+                report["detail"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("resume was refused before changing retained evidence"),
+                "{report}"
             );
-            ensure!(!error.contains("retry_budget_exhausted"));
+            ensure!(report.get("minimum_max_attempts").is_none());
             ensure!(evidence_bytes(&fixture.state_dir)? == retained);
             ensure!(read_publish_log(&fixture.cargo_log).len() == 2);
         }

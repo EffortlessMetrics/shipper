@@ -877,6 +877,57 @@ fn resume_scope_durable_oracle_rejects_deleted_receipts_missing_state_and_false_
 
 #[test]
 #[serial_test::serial]
+fn resume_controlled_stop_requires_a_written_reconciliation() -> Result<()> {
+    for parallel in [false, true] {
+        // beta is already visible, alpha is absent both before and after
+        // the ambiguous Cargo failure. Fault the write only after dispatch.
+        let registry = spawn_bounded_registry(vec![200, 404, 404], 3);
+        let fixture = ScopeFixture::new(&registry.base_url, true)?;
+        let command = || {
+            let mut cmd = fixture.command(parallel, true);
+            cmd.args(["--max-attempts", "1", "--base-delay", "0ms"])
+                .env_remove("SHIPPER_FAKE_RECONCILIATION_DIR")
+                .env("SHIPPER_FAKE_PUBLISH_EXIT", "1")
+                .env("SHIPPER_FAKE_PUBLISH_STDERR", "ambiguous transport close");
+            cmd
+        };
+        let partial = command()
+            .args(["--resume-from", "beta", "publish"])
+            .output()?;
+        ensure!(partial.status.code() == Some(2), "{partial:?}");
+        let blocked = fixture.state_dir.join("reconciliation.json");
+        let stop = command()
+            .env("SHIPPER_FAKE_RECONCILIATION_DIR", &blocked)
+            .arg("resume")
+            .output()?;
+        registry.finish(Duration::from_secs(2))?;
+        ensure!(
+            stop.status.code() == Some(1) && stop.stdout.is_empty(),
+            "{stop:?}"
+        );
+        ensure!(blocked.is_dir() && !fixture.state_dir.join("receipt.json").exists());
+        ensure!(read_publish_log(&fixture.cargo_log).len() == 1);
+        let report: serde_json::Value =
+            serde_json::from_slice(&stop.stderr).with_context(|| {
+                format!(
+                    "expected JSON diagnostic: {}",
+                    String::from_utf8_lossy(&stop.stderr)
+                )
+            })?;
+        ensure!(report["category"] == "recoverable_stop", "{report}");
+        ensure!(report["safe_to_resume"]["value"] == false);
+        ensure!(report["next_action"]["kind"] == "inspect_events");
+        ensure!(report["next_action"].get("command").is_none());
+        ensure!(report.get("minimum_max_attempts").is_none());
+        let paths = ["state.json", "events.jsonl"]
+            .map(|name| fixture.state_dir.join(name).display().to_string());
+        ensure!(report["evidence"] == serde_json::json!(paths), "{report}");
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
 fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
     for parallel in [false, true] {
         // beta is visible. alpha's ambiguous exit is confirmed absent. On
@@ -905,6 +956,24 @@ fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
 
         let stop = command("1").arg("resume").output()?;
         ensure!(stop.status.code() == Some(1), "{stop:?}");
+        ensure!(stop.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&stop.stderr)?;
+        ensure!(
+            report["schema_version"] == "shipper.resume.error.v1"
+                && report["category"] == "recoverable_stop"
+                && report["safe_to_resume"]["value"] == true
+                && report["next_action"]["kind"] == "resume"
+                && report["next_action"].get("command").is_none()
+                && report["next_action"]["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("--max-attempts")
+                && report.get("minimum_max_attempts").is_none(),
+            "{report}"
+        );
+        let paths = ["state.json", "events.jsonl", "reconciliation.json"]
+            .map(|name| fixture.state_dir.join(name).display().to_string());
+        ensure!(report["evidence"] == serde_json::json!(paths), "{report}");
         let events = fs::read(fixture.state_dir.join("events.jsonl"))?;
         ensure!(String::from_utf8_lossy(&events).contains("execution_stopped"));
         ensure!(
@@ -930,17 +999,6 @@ fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
         );
         ensure!(stopped["outcome"]["next_action"]["kind"] == "resume");
 
-        let refused = command("2")
-            .args(["--resume-from", "beta", "resume"])
-            .output()?;
-        ensure!(refused.status.code() == Some(1), "{refused:?}");
-        ensure!(String::from_utf8_lossy(&refused.stderr).contains("remove --resume-from"));
-        ensure!(fs::read(fixture.state_dir.join("events.jsonl"))? == events);
-        ensure!(
-            !fixture.state_dir.join("receipt.json").exists(),
-            "refused {refused:?}"
-        );
-
         let state = fs::read(fixture.state_dir.join("state.json"))?;
         let reconciliation = fs::read(fixture.state_dir.join("reconciliation.json"))?;
         let ledger = fs::read(&fixture.cargo_log)?;
@@ -952,6 +1010,26 @@ fn resume_scope_partial_then_controlled_stop_is_recoverable() -> Result<()> {
             ensure!(fs::read(&archived)? == prior && fs::read(&fixture.cargo_log)? == ledger);
             Ok(())
         };
+        // A scope refusal must not claim the previous stop's regular
+        // reconciliation file as evidence produced by this invocation.
+        let refused = command("2")
+            .args(["--resume-from", "beta", "resume"])
+            .output()?;
+        ensure!(
+            refused.status.code() == Some(1) && refused.stdout.is_empty(),
+            "{refused:?}"
+        );
+        let refusal: serde_json::Value = serde_json::from_slice(&refused.stderr)?;
+        ensure!(
+            refusal["schema_version"] == "shipper.resume.error.v1"
+                && refusal["category"] == "state_conflict"
+                && refusal["safe_to_resume"]["value"] == false
+                && refusal["next_action"].get("command").is_none()
+                && refusal["evidence"] == serde_json::json!(&paths[..2])
+                && String::from_utf8_lossy(&refused.stderr).contains("remove --resume-from"),
+            "{refusal}"
+        );
+        unchanged()?;
         for isolated in [false, true] {
             let mut audit = command("2");
             audit.arg("preflight");

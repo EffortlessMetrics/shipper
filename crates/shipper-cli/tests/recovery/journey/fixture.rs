@@ -4,6 +4,7 @@ use super::*;
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, atomic::AtomicBool, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -119,7 +120,14 @@ pub(super) fn setup(root: &Path) -> Result<String> {
         r#"#!/bin/sh
 set -eu
 case "$1" in
-    publish) printf '%s\n' "$*" >> "$LEDGER" ;;
+    publish)
+        case " $* " in
+            *" --dry-run "*)
+                printf '%s\n' "$*" >> "$AUDITS"
+                echo 'workspace dry run'
+                exit "${AUDIT_EXIT:-0}" ;;
+            *) printf '%s\n' "$*" >> "$LEDGER" ;;
+        esac ;;
     metadata|locate-project|-V|--version) exec "$REAL_CARGO" "$@" ;;
     *) echo "unexpected Cargo command: $1" >&2; exit 31 ;;
 esac
@@ -286,6 +294,7 @@ impl Registry {
             .env("SHIPPER_CARGO_BIN", bin.join("cargo"))
             .env("REAL_CARGO", env!("CARGO"))
             .env("LEDGER", self.root.join("uploads"))
+            .env("AUDITS", self.root.join("audits"))
             .env("CARGO_REGISTRIES_JOURNEY_TOKEN", SENTINEL)
             .args([
                 "--registry",
@@ -293,11 +302,6 @@ impl Registry {
                 "--api-base",
                 &self.url,
                 "--allow-loopback",
-                "--policy",
-                "fast",
-                "--verify-mode",
-                "none",
-                "--skip-ownership-check",
                 "--max-attempts",
                 "1",
                 "--readiness-method",
@@ -309,6 +313,9 @@ impl Registry {
                     "60s"
                 },
             ]);
+        if !args.contains(&"--policy") {
+            cmd.args(["--policy", "safe"]);
+        }
         if json {
             cmd.args(["--format", "json"]);
         }
@@ -318,6 +325,13 @@ impl Registry {
 
     fn output(&self, cwd: &Path, args: &[&str], json: bool) -> Result<Output> {
         bounded(self.command(cwd, args, json)?, true)
+    }
+
+    pub(super) fn assess(&self, cwd: &Path, json: bool, exit: u8) -> Result<String> {
+        let mut cmd = self.command(cwd, &["preflight", "--preflight-only"], json)?;
+        cmd.env("AUDIT_EXIT", exit.to_string());
+        let result = bounded(cmd, true)?;
+        Ok(String::from_utf8(result.stdout)?)
     }
 
     pub(super) fn json(&self, cwd: &Path, args: &[&str]) -> Result<Value> {

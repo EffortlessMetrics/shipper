@@ -190,6 +190,74 @@ fn resume_no_state_file_shows_error() {
 }
 
 #[test]
+fn resume_without_any_state_never_infers_a_safe_publish() {
+    let td = tempdir().unwrap();
+    create_single_crate_workspace(td.path());
+    let state = td.path().join("empty");
+    let config = td.path().join("registries.toml");
+    write_file(
+        &config,
+        r#"
+[[registries.registries]]
+name = "alpha"
+api_base = "http://127.0.0.1:9"
+index_base = "http://127.0.0.1:9"
+[[registries.registries]]
+name = "beta"
+api_base = "http://127.0.0.1:10"
+index_base = "http://127.0.0.1:10"
+"#,
+    );
+    for multiple in [false, true] {
+        let mut cmd = loopback_shipper_cmd();
+        cmd.current_dir(td.path())
+            .timeout(Duration::from_secs(15))
+            .env("CARGO_NET_OFFLINE", "true")
+            .env("CARGO_REGISTRY_TOKEN", "unused-resume-marker")
+            .arg("--state-dir")
+            .arg(&state);
+        if multiple {
+            cmd.arg("--config")
+                .arg(&config)
+                .args(["--registries", "alpha,beta"]);
+        }
+        let output = cmd
+            .args(["resume", "--format", "json"])
+            .assert()
+            .code(1)
+            .get_output()
+            .clone();
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("unused-resume-marker"));
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["schema_version"], "shipper.resume.error.v1");
+        assert_eq!(error["category"], "no_state", "{error}");
+        assert_eq!(error["safe_to_resume"]["value"], false);
+        assert_eq!(error["evidence"], serde_json::json!([]));
+        let next = &error["next_action"];
+        assert!(next.get("command").is_none());
+        let reason = next["reason"].as_str().unwrap();
+        if multiple {
+            assert!(
+                error["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Other targets may have published")
+            );
+            assert_eq!(next["kind"], "stop_and_investigate");
+            assert!(reason.contains("status --durable") && reason.contains("--config"));
+            assert!(!reason.contains("shipper publish"));
+        } else {
+            assert_eq!(next["kind"], "plan");
+            assert!(reason.contains("explicit release approval"));
+        }
+        assert!(!state.join("state.json").exists());
+        assert!(!state.join("alpha/state.json").exists());
+        assert!(!state.join("beta").exists());
+    }
+}
+
+#[test]
 #[serial]
 fn missing_projection_does_not_make_retained_evidence_a_fresh_release() {
     let td = tempdir().expect("tempdir");

@@ -820,15 +820,26 @@ mod resume_plan_id_mismatch {
             "shipper clean",
             "use --force-resume",
             "shipper.resume.v1",
-            "Result:",
-            "Safe to resume:",
-            "safe_to_resume",
+            "Result: success",
+            "Safe to resume: yes",
             "\"outcome\"",
         ] {
             ensure!(
                 !stderr.contains(forbidden),
                 "{surface} fabricated completed/safe claim: {forbidden}"
             );
+        }
+        if surface == "human" {
+            ensure!(stderr.contains("Result: failed") && stderr.contains("Safe to resume: no"));
+            ensure!(stderr.contains("Next: preserve") && stderr.contains("Evidence: "));
+        } else {
+            let report: serde_json::Value = serde_json::from_str(&stderr)?;
+            ensure!(report["schema_version"] == "shipper.resume.error.v1");
+            ensure!(report["category"] == "state_conflict" && report["status"] == "failed");
+            ensure!(report["safe_to_resume"]["value"] == false);
+            ensure!(report["next_action"]["kind"] == "inspect_events");
+            ensure!(report["next_action"].get("command").is_none());
+            ensure!(report.get("receipt").is_none() && report.get("outcome").is_none());
         }
         ensure!(
             !stderr.contains(SECRET_SENTINEL),

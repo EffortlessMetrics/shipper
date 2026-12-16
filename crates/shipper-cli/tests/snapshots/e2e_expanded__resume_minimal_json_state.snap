@@ -1,9 +1,15 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
+assertion_line: 4716
 expression: "normalize_output(&normalize_stderr(&normalize_tempdir_paths(&stderr,\ntd.path())))"
 ---
-Error: resume was refused before changing retained evidence or dispatching a publish attempt; inspect the lock, state, events, and reconciliation evidence before retrying
+Error: resume was refused before changing retained evidence or dispatching a publish attempt
 
 Caused by:
     0: publish admission was refused
     1: failed to parse state JSON; cannot inspect retained publication state; preserve the evidence before retrying
+
+Result: failed — resume conflicts with retained evidence or invocation ownership
+Safe to resume: no — resume conflicts with retained evidence or invocation ownership
+Next: preserve the directory and inspect the lock, state, events and reconciliation evidence before retrying
+Evidence: <STATE_DIR>/state.json

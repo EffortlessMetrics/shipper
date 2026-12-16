@@ -451,20 +451,39 @@ renders `Result`, `Safe to resume`, `Next`, and retained `Evidence`; JSON adds
 the same object at `shipper.resume.v1.outcome` while preserving the existing
 top-level fields. Ambiguous registry truth stops for reconciliation, uploaded
 work waits for registry visibility, permanent failures require repair, and
-only durable pending or retryable work recommends resume.
+only durable pending or retryable work recommends resume. A completed
+success can report `safe_to_resume.value = true` with `none_complete`.
+There is no remaining work. Retain the evidence and stop.
 
 With multiple registries, `shipper resume --format json` writes one JSON
 document per completed target to stdout, in order. Read it as a stream of
-JSON values. A later refusal can leave earlier documents on stdout. For a
-cleanup hold, a refused rehearsal check or an exhausted controlled-stop retry
-ceiling, stderr contains one `shipper.resume.error.v1` document without
-progress or registry banners. A refused rehearsal reports `state_conflict`
-and `safe_to_resume.value = false`. Preserve the receipt and journal.
+JSON values. A later refusal can leave earlier documents on stdout.
+
+For an error returned by the resume engine, parse stderr as one
+`shipper.resume.error.v1` document. It contains no receipt or progress
+banners. Check `category`, `safe_to_resume.value`, `next_action` and
+`evidence`. Earlier argument, configuration and planning failures can use
+text. Check the exit code even if stdout or stderr is unavailable.
+
+| Category | Recovery decision |
+|---|---|
+| `no_state` | Check the selected workspace, registry and state directory. Another target may have published. |
+| `state_conflict` | Preserve the directory. Check the original plan, lock, state, journal and any required rehearsal. |
+| `cleanup_incomplete` | Confirm the publisher and its children have stopped before repair. |
+| `interrupted` | Check durable status with the same inputs before continuing. |
+| `registry_unreachable`, `ambiguous`, `resume_failed` | Restore visibility and compare the registry with retained evidence. An upload may already have succeeded. |
+| `recoverable_stop` | The registry confirmed absence after an attempt. Only matching state, events and reconciliation permit a controlled resume. |
+| `retry_budget_exhausted` | This invocation could not start another attempt. Check the cumulative ceiling below. |
+| `report_failed` | Execution returned a receipt. [Check the saved result](../failure-modes.md#recover-from-a-lost-report). |
+
+The human diagnostic gives the same safety decision and next action. A
+commandless action requires a decision using the original release inputs.
+Never treat a missing state file or an error as permission to publish.
+
 JSON publish and resume still send configured webhooks. They suppress
 background delivery warnings on stderr. Check the receiver and the
 [webhook delivery summary](webhook-delivery.md) in the target's state
 directory. A missing acknowledgment never warrants another package upload.
-Check the process exit code as well. Other failures can use text diagnostics.
 
 A controlled NotPublished stop can remain safe to resume while a particular
 resume invocation is rejected because its cumulative `--max-attempts` ceiling
