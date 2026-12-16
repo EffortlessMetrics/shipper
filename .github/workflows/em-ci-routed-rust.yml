@@ -27,6 +27,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -Dwarnings
+  RUSTUP_TOOLCHAIN: "1.95.0"
   INSTA_UPDATE: "no"
   PROPTEST_CASES: "16"
   PROPTEST_MAX_SHRINK_ITERS: "1000"
@@ -245,9 +246,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - &install_routed_rust
+        name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
@@ -264,6 +267,25 @@ jobs:
             target
           key: ${{ runner.os }}-routed-rust-small-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-routed-rust-small-
+
+      - &verify_routed_rust
+        name: Verify active Rust and Cargo
+        shell: bash
+        run: |
+          set -euo pipefail
+          compiler=$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" rustc)
+          [[ "$compiler" == /* && "$compiler" != *$'\n'* && "$compiler" != *$'\r'* ]]
+          for tool in "$compiler" cargo; do
+            details=$("$tool" -vV)
+            printf '%s\n' "$details"
+            grep -Fxq "release: $RUSTUP_TOOLCHAIN" <<<"$details"
+          done
+          # Use that exact compiler in later steps, even on a reused runner.
+          {
+            printf 'RUSTC=%s\nCARGO_BUILD_RUSTC=%s\n' "$compiler" "$compiler"
+            printf '%s\n' RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= \
+              CARGO_BUILD_RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=
+          } >> "$GITHUB_ENV"
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -324,11 +346,7 @@ jobs:
           ci-disk-guard /mnt/ci-cache 10
           mkdir -p "$TMPDIR" "$CARGO_TARGET_DIR"
 
-      - name: Install Rust 1.95.0
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.95.0
-          components: rustfmt, clippy
+      - *install_routed_rust
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -343,6 +361,8 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-routed-rust-small-cpx42-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-routed-rust-small-cpx42-
+
+      - *verify_routed_rust
 
       - name: Preflight disk and toolchain
         run: |
@@ -385,10 +405,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - *install_routed_rust
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -404,6 +421,8 @@ jobs:
             target
           key: ${{ runner.os }}-routed-rust-small-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-routed-rust-small-
+
+      - *verify_routed_rust
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -477,10 +496,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - *install_routed_rust
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -496,6 +512,8 @@ jobs:
             target
           key: ${{ runner.os }}-routed-rust-small-github-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-routed-rust-small-github-
+
+      - *verify_routed_rust
 
       - name: Format check
         run: cargo fmt --all -- --check

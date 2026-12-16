@@ -57,6 +57,15 @@ cancelled when a PR becomes draft. The regression is
 `em-ci-routed-rust.yml` is the required PR workflow. Branch protection requires
 only the normalized `Shipper Rust Small Result` check.
 
+All four interchangeable producers (CX43, CPX42, CX53 and GitHub-hosted)
+install the Rust version in `rust-toolchain.toml` (currently 1.95.0). Each
+logs `rustc -vV` and `cargo -vV` and checks both release numbers before
+formatting or building. Each passes the verified rustc path to Cargo and
+clears inherited compiler wrappers for the remaining steps. Update the
+workflow pin and the repository pin together. The `routed_draft_admission` tests check the pins and exercise
+the version check. A successful run qualifies only its selected producer.
+Record MSRV, moving-stable and runner availability evidence separately.
+
 In `EffortlessMetrics/shipper-swarm`, trusted same-repo PRs route through
 self-hosted runners in this order:
 

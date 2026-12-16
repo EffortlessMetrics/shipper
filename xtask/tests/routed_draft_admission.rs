@@ -186,3 +186,232 @@ fn draft_admission_tests_reject_realistic_regressions() {
         "fork isolation must remain"
     );
 }
+
+// The whole step must be an unconditional Bash script. Read it through
+// the next step boundary so a blank line cannot hide a second property.
+fn verification_script(source: &str) -> &str {
+    let step = source
+        .split_once("      - &verify_routed_rust\n")
+        .unwrap()
+        .1
+        .split_once("\n      - ")
+        .unwrap()
+        .0;
+    let script = step
+        .strip_prefix(concat!(
+            "        name: Verify active Rust and Cargo\n",
+            "        shell: bash\n",
+            "        run: |\n",
+        ))
+        .unwrap();
+    assert!(
+        script
+            .lines()
+            .all(|line| line.is_empty() || line.starts_with("          "))
+    );
+    script
+}
+
+// An if on the CPX42 combined step can remove every check from a PR
+// without changing a single command. Permit unrelated cleanup conditions.
+fn checked_commands(job: &str) -> Option<Vec<&str>> {
+    let mut commands = Vec::new();
+    for step in job.split("\n      - ").skip(1) {
+        let Some((properties, run)) = step.split_once("\n        run: ") else {
+            continue;
+        };
+        let body = run.strip_prefix("|\n").unwrap_or(run);
+        let body = body
+            .trim()
+            .strip_prefix("set -euo pipefail\n")
+            .unwrap_or(body);
+        if !body.lines().any(|line| {
+            let command = line.trim();
+            command.starts_with("cargo ") && command != "cargo --version"
+        }) {
+            continue;
+        }
+        if properties.lines().any(|line| {
+            let key = line.trim_start();
+            key.starts_with("if:")
+                || key.starts_with("shell:")
+                || key.starts_with("RUSTC")
+                || key.starts_with("CARGO_BUILD_RUSTC")
+        }) {
+            return None;
+        }
+        // Check the whole run body, including branches and early exits.
+        // Comments after a step may explain the next check.
+        for line in body.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if !line.starts_with("cargo ") {
+                return None;
+            }
+            commands.push(line);
+        }
+    }
+    Some(commands)
+}
+
+#[test]
+fn conditional_routed_builds_do_not_count_as_pr_checks() {
+    let job = job_section(WORKFLOW, "rust_small_cpx42").unwrap();
+    let changed = job.replace(
+        "name: Run Rust small gate\n",
+        "name: Run Rust small gate\n        if: github.event_name == 'push'\n",
+    );
+    assert!(checked_commands(job).is_some());
+    assert!(checked_commands(&changed).is_none());
+    let early_exit = job.replace("cargo fmt", "exit 0\n          cargo fmt");
+    assert!(checked_commands(&early_exit).is_none());
+}
+
+#[test]
+fn all_producers_install_and_check_the_repository_toolchain() {
+    let settings: toml::Value = toml::from_str(include_str!("../../rust-toolchain.toml")).unwrap();
+    let channel = settings["toolchain"]["channel"].as_str().unwrap();
+    assert_eq!(
+        WORKFLOW.matches("RUSTUP_TOOLCHAIN:").count(),
+        1,
+        "all producers must inherit the workflow pin"
+    );
+    assert!(
+        WORKFLOW
+            .split_once("\njobs:")
+            .unwrap()
+            .0
+            .contains(&format!("\n  RUSTUP_TOOLCHAIN: \"{channel}\"\n"))
+    );
+    assert_eq!(WORKFLOW.matches("uses: dtolnay/rust-toolchain@").count(), 1);
+    verification_script(WORKFLOW);
+    for producer in [
+        "rust_small_cx43",
+        "rust_small_cpx42",
+        "rust_small_cx53",
+        "rust_small_github",
+    ] {
+        let job = job_section(WORKFLOW, producer).unwrap();
+        assert!(!job.contains("continue-on-error:"), "{producer}");
+        assert!(!job.contains("RUSTUP_TOOLCHAIN="), "{producer}");
+        // All nine invocations must use the checked tools. For example,
+        // cargo +stable would silently select another compiler at this point.
+        let commands = checked_commands(job).expect("all build steps must run after selection");
+        assert_eq!(
+            commands,
+            [
+                "cargo fmt --all -- --check",
+                "cargo check --workspace --locked --all-targets",
+                "cargo clippy --workspace --locked --all-targets --all-features -- -D warnings",
+                "cargo nextest run --workspace --locked --all-targets --all-features --profile ci",
+                "cargo test --workspace --locked --doc",
+                "cargo package --workspace --locked --exclude xtask",
+                "cargo run -p shipper -- --help",
+                "cargo run -p shipper -- plan --help",
+                "cargo run -p shipper -- preflight --help",
+            ],
+            "{producer}"
+        );
+        let steps = job
+            .split("\n      - ")
+            .skip(1)
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        let (install, verify) = if producer == "rust_small_cx43" {
+            ("&install_routed_rust", "&verify_routed_rust")
+        } else {
+            ("*install_routed_rust", "*verify_routed_rust")
+        };
+        let index = |name: &str| {
+            steps
+                .iter()
+                .position(|step| step.lines().next() == Some(name))
+                .unwrap_or_else(|| panic!("missing {name} in {producer}"))
+        };
+        let first_build = steps
+            .iter()
+            .position(|step| step.contains("cargo fmt "))
+            .unwrap();
+        assert!(
+            index(install) < index(verify) && index(verify) < first_build,
+            "{producer}"
+        );
+        if producer == "rust_small_cx43" {
+            assert_eq!(
+                steps[index(install)],
+                concat!(
+                    "&install_routed_rust\n",
+                    "        name: Install pinned Rust\n",
+                    "        uses: dtolnay/rust-toolchain@v1\n",
+                    "        with:\n",
+                    "          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}\n",
+                    "          components: rustfmt, clippy"
+                )
+            );
+        } else {
+            assert_eq!(steps[index(install)], install);
+            assert_eq!(steps[index(verify)], verify);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn active_toolchain_check_rejects_either_version_drifting() {
+    let script = verification_script(WORKFLOW);
+    // Run the actual gate, including its shell error handling, without
+    // installing a second compiler or relying on the host default.
+    let dir = tempfile::tempdir().unwrap();
+    let compiler_path = dir.path().join("test rustc");
+    let env_file = dir.path().join("GITHUB_ENV");
+    let fixture = r#"
+        rustup() {
+            test "$*" = "which --toolchain 1.2.3 rustc" || return 2
+            echo "$TEST_BIN"
+        }
+        printf '%s\n' '#!/bin/sh' 'test "$*" = -vV || exit 2' 'echo "release: $TEST_RUSTC"' > "$TEST_BIN"
+        chmod +x "$TEST_BIN"
+        cargo() { test "$*" = -vV || return 2; echo "release: $TEST_CARGO"; }
+    "#;
+    for (compiler, cargo, pass) in [
+        ("1.2.3", "1.2.3", true),
+        ("1.2.4", "1.2.3", false),
+        ("1.2.3", "1.2.30", false),
+    ] {
+        std::fs::write(&env_file, "").unwrap();
+        let result = std::process::Command::new("bash")
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                &format!("{fixture}\n{script}"),
+            ])
+            .env("RUSTUP_TOOLCHAIN", "1.2.3")
+            .env("TEST_BIN", &compiler_path)
+            .env("GITHUB_ENV", &env_file)
+            .env("RUSTC", "ambient-rustc")
+            .env("RUSTC_WRAPPER", "ambient-wrapper")
+            .env("TEST_RUSTC", compiler)
+            .env("TEST_CARGO", cargo)
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.success(),
+            pass,
+            "{compiler} / {cargo}: {result:?}"
+        );
+        let bindings = std::fs::read_to_string(&env_file).unwrap();
+        if pass {
+            let path = compiler_path.display();
+            assert_eq!(
+                bindings,
+                format!(
+                    "RUSTC={path}\nCARGO_BUILD_RUSTC={path}\nRUSTC_WRAPPER=\nRUSTC_WORKSPACE_WRAPPER=\nCARGO_BUILD_RUSTC_WRAPPER=\nCARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=\n"
+                )
+            );
+        } else {
+            assert!(bindings.is_empty());
+        }
+    }
+}
