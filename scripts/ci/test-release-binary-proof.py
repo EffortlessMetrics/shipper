@@ -128,6 +128,56 @@ def make_archive(path, target, data, *, mode=0o755, member=None, symlink=False):
             archive.addfile(entry, None if symlink else io.BytesIO(data))
 
 
+class PythonSetup(unittest.TestCase):
+    def test_candidate_and_release_share_the_pinned_python_setup(self):
+        candidate = (ROOT / ".github/workflows/native-candidate.yml").read_text(encoding="utf-8")
+        release = WORKFLOW.read_text(encoding="utf-8")
+
+        def setup(workflow, anchor, owner, consumers):
+            # The verifier may itself be behind a YAML alias. Require setup
+            # immediately after checkout, before even the first source check.
+            self.assertEqual(workflow.count("actions/setup-python@"), 1)
+            for job in (owner, *consumers):
+                with self.subTest(job=job):
+                    block = workflow.split(f"\n  {job}:\n", 1)[1]
+                    block = re.split(r"^  [\w-]+:", block, maxsplit=1, flags=re.M)[0]
+                    # A bare python on a persistent runner can inherit
+                    # PYTHONHOME and fail before the verifier even starts.
+                    modes = {
+                        "native": ("source", "smoke"),
+                        "aggregate": ("aggregate",),
+                        "release-identity-gate": ("source",),
+                        "build-binaries": ("smoke",),
+                        "verify-binaries": ("aggregate",),
+                    }.get(job, ())
+                    helper = "scripts/release/verify_binary.py"
+                    self.assertEqual(
+                        [line.split()[:4] for line in block.splitlines() if helper in line],
+                        [["python", "-IB", helper, mode] for mode in modes],
+                    )
+                    steps = re.split(r"^      - ", block.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+                    first = 1 if job == "release-identity-gate" else 0
+                    self.assertRegex(steps[first], r"^(?:uses: actions/checkout@|[&*]native_checkout)")
+                    step = steps[first + 1].strip()
+                    if job == owner:
+                        self.assertRegex(step, (
+                            rf"\A&{anchor}\n"
+                            r"        uses: actions/setup-python@[0-9a-f]{40}(?: # [^\n]+)?\n"
+                            r"        with:\n"
+                            r"          python-version: '3\.12'\Z"
+                        ))
+                    else:
+                        self.assertEqual(step, f"*{anchor}")
+            return re.findall(r"actions/setup-python@([0-9a-f]{40})", workflow)
+
+        native = setup(candidate, "native_python", "native", ("aggregate", "windows-diagnostic"))
+        public = setup(release, "source_python", "release-identity-gate", (
+            "build-binaries", "verify-binaries", "release-proof-gate", "publish-crates-io",
+            "create-release", "release-rehearse", "release-resume",
+        ))
+        self.assertEqual(native, public)
+
+
 class BinaryProof(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

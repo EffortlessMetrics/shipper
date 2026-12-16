@@ -1,0 +1,6 @@
+kind: maintenance
+body: Use the same pinned Python setup in native candidate builds, archive verification and the release workflow.
+time: 2026-12-15T19:45:40.258157933-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance
