@@ -323,3 +323,49 @@ fn durable_status_encrypted_acknowledged_upload_is_inspection_only() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+#[serial_test::serial]
+fn unreadable_encrypted_evidence_preserves_files_and_identifies_the_failed_read() -> Result<()> {
+    use shipper_core::state::execution_state::{save_state_encrypted, write_receipt_encrypted};
+
+    const KEY: &str = "local-readable-control";
+    const OTHER: &str = "different-local-test-input";
+    let config = shipper_core::encryption::EncryptionConfig::new(KEY.into());
+    for name in ["state.json", "receipt.json"] {
+        let fixture = accepted_upload(true)?;
+        if name == "state.json" {
+            let state = serde_json::from_value(fixture.read(name)?)?;
+            save_state_encrypted(&fixture.state_dir, &state, &config)?;
+        } else {
+            let receipt = serde_json::from_value(fixture.read(name)?)?;
+            write_receipt_encrypted(&fixture.state_dir, &receipt, &config)?;
+        }
+        let before = evidence_bytes(&fixture.state_dir)?;
+        let observe = |value: &str| {
+            visibility_command(&fixture, false, true)
+                .args(["--encrypt", "status", "--durable"])
+                .env("SHIPPER_ENCRYPT_KEY", value)
+                .output()
+        };
+        let stopped = observe(OTHER)?;
+        ensure!(stopped.status.code() == Some(1) && stopped.stdout.is_empty());
+        let reason = String::from_utf8(stopped.stderr)?;
+        ensure!(
+            reason.contains(name)
+                && reason.contains("original passphrase")
+                && reason.contains("preserve"),
+            "{reason}"
+        );
+        ensure!(!reason.contains(OTHER) && !reason.contains(KEY));
+        let ok = observe(KEY)?;
+        ensure!(ok.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&ok.stdout)?;
+        ensure!(report["outcome"]["safe_to_resume"]["value"] == false);
+        ensure!(
+            evidence_bytes(&fixture.state_dir)? == before
+                && read_publish_log(&fixture.cargo_log).len() == 1
+        );
+    }
+    Ok(())
+}

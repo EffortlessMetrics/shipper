@@ -226,6 +226,10 @@ fn resolve_events_path(
     state_dir: &Path,
     run_opts: PreflightRunOptions,
 ) -> Result<std::path::PathBuf> {
+    if !run_opts.fresh_audit {
+        execution_state::check_publication_files(state_dir)
+            .context("cannot select the publication journal. Preserve the files and use --preflight-only for an isolated assessment")?;
+    }
     if !run_opts.fresh_audit
         && !execution_state::state_path(state_dir).try_exists()?
         && !execution_state::receipt_path(state_dir).try_exists()?

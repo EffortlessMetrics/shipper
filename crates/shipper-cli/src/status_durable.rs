@@ -136,9 +136,19 @@ fn load_evidence(
         )
     })?;
     let (state, receipt) = if encryption.enabled {
+        // The legacy loader accepts plaintext too. A parse failure alone
+        // cannot distinguish a different key from damaged or invalid JSON.
+        let unreadable = |file: &str| {
+            anyhow::anyhow!(
+                "cannot read {} with encryption enabled. Check file access and the original passphrase, preserve the files and compare them with the retained copy",
+                resolved_state_dir.join(file).display()
+            )
+        };
         (
-            load_state_encrypted(resolved_state_dir, encryption)?,
-            load_receipt_encrypted(resolved_state_dir, encryption)?,
+            load_state_encrypted(resolved_state_dir, encryption)
+                .map_err(|_| unreadable(STATE_FILE))?,
+            load_receipt_encrypted(resolved_state_dir, encryption)
+                .map_err(|_| unreadable(RECEIPT_FILE))?,
         )
     } else {
         (

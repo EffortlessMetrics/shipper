@@ -17,6 +17,27 @@ untracked event file can make that check fail. Keep the checks enabled.
 Preserve ignored evidence outside the checkout before replacing a runner
 or cleaning a workspace.
 
+## Check a restored directory
+
+Restore `events.jsonl`, `state.json`, `receipt.json` and
+`reconciliation.json` as regular files whenever they were present in the
+original run. Keep each file with the others from that run. A link in place
+of a file can point at a different copy, disappear, or be replaced by the next
+write. Preserve the original directory and compare it with your backup before
+continuing. Never delete an unreadable entry to make a run look new.
+
+`status --durable`, ordinary preflight, rehearsal and live execution reject
+a link or directory at any of those four paths. The state directory itself
+may use a working directory link. If a directory link no longer resolves,
+restore access to the original target before retrying. A batch checks the paths
+for every selected registry before starting the first target. Each target
+checks again under its own lock. If that first check found publication state
+and a later target loses it, the batch stops. Earlier targets may already
+have published. Restore the original directory and inspect each target before
+continuing. Keep directory links stable throughout a run. If you need a
+separate assessment, use
+`preflight --preflight-only`. Its new audit cannot resolve an earlier upload.
+
 ## Authority order
 
 **`events.jsonl` > `state.json` > `receipt.json`**
@@ -46,6 +67,10 @@ configuration enables encryption, `publish`, `resume`, `preflight`,
 evidence. `status --durable` can inspect encrypted state and receipts using
 the SDK loaders; this does not establish encrypted journal or resume support.
 An older run's encryption setting alone does not identify its artifact format.
+If a read fails with encryption enabled, check file access, confirm that the
+original passphrase is available through `SHIPPER_ENCRYPT_KEY` and compare
+the files with a known copy. The error alone cannot distinguish damaged data
+from a different passphrase. Keep passphrases out of commands and reports.
 
 ## Per-file summary
 

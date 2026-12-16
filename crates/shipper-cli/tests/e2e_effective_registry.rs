@@ -985,6 +985,13 @@ fn an_empty_registry_cannot_authorize_a_fresh_multi_registry_run() {
 #[test]
 #[serial_test::serial]
 fn later_registry_hold_keeps_resume_json_streams_separate() {
+    for quiet in [false, true] {
+        assert_later_hold(quiet, false);
+        assert_later_hold(quiet, true);
+    }
+}
+
+fn assert_later_hold(quiet: bool, during_first_target: bool) {
     use shipper_core::state::events::{EventLog, events_path};
     use shipper_core::types::{EventType, PublishEvent};
 
@@ -996,40 +1003,168 @@ fn later_registry_hold_keeps_resume_json_streams_separate() {
         .assert()
         .success();
 
-    // A later target can retain a cleanup hold even after the earlier
-    // registry produced a receipt. No additional upload is allowed.
+    let earlier = fixture.root().join(".shipper/crates-io");
+    let journal = events_path(&earlier);
+    let receipt = earlier.join("receipt.json");
+    let events_before = fs::read(&journal).unwrap();
+    let receipt_before = fs::read(&receipt).unwrap();
     let path = events_path(&fixture.root().join(".shipper/private-reg"));
-    let mut log = EventLog::new();
-    log.record(PublishEvent {
-        timestamp: chrono::Utc::now(),
-        package: "private-only@0.1.0".into(),
-        event_type: EventType::PackageCleanupIncomplete {
-            message: "cleanup unconfirmed".into(),
-        },
-    });
-    log.write_to_file(&path).expect("record hold");
-    let events = fs::read(&path).expect("retained journal");
     let ledger = fs::read(fixture.root().join("cargo.log")).expect("first publish log");
-    for quiet in [false, true] {
-        let mut command = execution_command(&fixture, "resume", "2");
-        // A detached delivery failure must not prefix the typed error.
-        command.args(["--webhook-url", "invalid-url"]);
-        if quiet {
-            command.args(["--quiet", "--parallel"]);
-        }
-        let refused = command.assert().failure().get_output().clone();
+    let write_hold = move || {
+        let mut log = EventLog::new();
+        log.record(PublishEvent {
+            timestamp: chrono::Utc::now(),
+            package: "private-only@0.1.0".into(),
+            event_type: EventType::PackageCleanupIncomplete {
+                message: "cleanup unconfirmed".into(),
+            },
+        });
+        log.write_to_file(&path).expect("record hold");
+        let events = fs::read(&path).expect("retained journal");
+        (path, events)
+    };
+    let mut command = execution_command(&fixture, "resume", "2");
+    if quiet {
+        command.args(["--quiet", "--parallel"]);
+    }
+
+    let (refused, (path, events)) = if during_first_target {
+        // The first target is already admitted. Record the second target's
+        // hold before acknowledging the first callback. Delivery failure
+        // must not prefix the typed refusal or prevent the locked recheck.
+        let server = Server::http("127.0.0.1:0").unwrap();
+        command.args(["--webhook-url", &format!("http://{}", server.server_addr())]);
+        let writer = thread::spawn(move || {
+            let request = server
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("first notification");
+            assert_eq!(request.method().as_str(), "POST");
+            let snapshot = write_hold();
+            request.respond(Response::empty(400)).unwrap();
+            snapshot
+        });
+        let result = command.assert().failure().get_output().clone();
+        (result, writer.join().unwrap())
+    } else {
+        let snapshot = write_hold();
+        (command.assert().failure().get_output().clone(), snapshot)
+    };
+    if during_first_target {
         let completed: Value =
             serde_json::from_slice(&refused.stdout).expect("only the earlier receipt");
         assert_eq!(completed["schema_version"], "shipper.resume.v1");
         assert_eq!(package_names(&completed["receipt"]), ["common"]);
-        let failure: Value = serde_json::from_slice(&refused.stderr).unwrap_or_else(|error| {
-            panic!("{error}: {}", String::from_utf8_lossy(&refused.stderr))
+        assert!(fs::read(journal).unwrap().len() > events_before.len());
+    } else {
+        assert!(
+            refused.stdout.is_empty(),
+            "a known hold must block the entire batch"
+        );
+        assert_eq!(fs::read(journal).unwrap(), events_before);
+        assert_eq!(fs::read(receipt).unwrap(), receipt_before);
+    }
+    let failure: Value = serde_json::from_slice(&refused.stderr)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&refused.stderr)));
+    assert_eq!(failure["schema_version"], "shipper.resume.error.v1");
+    assert_eq!(failure["category"], "cleanup_incomplete");
+    assert_eq!(failure["safe_to_resume"]["value"], false);
+    assert_eq!(fs::read(fixture.root().join("cargo.log")).unwrap(), ledger);
+    assert_eq!(fs::read(&path).unwrap(), events);
+}
+
+#[test]
+#[serial_test::serial]
+fn batch_publish_remembers_the_later_targets_retained_state() {
+    for parallel in [false, true] {
+        let fixture = Fixture::new();
+        let public = LocalRegistry::new(&fixture, "crates-io");
+        let private = LocalRegistry::new(&fixture, "private-reg");
+        fixture.catalog(&public.api, &private.api);
+        execution_command(&fixture, "publish", "1")
+            .assert()
+            .success();
+        let later = fixture.root().join(".shipper/private-reg");
+        let retained = fixture.root().join("retained");
+        let receipt = fs::read(later.join("receipt.json")).unwrap();
+        let ledger = fs::read(fixture.root().join("cargo.log")).unwrap();
+        public.requests.lock().unwrap().clear();
+        private.requests.lock().unwrap().clear();
+
+        // Keep a valid alias in place during the initial batch check. Rotate
+        // the later target only when the first has begun sending notifications.
+        #[cfg(unix)]
+        {
+            fs::rename(&later, &retained).unwrap();
+            std::os::unix::fs::symlink(&retained, &later).unwrap();
+        }
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let mut command = execution_command(&fixture, "publish", "2");
+        if parallel {
+            command.arg("--parallel");
+        }
+        command.args(["--webhook-url", &format!("http://{}", server.server_addr())]);
+        let writer = thread::spawn(move || {
+            let request = server
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap()
+                .expect("first target notification");
+            assert_eq!(request.method().as_str(), "POST");
+            #[cfg(unix)]
+            fs::remove_file(&later).unwrap();
+            #[cfg(not(unix))]
+            fs::rename(&later, &retained).unwrap();
+            fs::create_dir(&later).unwrap();
+            request.respond(Response::empty(400)).unwrap();
+            (later, retained)
         });
-        assert_eq!(failure["schema_version"], "shipper.resume.error.v1");
-        assert_eq!(failure["category"], "cleanup_incomplete");
-        assert_eq!(failure["safe_to_resume"]["value"], false);
+        let result = command.output().unwrap();
+        let (later, retained) = writer.join().unwrap();
+        assert!(
+            !result.status.success(),
+            "a retained target became a fresh run"
+        );
+        let failure: Value = serde_json::from_slice(&result.stderr).expect("one publish error");
+        assert_eq!(failure["schema_version"], "shipper.publish.error.v1");
+        assert_eq!(failure["category"], "state_conflict");
+        assert_eq!(failure["safe_to_rerun"]["value"], false);
+        let first: Value = serde_json::from_slice(&result.stdout).expect("first receipt only");
+        assert_eq!(package_names(&first["receipt"]), ["common"]);
+        assert_eq!(fs::read_dir(&later).unwrap().count(), 0);
+        assert_eq!(fs::read(retained.join("receipt.json")).unwrap(), receipt);
+        public.assert_no_requests();
+        private.assert_no_requests();
         assert_eq!(fs::read(fixture.root().join("cargo.log")).unwrap(), ledger);
-        assert_eq!(fs::read(&path).unwrap(), events);
+
+        fs::remove_dir(&later).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&retained, &later).unwrap();
+        #[cfg(not(unix))]
+        fs::rename(&retained, &later).unwrap();
+        let mut restored = execution_command(&fixture, "publish", "2");
+        if parallel {
+            restored.arg("--parallel");
+        }
+        let result = restored
+            .assert()
+            .success()
+            .stderr(predicates::str::is_empty());
+        let reports = serde_json::Deserializer::from_slice(&result.get_output().stdout)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("restored publish stream");
+        let [earlier, later] = reports.as_slice() else {
+            panic!("expected receipts for both restored targets");
+        };
+        let original: Value = serde_json::from_slice(&receipt).expect("retained receipt");
+        assert!(original["plan_id"].is_string());
+        assert_eq!(earlier["plan_id"], first["plan_id"]);
+        assert_eq!(later["plan_id"], original["plan_id"]);
+        assert_eq!(package_names(&earlier["receipt"]), ["common"]);
+        assert_eq!(package_names(&later["receipt"]), ["common", "private-only"]);
+        public.assert_no_requests();
+        private.assert_no_requests();
+        assert_eq!(fs::read(fixture.root().join("cargo.log")).unwrap(), ledger);
     }
 }
 

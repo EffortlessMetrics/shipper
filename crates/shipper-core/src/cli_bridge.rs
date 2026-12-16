@@ -17,6 +17,17 @@ pub fn precheck_rehearsal_target(
     state_dir: &Path,
     reporter: &mut dyn crate::engine::Reporter,
 ) -> Result<()> {
+    precheck_batch_target(ws, opts, state_dir, reporter).map(drop)
+}
+
+/// Return whether the batch already observed publication state here. In
+/// that case a later target must require existing state during admission.
+pub fn precheck_batch_target(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state_dir: &Path,
+    reporter: &mut dyn crate::engine::Reporter,
+) -> Result<bool> {
     crate::engine::precheck_rehearsal_target(ws, opts, state_dir, reporter)
 }
 
@@ -132,8 +143,20 @@ pub fn has_not_published_retryable_posture(
     crate::state::consistency::has_not_published_retryable_posture(state, reconciliation)
 }
 
-/// Read authoritative events and advisory lock evidence without modifying it.
+/// A missing directory is distinct from an unresolved path to a run.
+pub fn state_directory_exists(path: &Path) -> Result<bool> {
+    crate::state::execution_state::state_directory_exists(path)
+}
+
+/// Distinguish an invalid retained entry without matching diagnostic text.
+pub fn is_invalid_evidence_entry(error: &anyhow::Error) -> bool {
+    error.is::<crate::state::execution_state::InvalidEvidenceEntry>()
+}
+
+/// Check the execution entries before deriving durable advice. Unlike archive
+/// inspection, a positive recommendation must account for writer requirements.
 pub fn observe_run(state_dir: &Path, workspace_root: Option<&Path>) -> Result<RunObservation> {
+    crate::state::execution_state::check_publication_files(state_dir)?;
     crate::state::run_observation::observe_run(state_dir, workspace_root)
 }
 

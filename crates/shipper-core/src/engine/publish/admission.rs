@@ -37,16 +37,18 @@ pub(in crate::engine) fn precheck(
 }
 
 /// Early refusal only. A batch must not start with a known gap at a later
-/// target. Each actual execution re-reads the evidence under its own lock.
+/// target. If state exists, require it again when this target runs. Each
+/// actual execution re-reads the evidence under its own lock.
 pub(crate) fn precheck_rehearsal_target(
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
     state_dir: &Path,
     reporter: &mut dyn crate::engine::Reporter,
-) -> Result<()> {
-    let (_, log) = load_cleanup_checked_evidence(state_dir).context(PublishAdmissionError)?;
+) -> Result<bool> {
+    let (state, log) = load_cleanup_checked_evidence(state_dir).context(PublishAdmissionError)?;
     crate::engine::rehearsal::enforce_gate(ws, opts, state_dir, &log, reporter)
-        .context(crate::engine::RehearsalGateError)
+        .context(crate::engine::RehearsalGateError)?;
+    Ok(state.is_some())
 }
 
 struct Retained {
@@ -541,14 +543,17 @@ pub(in crate::engine) fn ensure_no_cleanup_hold(state: &ExecutionState) -> Resul
 fn load_cleanup_checked_evidence(
     state_dir: &Path,
 ) -> Result<(Option<ExecutionState>, events::EventLog)> {
+    state::state_directory_exists(state_dir)?;
     // The underlying event reader includes malformed line content in its
     // context. Do not echo arbitrary retained payloads through this admission
     // boundary, including when the projection is missing or unreadable.
-    let retained = state::state_path(state_dir)
-        .try_exists()
-        .map_err(anyhow::Error::from)
-        .and_then(|_| state::load_state(state_dir))
-        .map_err(|error| {
+    let retained = state::retained_file(&state::state_path(state_dir))
+        .context("cannot inspect retained publication state")
+        .and_then(|present| {
+        if !present {
+            return Ok(None);
+        }
+        state::load_state(state_dir).map_err(|error| {
             // Keep the actionable error category without forwarding serde's
             // arbitrary retained values (for example an unknown enum variant).
             if error.is::<serde_json::Error>() {
@@ -560,7 +565,8 @@ fn load_cleanup_checked_evidence(
                     "cannot inspect retained publication state; preserve the evidence before retrying"
                 )
             }
-        });
+        })
+    });
     if let Ok(Some(state)) = &retained {
         ensure_no_cleanup_hold(state)?;
     }
@@ -568,12 +574,10 @@ fn load_cleanup_checked_evidence(
     // Only a missing directory entry means there is no history. In
     // particular a dangling link must never turn a retained receipt into
     // standalone evidence or redirect the next append.
-    let log = match std::fs::symlink_metadata(&events_path) {
-        Ok(meta) if meta.is_file() => events::EventLog::read_existing_from_file(&events_path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(events::EventLog::new()),
-        _ => bail!(
-            "cannot inspect retained publication events; expected a regular journal file; preserve the evidence before retrying"
-        ),
+    let log = if state::retained_file(&events_path)? {
+        events::EventLog::read_existing_from_file(&events_path)
+    } else {
+        Ok(events::EventLog::new())
     };
     let held_package = match &log {
         Ok(log) => log
@@ -595,7 +599,10 @@ fn load_cleanup_checked_evidence(
     })?;
     // A readable hold event takes precedence over a malformed projection;
     // otherwise any unreadable artifact still refuses admission.
-    Ok((retained?, log))
+    let retained = retained?;
+    state::retained_file(&state::receipt_path(state_dir))?;
+    state::retained_file(&state::reconciliation_path(state_dir))?;
+    Ok((retained, log))
 }
 
 /// A positive, fully typed hold record still refuses cleanup when a different

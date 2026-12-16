@@ -84,6 +84,79 @@ pub fn remediation_plan_path(state_dir: &Path) -> PathBuf {
     state_dir.join(REMEDIATION_PLAN_FILE)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum InvalidEvidenceEntry {
+    #[error("expected a regular file at {}. Preserve the retained evidence and inspect the path", .0.display())]
+    File(PathBuf),
+    #[error("cannot resolve state directory {}. Preserve the original run and inspect the path", .0.display())]
+    Directory(PathBuf),
+}
+
+/// A child lookup can return NotFound below a lost directory link. Inspect
+/// directory entries up to the first existing ancestor and require it to
+/// resolve to a directory. Valid directory aliases still share one writer.
+pub(crate) fn state_directory_exists(path: &Path) -> Result<bool> {
+    let check = || -> std::io::Result<bool> {
+        use std::io::{Error, ErrorKind};
+        // Strip trailing separators before inspecting the link itself.
+        let normalized = path.components().as_path();
+        for candidate in normalized.ancestors() {
+            let entry = if candidate.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                candidate
+            };
+            let meta = match fs::symlink_metadata(entry) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    // Creating a missing component before ".." could expose
+                    // an existing run that this lookup cannot see.
+                    if candidate.components().next_back() == Some(std::path::Component::ParentDir) {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                result => result?,
+            };
+            let resolved = if meta.is_symlink() {
+                fs::metadata(entry)?
+            } else {
+                meta
+            };
+            if !resolved.is_dir() {
+                return Err(Error::from(ErrorKind::NotADirectory));
+            }
+            return Ok(candidate == normalized);
+        }
+        Err(Error::from(ErrorKind::NotFound))
+    };
+    check().with_context(|| InvalidEvidenceEntry::Directory(path.to_owned()))
+}
+
+/// A publisher may replace these entries or append to the journal. A link
+/// (even to a regular file) is not the entry the operator expects it to update.
+/// Only an absent directory entry can represent missing publication evidence.
+pub(crate) fn retained_file(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(_) => Err(InvalidEvidenceEntry::File(path.to_owned()).into()),
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", path.display())),
+    }
+}
+
+pub(crate) fn check_publication_files(state_dir: &Path) -> Result<()> {
+    state_directory_exists(state_dir)?;
+    for path in [
+        state_path(state_dir),
+        super::events::events_path(state_dir),
+        receipt_path(state_dir),
+        reconciliation_path(state_dir),
+    ] {
+        retained_file(&path)?;
+    }
+    Ok(())
+}
+
 pub fn load_state(state_dir: &Path) -> Result<Option<ExecutionState>> {
     let path = state_path(state_dir);
     if !path.exists() {

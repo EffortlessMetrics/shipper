@@ -154,3 +154,63 @@ fn same_plan_checkpoint_in_another_checkout_retains_attempt_history() -> Result<
     }
     Ok(())
 }
+
+#[test]
+#[serial]
+fn final_admission_rechecks_cleanup_after_a_clear_precheck() -> Result<()> {
+    for parallel in [false, true] {
+        let fixture = Fixture::new(parallel, false);
+        fixture.seed_stop()?;
+        let mut opts = fixture.opts.clone();
+        opts.max_attempts = 2;
+        let required = publish::admission::precheck(&fixture.ws, &opts, &fixture.state_dir, true)?;
+        ensure!(required);
+
+        // A later target's precheck can also pass. Change only its journal
+        // before the caller reserves ownership and re-reads the evidence.
+        let path = events::events_path(&fixture.state_dir);
+        let before = fs::read(&path)?;
+        let mut journal = events::EventLog::new();
+        journal.record(PublishEvent {
+            timestamp: Utc::now(),
+            package: "demo@0.1.0".into(),
+            event_type: EventType::PackageCleanupIncomplete {
+                message: "process cleanup unconfirmed after precheck".into(),
+            },
+        });
+        journal.write_to_file(&path)?;
+        let after = fs::read(&path)?;
+        let appended = after
+            .strip_prefix(before.as_slice())
+            .context("journal prefix changed")?;
+        let added: PublishEvent = serde_json::from_slice(appended)?;
+        ensure!(matches!(
+            added.event_type,
+            EventType::PackageCleanupIncomplete { .. }
+        ));
+        let retained = fixture.snapshot()?;
+        let hits = fixture.registry.hits();
+        let cargo = fixture.cargo_calls();
+        let error = fixture.with_cargo("71", || {
+            publish::bootstrap::prepare_publish_run(
+                &fixture.ws,
+                &opts,
+                &mut CollectingReporter::default(),
+                required,
+                init_registry_client,
+            )
+            .err()
+            .context("final admission must reject a new cleanup hold")
+        })?;
+        ensure!(
+            matches!(
+                classify_publish_stop(&error),
+                Some(PublishStopClassification::CleanupIncomplete)
+            ),
+            "expected a cleanup hold, got {error:#}"
+        );
+        ensure!(fixture.snapshot()? == retained);
+        ensure!(fixture.cargo_calls() == cargo && fixture.registry.hits() == hits);
+    }
+    Ok(())
+}

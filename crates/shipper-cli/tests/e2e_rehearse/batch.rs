@@ -4,6 +4,9 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "retained_files.rs"]
+mod retained_files;
+
 struct Batch {
     fixture: RehearsalFixture,
     second: String,
