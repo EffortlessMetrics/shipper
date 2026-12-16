@@ -41,8 +41,7 @@ pub(crate) mod credentials;
 pub(crate) mod oidc;
 pub(crate) mod resolver;
 
-// Re-exports forming the public-to-crate API. Exposed further as
-// `shipper::auth::*` by the facade module in `lib.rs`.
+// The public subset is re-exported by crate::auth in lib.rs.
 pub use credentials::{CREDENTIALS_FILE, list_configured_registries};
 pub use oidc::is_trusted_publishing_available;
 pub use resolver::{

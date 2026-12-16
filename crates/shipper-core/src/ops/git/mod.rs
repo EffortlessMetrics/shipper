@@ -1,8 +1,7 @@
 //! Git repository operations (cleanliness, context capture).
 //!
-//! Absorbed into `crate::ops::git` from the standalone `shipper-git` microcrate.
-//! The facade is re-exported at `shipper::git` (see `lib.rs`) so external
-//! consumers keep using the historical `shipper::git::*` public API.
+//! [`crate::git`] exposes these helpers to embedding applications as
+//! `shipper_core::git`.
 //!
 //! Split:
 //!
@@ -22,8 +21,7 @@ pub(crate) mod bin_override;
 pub(crate) mod cleanliness;
 pub(crate) mod context;
 
-// Public-to-crate API re-exports; reachable via `shipper::git::*` through the
-// façade module in `lib.rs`.
+// Also re-exported by crate::git.
 pub use cleanliness::{ensure_git_clean, is_git_clean};
 
 use crate::types::GitContext;

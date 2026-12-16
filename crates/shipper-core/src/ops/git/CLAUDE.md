@@ -6,7 +6,8 @@
 
 ## Public-to-crate API
 
-Re-exported at `shipper::git` (preserved backward compatibility with the old shim):
+External callers import `shipper_core::git`. Within `shipper-core`, the same
+module is available as `crate::git`.
 
 - `collect_git_context() -> Option<crate::types::GitContext>` — populate a
   `GitContext` for the current working directory. Returns `None` when the CWD

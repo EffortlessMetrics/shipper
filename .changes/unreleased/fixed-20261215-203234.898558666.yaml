@@ -1,0 +1,6 @@
+kind: fixed
+body: Correct the Git helper imports in the Rust API guide. Add `shipper-core` to your dependencies and call `shipper_core::git::collect_git_context_at` with the workspace path.
+time: 2026-12-15T20:32:34.898558666-05:00
+custom:
+    Audience: Embedders
+    Importance: Detailed
