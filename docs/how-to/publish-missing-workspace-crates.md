@@ -73,14 +73,23 @@ uploads to repeat from an exit code alone.
 
 ## Exit behavior contract
 
+This table covers Shipper 0.5 with a single target registry. The `0` and
+partial-result `2` rows assume Shipper delivered the report.
+
 | Scenario | Exit |
 |---|---:|
 | All versions already exist | `0` |
 | Mixed existing and missing, publish succeeds | `0` |
 | Error before a receipt is finalized | `1` |
+| Writing the final report fails after saving a receipt | `1` |
 | Finalized partial result, including all packages failed | `2` |
 | Ambiguous cargo result reconciled to published | `0` |
 | Ambiguous cargo result still unknown | `1` and no retry command |
+
+If writing the report fails, discard incomplete output and keep the full state directory.
+Check the saved result and the registry before retrying. With multiple
+registries, check each target separately. See
+[what to do when reporting fails](../reference/cli.md#if-the-final-report-cannot-be-written).
 
 A command-line usage error can also exit `2`. For a completed run that
 finalized a receipt, use the

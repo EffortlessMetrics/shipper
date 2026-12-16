@@ -142,13 +142,26 @@ Use [durable status](../release/0.5.0-migration.md#encryption-migration) for
 encrypted state and receipt inspection. Encrypted execution is unsupported.
 
 Fields introduced after 0.4 are unknown when the old artifact cannot provide
-evidence unless their schema defines an explicit compatibility default. The
-current exception is `Receipt.execution_result`: a missing value in a legacy
-all-published receipt deserializes as `success`, as preserved by
-`receipt_without_execution_result_defaults_to_success`. Consumers must not
-invent defaults for other absent evidence. See
-[INVARIANTS.md](../INVARIANTS.md) for the full compatibility and event-first
-contract.
+evidence unless their schema defines an explicit compatibility default. See
+the [migration guide](../release/0.5.0-migration.md#reading-04-evidence-and-upgrading-an-active-run)
+for the limits of plaintext recovery and encrypted inspection. Check
+`shipper status --durable` in the matching checkout before resuming.
+
+**Reading a 0.4.0 receipt in Rust.** Use
+`shipper::state::execution_state::load_receipt` with the state directory.
+Deserializing directly into `Receipt` defaults a missing `execution_result`
+to `success`, even if work remains. For `shipper.receipt.v2` from 0.4.0,
+the loader recovers `partial_failure` in memory when the field is absent
+and any package is neither published nor skipped. It preserves an explicit
+result and leaves the file unchanged. Check the result against the journal.
+
+**Rebuilding 0.4.0 attempts.** The old `package_attempted` event omitted
+`max_attempts`. Without a recorded retry limit, replay uses the attempt
+number as a fallback. For example, a rebuilt first attempt can show `1`
+even when the saved state recorded a limit of `12`. Keep the original
+state for historical limits and Cargo completion times. A rebuilt value
+alone cannot authorize a retry. See the
+[replay rules](../INVARIANTS.md#event-order-and-wall-clock-time).
 
 Use Shipper 0.5 to resume a run once `package_upload_unconfirmed`
 or `package_not_launched` appears in its journal. The 0.4 reader predates both
@@ -406,12 +419,16 @@ configuration, authentication settings, and `SHIPPER_GIT_BIN` remain available.
 
 `execution_result` is the aggregate receipt outcome: `"success"`,
 `"partial_failure"`, or the compatibility-retained `"complete_failure"` value.
-Current finalized publish/resume runs emit `success` (exit `0`) or
-`partial_failure` (exit `2`); `complete_failure` is not currently reachable
-from receipt finalization. Exit `1` means the command errored before a receipt
-was finalized, so do not infer it from `receipt.json`. The field is
-`#[serde(default)]` — receipts written before it existed deserialize as
-`"success"`.
+Current `publish` and `resume` runs finalize receipts with `success` or
+`partial_failure`. For a single target, these return `0` and `2` respectively
+when reporting succeeds.
+
+**Exit `1` can occur before or after finalization.** A full destination or a
+closed pipe can leave a valid receipt and incomplete output. A later
+registry can fail after an earlier one finished. Keep the entire state
+directory. Match each receipt to its plan and registry, then check the
+journal and registry before deciding whether to resume. See
+[reporting failures](cli.md#if-the-final-report-cannot-be-written).
 
 ## jq one-liners
 
