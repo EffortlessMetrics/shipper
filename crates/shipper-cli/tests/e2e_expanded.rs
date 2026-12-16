@@ -3646,6 +3646,15 @@ fn preflight_allow_dirty_snapshot() {
         .expect("failed to run");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains('\x1b'),
+        "redirected preflight must be plain"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Finishability: NOT PROVEN")
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("--- stdout ---\n{stdout}--- stderr ---\n{stderr}");
     assert_snapshot!(

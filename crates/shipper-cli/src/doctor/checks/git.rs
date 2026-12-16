@@ -16,22 +16,26 @@ pub(in crate::doctor) struct GitCheck {
     pub findings: Vec<Finding>,
 }
 
-pub(in crate::doctor) fn check(ws: &plan::PlannedWorkspace) -> GitCheck {
-    let check = inspect(ws);
+pub(in crate::doctor) fn write_human(
+    out: &mut impl std::io::Write,
+    check: &GitCheck,
+) -> std::io::Result<()> {
     if check.is_repository {
-        println!(
+        writeln!(
+            out,
             "git_commit: {}",
             check.commit.clone().unwrap_or_else(|| "-".into())
-        );
-        println!(
+        )?;
+        writeln!(
+            out,
             "git_branch: {}",
             check.branch.clone().unwrap_or_else(|| "-".into())
-        );
-        println!("git_dirty: {}", check.dirty.unwrap_or(false));
+        )?;
+        writeln!(out, "git_dirty: {}", check.dirty.unwrap_or(false))?;
     } else {
-        println!("git_context: not a git repository");
+        writeln!(out, "git_context: not a git repository")?;
     }
-    check
+    Ok(())
 }
 
 pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {

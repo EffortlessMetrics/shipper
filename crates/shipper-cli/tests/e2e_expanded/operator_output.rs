@@ -250,3 +250,129 @@ fn clean_force_warning_failure_precedes_any_removal() {
     assert!(!state.exists());
     assert!(!prior.exists());
 }
+
+#[test]
+fn plan_report_writes_are_checked() {
+    let td = tempdir().unwrap();
+    create_multi_crate_workspace(td.path());
+    for args in [
+        ["plan", "--verbose"],
+        ["plan", "--format=json"],
+        ["plan", "--quiet"],
+    ] {
+        closed_stdout(td.path(), &args, &["write plan", "stdout"]);
+    }
+}
+
+// Keep the peer reachable until the command exits. A successful join
+// alone cannot distinguish no probes from a missing or timed-out request.
+fn count_registry_requests(status: u16, expected: usize, run: impl FnOnce(&str)) {
+    use std::sync::mpsc;
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", server.server_addr());
+    let (stop, done) = mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        while matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            if let Some(req) = server.recv_timeout(Duration::from_millis(20)).unwrap() {
+                assert_eq!(req.method(), &tiny_http::Method::Get);
+                requests.push(req.url().to_owned());
+                req.respond(
+                    tiny_http::Response::from_string(r#"{"crate":{"id":"demo"}}"#)
+                        .with_status_code(status),
+                )
+                .unwrap();
+            }
+        }
+        requests
+    });
+    run(&url);
+    drop(stop);
+    let requests = peer.join().unwrap();
+    assert_eq!(requests.len(), expected, "observed {requests:?}");
+}
+
+#[test]
+fn doctor_report_writes_are_checked() {
+    let td = tempdir().unwrap();
+    create_workspace(td.path());
+    for (format, requests) in [("text", 0), ("json", 1)] {
+        count_registry_requests(200, requests, |url| {
+            closed_stdout(
+                td.path(),
+                &[
+                    "--allow-loopback",
+                    "--api-base",
+                    url,
+                    "doctor",
+                    "--format",
+                    format,
+                ],
+                &["write doctor", "stdout"],
+            );
+        });
+    }
+}
+
+#[test]
+fn status_report_writes_are_checked() {
+    let td = tempdir().unwrap();
+    create_workspace(td.path());
+    for format in ["text", "json"] {
+        count_registry_requests(200, 1, |url| {
+            closed_stdout(
+                td.path(),
+                &[
+                    "--allow-loopback",
+                    "--api-base",
+                    url,
+                    "status",
+                    "--format",
+                    format,
+                ],
+                &["write status", "stdout"],
+            );
+        });
+        count_registry_requests(200, 0, |url| {
+            closed_stdout(
+                td.path(),
+                &[
+                    "--allow-loopback",
+                    "--api-base",
+                    url,
+                    "status",
+                    "--durable",
+                    "--format",
+                    format,
+                ],
+                &["write durable status", "stdout"],
+            );
+        });
+    }
+}
+
+#[test]
+fn preflight_report_writes_are_checked() {
+    let td = tempdir().unwrap();
+    create_workspace(td.path());
+    for format in ["text", "json"] {
+        count_registry_requests(404, 2, |url| {
+            closed_stdout(
+                td.path(),
+                &[
+                    "--allow-loopback",
+                    "--api-base",
+                    url,
+                    "--allow-dirty",
+                    "--skip-ownership-check",
+                    "--verify-mode",
+                    "none",
+                    "preflight",
+                    "--format",
+                    format,
+                ],
+                &["write preflight", "stdout"],
+            );
+        });
+    }
+}

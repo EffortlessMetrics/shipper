@@ -2699,7 +2699,8 @@ pub fn run() -> Result<std::process::ExitCode> {
 
     match cli.cmd.expect("subcommand checked above") {
         Commands::Plan => {
-            print_plan(primary_plan()?, cli.verbose, &cli.format);
+            let ws = primary_plan()?;
+            stdout_report("plan", |out| write_plan(out, ws, cli.verbose, &cli.format))?;
         }
         Commands::Preflight { preflight_only } => {
             let planned = planned_workspaces
@@ -2720,7 +2721,7 @@ pub fn run() -> Result<std::process::ExitCode> {
                 );
                 preflight_failure_hint(&state_dir, preflight_only)
             })?;
-            print_preflight(&rep, &cli.format);
+            stdout_report("preflight", |out| write_preflight(out, &rep, &cli.format))?;
         }
         Commands::Publish => {
             if let Err(error) = engine::prevalidate_publish_registry_tokens(primary_plan()?, &opts)
@@ -2993,7 +2994,9 @@ pub fn run() -> Result<std::process::ExitCode> {
                 registries: registry_reports,
                 outcome,
             };
-            write_status_report(&report, &cli.format)?;
+            stdout_report("status", |out| {
+                write_status_report(out, &report, &cli.format)
+            })?;
         }
         Commands::Doctor => {
             if cli.format == "json" {
@@ -3012,11 +3015,13 @@ pub fn run() -> Result<std::process::ExitCode> {
                 for (idx, current_planned) in planned_workspaces.iter().enumerate() {
                     if opts.registries.len() > 1 {
                         let reg = &current_planned.plan.registry;
-                        println!(
+                        writeln!(
+                            std::io::stdout().lock(),
                             "\n🩺 Diagnostics for registry: {} ({})",
                             reg.name,
                             doctor::redact_diagnostic_value(&reg.api_base)
-                        );
+                        )
+                        .context("failed to write doctor heading to stdout")?;
                     }
                     doctor::run(
                         current_planned,
@@ -3913,65 +3918,81 @@ struct PreflightArtifactReport {
     description: &'static str,
 }
 
-fn print_plan(ws: &plan::PlannedWorkspace, verbose: bool, format: &str) {
+fn write_plan(
+    out: &mut impl std::io::Write,
+    ws: &plan::PlannedWorkspace,
+    verbose: bool,
+    format: &str,
+) -> Result<()> {
     let report = build_plan_report(ws);
     if format == "json" {
-        let json = serde_json::to_string_pretty(&report).expect("serialize plan report");
-        println!("{}", json);
-        return;
+        let json = serde_json::to_string_pretty(&report).context("serialize plan report")?;
+        writeln!(out, "{}", json)?;
+        return Ok(());
     }
 
-    println!("plan_id: {}", ws.plan.plan_id);
-    println!(
+    writeln!(out, "plan_id: {}", ws.plan.plan_id)?;
+    writeln!(
+        out,
         "registry: {} ({})",
         ws.plan.registry.name, ws.plan.registry.api_base
-    );
-    println!("workspace_root: {}", ws.workspace_root.display());
-    println!();
+    )?;
+    writeln!(out, "workspace_root: {}", ws.workspace_root.display())?;
+    writeln!(out)?;
 
     let total_packages = ws.plan.packages.len();
-    println!("Total packages to publish: {}", total_packages);
-    println!("Plan summary:");
-    println!("  Publishable packages: {}", total_packages);
-    println!("  Skipped packages: {}", ws.skipped.len());
-    println!(
+    writeln!(out, "Total packages to publish: {}", total_packages)?;
+    writeln!(out, "Plan summary:")?;
+    writeln!(out, "  Publishable packages: {}", total_packages)?;
+    writeln!(out, "  Skipped packages: {}", ws.skipped.len())?;
+    writeln!(
+        out,
         "  Internal dependency edges: {}",
         internal_dependency_edges(&ws.plan)
-    );
-    println!("  Publish levels: {}", ws.plan.group_by_levels().len());
-    println!("  Plan artifact: .shipper/plan.txt (`shipper plan --format json` capture)");
-    println!();
+    )?;
+    writeln!(out, "  Publish levels: {}", ws.plan.group_by_levels().len())?;
+    writeln!(
+        out,
+        "  Plan artifact: .shipper/plan.txt (`shipper plan --format json` capture)"
+    )?;
+    writeln!(out)?;
 
     if !ws.skipped.is_empty() {
-        println!("Skipped packages:");
+        writeln!(out, "Skipped packages:")?;
         for p in &ws.skipped {
-            println!("  - {}@{} ({})", p.name, p.version, p.reason);
+            writeln!(out, "  - {}@{} ({})", p.name, p.version, p.reason)?;
         }
-        println!();
+        writeln!(out)?;
     }
 
     if verbose {
         // Enhanced verbose output with dependency analysis
-        print_detailed_plan(ws);
+        write_detailed_plan(out, ws)?;
     } else {
         // Simple output
         for (idx, p) in ws.plan.packages.iter().enumerate() {
-            println!(
+            writeln!(
+                out,
                 "{:>3}. {}@{} ({})",
                 idx + 1,
                 p.name,
                 p.version,
                 dependency_summary(&ws.plan, p)
-            );
+            )?;
         }
     }
 
-    println!();
-    println!("Result: {}", plan_outcome_summary(&report.outcome));
+    writeln!(out)?;
+    writeln!(out, "Result: {}", plan_outcome_summary(&report.outcome))?;
     match report.outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", report.outcome.next_action.reason),
-        None => println!("Next: {}", report.outcome.next_action.reason),
+        Some(command) => writeln!(
+            out,
+            "Next: {command} — {}",
+            report.outcome.next_action.reason
+        )?,
+        None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
     }
+    Ok(())
 }
 
 fn build_plan_report(ws: &plan::PlannedWorkspace) -> PlanReport {
@@ -4183,44 +4204,48 @@ fn dependency_names(plan: &ReleasePlan, package: &PlannedPackage) -> Vec<String>
         .unwrap_or_default()
 }
 
-fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
+fn write_detailed_plan(out: &mut impl std::io::Write, ws: &plan::PlannedWorkspace) -> Result<()> {
     // Get dependency levels for parallel publishing analysis
     let levels = ws.plan.group_by_levels();
     let total_levels = levels.len();
 
-    println!("=== Dependency Analysis ===");
-    println!();
+    writeln!(out, "=== Dependency Analysis ===")?;
+    writeln!(out)?;
 
     // Show dependency levels for parallel publishing
-    println!("Publishing Levels (packages at same level can be published in parallel):");
-    println!();
+    writeln!(
+        out,
+        "Publishing Levels (packages at same level can be published in parallel):"
+    )?;
+    writeln!(out)?;
     for level in &levels {
         let level_pkgs: Vec<String> = level
             .packages
             .iter()
             .map(|p| format!("{}@{}", p.name, p.version))
             .collect();
-        println!("  Level {}: {}", level.level, level_pkgs.join(", "));
+        writeln!(out, "  Level {}: {}", level.level, level_pkgs.join(", "))?;
     }
-    println!();
+    writeln!(out)?;
 
     // Show full dependency graph
-    println!("Dependency Graph:");
-    println!();
+    writeln!(out, "Dependency Graph:")?;
+    writeln!(out)?;
     for (idx, p) in ws.plan.packages.iter().enumerate() {
-        println!(
+        writeln!(
+            out,
             "  {:>3}. {}@{} ({})",
             idx + 1,
             p.name,
             p.version,
             dependency_summary(&ws.plan, p)
-        );
+        )?;
     }
-    println!();
+    writeln!(out)?;
 
     // Show potential issues / preflight considerations
-    println!("=== Preflight Considerations ===");
-    println!();
+    writeln!(out, "=== Preflight Considerations ===")?;
+    writeln!(out)?;
 
     // Analyze potential issues
     let mut issues: Vec<String> = Vec::new();
@@ -4261,51 +4286,54 @@ fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
     }
 
     if issues.is_empty() {
-        println!("  No obvious issues detected.");
-        println!("  All packages have reasonable dependency structures.");
+        writeln!(out, "  No obvious issues detected.")?;
+        writeln!(out, "  All packages have reasonable dependency structures.")?;
     } else {
         for issue in &issues {
-            println!("{}", issue);
+            writeln!(out, "{}", issue)?;
         }
     }
-    println!();
+    writeln!(out)?;
 
     // Estimate time analysis (rough estimates)
-    println!("=== Estimated Publishing Analysis ===");
-    println!();
+    writeln!(out, "=== Estimated Publishing Analysis ===")?;
+    writeln!(out)?;
 
     // Calculate max parallel packages per level
     let max_parallel = levels.iter().map(|l| l.packages.len()).max().unwrap_or(0);
-    println!(
+    writeln!(
+        out,
         "  Parallel publishing: {}",
         if max_parallel > 1 {
             "enabled"
         } else {
             "sequential"
         }
-    );
-    println!("  Max concurrent packages: {}", max_parallel);
-    println!("  Total publish levels: {}", total_levels);
+    )?;
+    writeln!(out, "  Max concurrent packages: {}", max_parallel)?;
+    writeln!(out, "  Total publish levels: {}", total_levels)?;
 
     // Rough time estimate (assuming ~30s per package + network overhead)
     let total_packages = ws.plan.packages.len();
     let estimated_sequential_secs = total_packages * 30;
     let estimated_parallel_secs = levels.iter().map(|_l| 30).sum::<usize>();
-    println!(
+    writeln!(
+        out,
         "  Estimated time (sequential): ~{}s ({:.1}min)",
         estimated_sequential_secs,
         estimated_sequential_secs as f64 / 60.0
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  Estimated time (parallel): ~{}s ({:.1}min)",
         estimated_parallel_secs,
         estimated_parallel_secs as f64 / 60.0
-    );
-    println!();
+    )?;
+    writeln!(out)?;
 
     // Show final publish order
-    println!("=== Full Publish Order ===");
-    println!();
+    writeln!(out, "=== Full Publish Order ===")?;
+    writeln!(out)?;
     for (idx, p) in ws.plan.packages.iter().enumerate() {
         let level = levels
             .iter()
@@ -4313,53 +4341,81 @@ fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
         let level_str = level
             .map(|l| format!("[Level {}]", l.level))
             .unwrap_or_else(|| "[?]".to_string());
-        println!("  {:>3}. {} {} @{}", idx + 1, level_str, p.name, p.version);
+        writeln!(
+            out,
+            "  {:>3}. {} {} @{}",
+            idx + 1,
+            level_str,
+            p.name,
+            p.version
+        )?;
     }
+    Ok(())
 }
 
-fn print_preflight(rep: &PreflightReport, format: &str) {
+fn write_preflight(
+    out: &mut impl std::io::Write,
+    rep: &PreflightReport,
+    format: &str,
+) -> Result<()> {
     let report = build_preflight_json_report(rep);
     match format {
         "json" => {
-            let json = serde_json::to_string_pretty(&report).expect("serialize preflight report");
-            println!("{}", json);
+            let json =
+                serde_json::to_string_pretty(&report).context("serialize preflight report")?;
+            writeln!(out, "{}", json)?;
         }
         _ => {
-            println!("Preflight Report");
-            println!("===============");
-            println!();
-            println!("Plan ID: {}", rep.plan_id);
-            println!("Timestamp: {}", rep.timestamp.format("%Y-%m-%dT%H:%M:%SZ"));
-            println!();
-            println!(
+            writeln!(out, "Preflight Report")?;
+            writeln!(out, "===============")?;
+            writeln!(out)?;
+            writeln!(out, "Plan ID: {}", rep.plan_id)?;
+            writeln!(
+                out,
+                "Timestamp: {}",
+                rep.timestamp.format("%Y-%m-%dT%H:%M:%SZ")
+            )?;
+            writeln!(out)?;
+            writeln!(
+                out,
                 "Token Detected: {}",
                 if rep.token_detected { "✓" } else { "✗" }
-            );
-            println!();
+            )?;
+            writeln!(out)?;
 
-            // Display finishability with color-coded status
+            // Keep redirected reports plain. Reset color on this line so
+            // the package table and the calling shell retain their colors.
             let (finishability_color, finishability_text) = match rep.finishability {
                 Finishability::Proven => ("\x1b[32m", "PROVEN"),
                 Finishability::NotProven => ("\x1b[33m", "NOT PROVEN"),
                 Finishability::Failed => ("\x1b[31m", "FAILED"),
             };
-            println!(
-                "Finishability: {}{}",
-                finishability_color, finishability_text
-            );
-            println!();
+            if output::progress::is_tty()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            {
+                writeln!(
+                    out,
+                    "Finishability: {finishability_color}{finishability_text}\x1b[0m"
+                )?;
+            } else {
+                writeln!(out, "Finishability: {finishability_text}")?;
+            }
+            writeln!(out)?;
 
             // Display packages in table format
-            println!("Packages:");
-            println!(
+            writeln!(out, "Packages:")?;
+            writeln!(
+                out,
                 "┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐"
-            );
-            println!(
+            )?;
+            writeln!(
+                out,
                 "│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │"
-            );
-            println!(
+            )?;
+            writeln!(
+                out,
                 "├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤"
-            );
+            )?;
             for p in &rep.packages {
                 let published = if p.already_published { "Yes" } else { "No" };
                 let new_crate = if p.is_new_crate { "Yes" } else { "No" };
@@ -4382,15 +4438,17 @@ fn print_preflight(rep: &PreflightReport, format: &str) {
                     PreflightCheckStatus::Unknown => "unknown",
                 };
 
-                println!(
+                writeln!(
+                    out,
                     "│ {:<19} │ {:<7} │ {:<8} │ {:<8} │ {:<13} │ {:<11} │ {:<11} │",
                     p.name, p.version, published, new_crate, auth_type, ownership, dry_run
-                );
+                )?;
             }
-            println!(
+            writeln!(
+                out,
                 "└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘"
-            );
-            println!();
+            )?;
+            writeln!(out)?;
 
             // Display dry-run failures if any
             let failed_packages: Vec<_> = rep
@@ -4402,19 +4460,19 @@ fn print_preflight(rep: &PreflightReport, format: &str) {
                 .collect();
 
             if !failed_packages.is_empty() {
-                println!("Dry-run Failures:");
-                println!("-----------------");
+                writeln!(out, "Dry-run Failures:")?;
+                writeln!(out, "-----------------")?;
                 for p in failed_packages {
-                    println!("Package: {}@{}", p.name, p.version);
-                    println!("{}", p.dry_run_output.as_ref().unwrap());
-                    println!();
+                    writeln!(out, "Package: {}@{}", p.name, p.version)?;
+                    writeln!(out, "{}", p.dry_run_output.as_ref().unwrap())?;
+                    writeln!(out)?;
                 }
             } else if rep.finishability == Finishability::Failed && rep.dry_run_output.is_some() {
                 // Check if workspace dry-run failed
-                println!("Workspace Dry-run Failure:");
-                println!("--------------------------");
-                println!("{}", rep.dry_run_output.as_ref().unwrap());
-                println!();
+                writeln!(out, "Workspace Dry-run Failure:")?;
+                writeln!(out, "--------------------------")?;
+                writeln!(out, "{}", rep.dry_run_output.as_ref().unwrap())?;
+                writeln!(out)?;
             }
 
             // Summary
@@ -4428,35 +4486,44 @@ fn print_preflight(rep: &PreflightReport, format: &str) {
                 .filter(|p| p.dry_run_status.is_passed())
                 .count();
 
-            println!("Summary:");
-            println!("  Total packages: {}", total);
-            println!("  Already published: {}", already_published);
-            println!("  New crates: {}", new_crates);
-            println!("  Ownership verified: {}", ownership_verified);
-            println!("  Dry-run passed: {}", dry_run_passed);
+            writeln!(out, "Summary:")?;
+            writeln!(out, "  Total packages: {}", total)?;
+            writeln!(out, "  Already published: {}", already_published)?;
+            writeln!(out, "  New crates: {}", new_crates)?;
+            writeln!(out, "  Ownership verified: {}", ownership_verified)?;
+            writeln!(out, "  Dry-run passed: {}", dry_run_passed)?;
             if let Some(estimate) = &rep.estimated_publish_duration {
-                println!(
+                writeln!(
+                    out,
                     "  Estimated registry pacing: at least {}",
                     humantime::format_duration(estimate.minimum_registry_pacing)
-                );
-                println!(
+                )?;
+                writeln!(
+                    out,
                     "    profile={} first_publish={} updates={}",
                     estimate.registry_profile, estimate.first_publish_count, estimate.update_count
-                );
+                )?;
             }
-            println!();
+            writeln!(out)?;
 
-            print_preflight_proof_explanation(rep);
+            write_preflight_proof_explanation(out, &report)?;
 
-            println!("Result: {}", preflight_outcome_summary(&report.outcome));
+            writeln!(
+                out,
+                "Result: {}",
+                preflight_outcome_summary(&report.outcome)
+            )?;
             match report.outcome.next_action.command_line() {
-                Some(command) => {
-                    println!("Next: {command} — {}", report.outcome.next_action.reason)
-                }
-                None => println!("Next: {}", report.outcome.next_action.reason),
+                Some(command) => writeln!(
+                    out,
+                    "Next: {command} — {}",
+                    report.outcome.next_action.reason
+                )?,
+                None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
             }
         }
     }
+    Ok(())
 }
 
 fn build_preflight_outcome(rep: &PreflightReport) -> PreflightOutcomeReport {
@@ -4914,24 +4981,27 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     }
 }
 
-fn print_preflight_proof_explanation(rep: &PreflightReport) {
-    let report = build_preflight_json_report(rep);
-    println!("Proof explanation:");
+fn write_preflight_proof_explanation(
+    out: &mut impl std::io::Write,
+    report: &PreflightJsonReport,
+) -> Result<()> {
+    writeln!(out, "Proof explanation:")?;
     for (heading, items) in [
         ("Proven now", &report.proofs),
         ("Proof gaps", &report.gaps),
         ("Failed checks", &report.failed_checks),
         ("Live-release evidence", &report.live_release_evidence),
     ] {
-        println!("  {heading}:");
+        writeln!(out, "  {heading}:")?;
         if items.is_empty() {
-            println!("    - none.");
+            writeln!(out, "    - none.")?;
         }
         for item in items {
-            println!("    - {}", evidence_bullet(&item.summary));
+            writeln!(out, "    - {}", evidence_bullet(&item.summary))?;
         }
     }
-    println!();
+    writeln!(out)?;
+    Ok(())
 }
 
 fn package_ref(package: &PreflightPackage) -> String {
@@ -6335,38 +6405,51 @@ fn build_status_operator_outcome(registries: &[StatusRegistryReport]) -> StatusO
     }
 }
 
-fn write_status_report(report: &StatusReport, format: &str) -> Result<()> {
+fn write_status_report(
+    out: &mut impl std::io::Write,
+    report: &StatusReport,
+    format: &str,
+) -> Result<()> {
     if format == "json" {
         let json = serde_json::to_string_pretty(report).context("serialize status report")?;
-        println!("{json}");
+        writeln!(out, "{json}")?;
         return Ok(());
     }
 
-    println!("plan_id: {}", report.plan_id);
-    println!();
+    writeln!(out, "plan_id: {}", report.plan_id)?;
+    writeln!(out)?;
 
     let multiple_registries = report.registries.len() > 1;
     for (idx, registry) in report.registries.iter().enumerate() {
         if multiple_registries {
             if idx > 0 {
-                println!();
+                writeln!(out)?;
             }
-            println!(
+            writeln!(
+                out,
                 "📊 Status for registry: {} ({})",
                 registry.name, registry.api_base
-            );
+            )?;
         }
         for package in &registry.packages {
-            println!("{}@{}: {}", package.name, package.version, package.status);
+            writeln!(
+                out,
+                "{}@{}: {}",
+                package.name, package.version, package.status
+            )?;
         }
     }
 
-    println!();
-    println!("Result: {}", report.outcome.status.human_label());
-    println!("Publication performed: no");
+    writeln!(out)?;
+    writeln!(out, "Result: {}", report.outcome.status.human_label())?;
+    writeln!(out, "Publication performed: no")?;
     match report.outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", report.outcome.next_action.reason),
-        None => println!("Next: {}", report.outcome.next_action.reason),
+        Some(command) => writeln!(
+            out,
+            "Next: {command} — {}",
+            report.outcome.next_action.reason
+        )?,
+        None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
     }
 
     Ok(())
@@ -6382,14 +6465,13 @@ fn run_status_watch(
     let mut first = true;
 
     loop {
-        if !first && format != "json" {
-            println!();
-        }
-        first = false;
-
         let report = build_status_watch_report(ws, &state_dir)?;
         {
             let mut out = stdout.lock();
+            if !first && format != "json" {
+                writeln!(out).context("failed to write status watch separator to stdout")?;
+            }
+            first = false;
             write_status_watch_report(&report, format, &mut out)?;
             out.flush().context("failed to flush status watch output")?;
         }
@@ -7085,6 +7167,26 @@ struct CleanReport {
     actions: Vec<CleanAction>,
 }
 
+// Apply the same error contract to the report body and its final flush.
+// Collect evidence before calling this helper so a failed probe isn't
+// misreported as a disconnected reader.
+fn stdout_report(
+    name: &str,
+    render: impl FnOnce(&mut std::io::StdoutLock<'_>) -> Result<()>,
+) -> Result<()> {
+    write_report_to(&mut std::io::stdout().lock(), name, render)
+}
+
+fn write_report_to<W: Write>(
+    out: &mut W,
+    name: &str,
+    render: impl FnOnce(&mut W) -> Result<()>,
+) -> Result<()> {
+    render(out).with_context(|| format!("failed to write {name} report to stdout"))?;
+    out.flush()
+        .with_context(|| format!("failed to flush {name} report to stdout"))
+}
+
 // Check the final flush too. A successful buffered write can still leave
 // the reader without the last part of a report.
 fn write_stdout(value: impl std::fmt::Display) -> std::io::Result<()> {
@@ -7480,6 +7582,35 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn report_fails_when_only_the_final_flush_is_lost() {
+        struct Buffered(Vec<u8>);
+        impl Write for Buffered {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let mut out = Buffered(Vec::new());
+        let result = write_report_to(&mut out, "plan", |writer| {
+            writeln!(writer, "complete body")?;
+            Ok(())
+        });
+        assert_eq!(out.0, b"complete body\n");
+        let err = result.expect_err("a buffered write does not prove delivery");
+        assert_eq!(err.to_string(), "failed to flush plan report to stdout");
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe)
+        );
+    }
 
     // ── Multi-registry exit-code aggregation ────────────────────────
 

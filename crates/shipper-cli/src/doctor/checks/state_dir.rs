@@ -58,24 +58,29 @@ pub(in crate::doctor) enum StateDirObservation {
     },
 }
 
-pub(in crate::doctor) fn check(
-    ws: &plan::PlannedWorkspace,
-    opts: &RuntimeOptions,
-) -> StateDirCheck {
-    let check = inspect(ws, opts);
-    println!("state_dir: {}", check.path);
+pub(in crate::doctor) fn write_human(
+    out: &mut impl std::io::Write,
+    check: &StateDirCheck,
+) -> std::io::Result<()> {
+    writeln!(out, "state_dir: {}", check.path)?;
     match check.exists {
         Some(false) if matches!(check.observation, StateDirObservation::Missing { .. }) => {
-            println!("state_dir_exists: false (prospective; write access is unverified)");
+            writeln!(
+                out,
+                "state_dir_exists: false (prospective; write access is unverified)"
+            )?;
         }
-        Some(false) => println!("state_dir_exists: false"),
-        None => println!("state_dir_exists: unknown (inspection was inconclusive)"),
+        Some(false) => writeln!(out, "state_dir_exists: false")?,
+        None => writeln!(
+            out,
+            "state_dir_exists: unknown (inspection was inconclusive)"
+        )?,
         Some(true) => {}
     }
     if let Some(writable) = check.writable {
-        println!("state_dir_writable: {writable}");
+        writeln!(out, "state_dir_writable: {writable}")?;
     }
-    check
+    Ok(())
 }
 
 pub(in crate::doctor) fn inspect(

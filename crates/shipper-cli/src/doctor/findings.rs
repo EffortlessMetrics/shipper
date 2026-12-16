@@ -32,32 +32,37 @@ pub(super) struct Finding {
     pub docs: Option<&'static str>,
 }
 
-pub(super) fn print_findings(findings: &[Finding]) {
-    println!();
-    println!("Findings:");
-    println!("---------");
+pub(super) fn write_findings(
+    out: &mut impl std::io::Write,
+    findings: &[Finding],
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    writeln!(out, "Findings:")?;
+    writeln!(out, "---------")?;
     if findings.is_empty() {
-        println!("  none");
-        return;
+        writeln!(out, "  none")?;
+        return Ok(());
     }
 
     for finding in findings {
-        println!(
+        writeln!(
+            out,
             "  [{}] {} ({})",
             finding.status.as_str(),
             finding.title,
             finding.id
-        );
-        println!("    status: {}", finding.status.as_str());
-        println!("    severity: {}", finding.severity.as_str());
-        println!("    why: {}", finding.why_it_matters);
-        println!("    evidence: {}", finding.evidence);
-        println!("    try next:");
+        )?;
+        writeln!(out, "    status: {}", finding.status.as_str())?;
+        writeln!(out, "    severity: {}", finding.severity.as_str())?;
+        writeln!(out, "    why: {}", finding.why_it_matters)?;
+        writeln!(out, "    evidence: {}", finding.evidence)?;
+        writeln!(out, "    try next:")?;
         for step in &finding.try_next {
-            println!("      - {step}");
+            writeln!(out, "      - {step}")?;
         }
         if let Some(docs) = finding.docs {
-            println!("    docs: {docs}");
+            writeln!(out, "    docs: {docs}")?;
         }
     }
+    Ok(())
 }

@@ -509,19 +509,18 @@ fn state_dir_report_helper() {
     let format = std::env::var("SHIPPER_TEST_DOCTOR_FORMAT").expect("helper format");
     let ws = workspace(&root);
     let opts = options(path);
-    let state = if format == "text" {
-        checks::state_dir::check(&ws, &opts)
-    } else {
-        checks::state_dir::inspect(&ws, &opts)
-    };
+    let state = checks::state_dir::inspect(&ws, &opts);
     let report = report_for_state(state);
     if format == "json" {
         println!("\nDOCTOR_JSON_BEGIN");
         print_json(vec![report], &WorkspaceStatus::Planned).unwrap();
         println!("DOCTOR_JSON_END");
     } else {
-        findings::print_findings(&report.findings);
+        let mut out = std::io::stdout().lock();
+        checks::state_dir::write_human(&mut out, &report.state_dir).unwrap();
+        findings::write_findings(&mut out, &report.findings).unwrap();
         summary::DoctorSummary::combine(WorkspaceStatus::Planned.check_status(), [report.summary])
-            .print_human();
+            .write_human(&mut out, "Doctor")
+            .unwrap();
     }
 }

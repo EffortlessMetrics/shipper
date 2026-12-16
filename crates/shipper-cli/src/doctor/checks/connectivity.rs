@@ -3,7 +3,6 @@
 use anyhow::Result;
 use serde::Serialize;
 
-use shipper_core::engine::Reporter;
 use shipper_core::plan;
 use shipper_core::types::RuntimeOptions;
 
@@ -17,21 +16,6 @@ pub(in crate::doctor) struct ConnectivityCheck {
     pub registry_error: Option<String>,
     pub index_base: String,
     pub findings: Vec<Finding>,
-}
-
-pub(in crate::doctor) fn check(
-    ws: &plan::PlannedWorkspace,
-    opts: &RuntimeOptions,
-    reporter: &mut dyn Reporter,
-) -> Result<ConnectivityCheck> {
-    reporter.info("checking registry connectivity...");
-    let check = inspect(ws, opts)?;
-    if let Some(error) = &check.registry_error {
-        reporter.warn(&format!("registry_reachable: false ({error})"));
-    }
-    println!("registry_reachable: {}", check.registry_reachable);
-    println!("index_base: {}", check.index_base);
-    Ok(check)
 }
 
 pub(in crate::doctor) fn inspect(

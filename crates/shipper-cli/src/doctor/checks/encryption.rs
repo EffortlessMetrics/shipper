@@ -16,27 +16,32 @@ pub(in crate::doctor) struct EncryptionCheck {
     pub findings: Vec<Finding>,
 }
 
-pub(in crate::doctor) fn check(opts: &RuntimeOptions) -> EncryptionCheck {
-    let check = inspect(opts);
+pub(in crate::doctor) fn write_human(
+    out: &mut impl std::io::Write,
+    check: &EncryptionCheck,
+) -> std::io::Result<()> {
     if check.enabled {
-        println!();
-        println!("encryption: requested; unsupported for execution evidence");
+        writeln!(out)?;
+        writeln!(
+            out,
+            "encryption: requested; unsupported for execution evidence"
+        )?;
         if let Some(key_source) = &check.key_source {
             match key_source.as_str() {
-                "config" => println!("encryption_key_source: config"),
+                "config" => writeln!(out, "encryption_key_source: config")?,
                 "env" => {
                     if let Some(env_var) = &check.env_var {
-                        println!("encryption_key_source: env ({})", env_var);
+                        writeln!(out, "encryption_key_source: env ({})", env_var)?;
                     }
                     if let Some(present) = check.key_present {
-                        println!("encryption_key_present: {}", present);
+                        writeln!(out, "encryption_key_present: {}", present)?;
                     }
                 }
                 _ => {}
             }
         }
     }
-    check
+    Ok(())
 }
 
 pub(in crate::doctor) fn inspect(opts: &RuntimeOptions) -> EncryptionCheck {

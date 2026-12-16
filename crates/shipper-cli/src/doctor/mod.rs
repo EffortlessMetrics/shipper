@@ -6,6 +6,8 @@
 //! tools, connectivity, git, encryption) so that adding a new diagnostic
 //! is an additive change rather than an edit of a long function.
 
+use std::io::Write;
+
 use anyhow::{Context, Result};
 use serde::Serialize;
 
@@ -272,8 +274,10 @@ pub(crate) fn print_json(reports: Vec<DoctorReport>, workspace: &WorkspaceStatus
         reports,
     };
     let json = serde_json::to_string_pretty(&output).context("serialize doctor report")?;
-    println!("{json}");
-    Ok(())
+    crate::stdout_report("doctor", |out| {
+        writeln!(out, "{json}")?;
+        Ok(())
+    })
 }
 
 /// Render one registry's diagnostics as text.
@@ -292,84 +296,78 @@ pub(crate) fn run(
     target_plan: Option<&WorkspaceStatus>,
     emit_workspace_finding: bool,
 ) -> Result<()> {
-    let mut all = Vec::new();
-
-    println!("Shipper Doctor - Diagnostics Report");
-    println!("----------------------------------");
-    match workspace.reason() {
-        None => println!("workspace_root: {}", ws.workspace_root.display()),
-        Some(reason) => {
-            println!(
-                "workspace_root: {} (no publish plan — {reason})",
-                ws.workspace_root.display()
-            );
+    // Detect a closed reader before probing tools or contacting a registry.
+    crate::stdout_report("doctor", |out| {
+        writeln!(out, "Shipper Doctor - Diagnostics Report")?;
+        writeln!(out, "----------------------------------")?;
+        match workspace.reason() {
+            None => writeln!(out, "workspace_root: {}", ws.workspace_root.display())?,
+            Some(reason) => {
+                writeln!(
+                    out,
+                    "workspace_root: {} (no publish plan — {reason})",
+                    ws.workspace_root.display()
+                )?;
+            }
         }
-    }
-    println!(
-        "registry: {} ({})",
-        ws.plan.registry.name,
-        redact_diagnostic_value(&ws.plan.registry.api_base)
-    );
-    if let Some(target_plan) = target_plan {
-        match target_plan.reason() {
-            None => println!("registry_plan: available"),
-            Some(reason) => println!(
-                "registry_plan: unavailable ({})",
-                redact_diagnostic_value(reason)
-            ),
+        writeln!(
+            out,
+            "registry: {} ({})",
+            ws.plan.registry.name,
+            redact_diagnostic_value(&ws.plan.registry.api_base)
+        )?;
+        if let Some(target_plan) = target_plan {
+            match target_plan.reason() {
+                None => writeln!(out, "registry_plan: available")?,
+                Some(reason) => writeln!(
+                    out,
+                    "registry_plan: unavailable ({})",
+                    redact_diagnostic_value(reason)
+                )?,
+            }
         }
-        all.extend(target_plan.registry_finding(&ws.plan.registry.name));
+        Ok(())
+    })?;
+
+    reporter.info("checking registry connectivity...");
+    let mut report = collect_report(ws, opts, target_plan)?;
+    if emit_workspace_finding && let Some(finding) = workspace.finding() {
+        report.findings.insert(0, finding);
     }
 
-    if emit_workspace_finding {
-        all.extend(workspace.finding());
-    }
+    crate::stdout_report("doctor", |out| {
+        writeln!(out, "auth_type: {}", report.auth.auth_type)?;
+        checks::state_dir::write_human(out, &report.state_dir)?;
+        writeln!(out)?;
+        for tool in &report.tools {
+            checks::tools::write_tool_check(out, tool, reporter)?;
+        }
+        writeln!(out)?;
+        let connectivity = &report.connectivity;
+        if let Some(error) = &connectivity.registry_error {
+            reporter.warn(&format!("registry_reachable: false ({error})"));
+        }
+        writeln!(
+            out,
+            "registry_reachable: {}",
+            connectivity.registry_reachable
+        )?;
+        writeln!(out, "index_base: {}", connectivity.index_base)?;
+        writeln!(out)?;
+        checks::git::write_human(out, &report.git)?;
+        checks::encryption::write_human(out, &report.encryption)?;
+        findings::write_findings(out, &report.findings)?;
 
-    let auth = checks::auth::check(ws, opts)?;
-    all.extend(auth.findings.clone());
-
-    let state_dir = checks::state_dir::check(ws, opts);
-    all.extend(state_dir.findings.clone());
-
-    println!();
-    let tools = checks::tools::check(reporter);
-
-    println!();
-    let connectivity = checks::connectivity::check(ws, opts, reporter)?;
-    all.extend(connectivity.findings.clone());
-
-    println!();
-    let git = checks::git::check(ws);
-    all.extend(git.findings.clone());
-
-    let encryption = checks::encryption::check(opts);
-    all.extend(encryption.findings.clone());
-
-    findings::print_findings(&all);
-
-    let report_summary = summarize_report(
-        &auth,
-        &state_dir,
-        &tools,
-        &connectivity,
-        &git,
-        &encryption,
-        target_plan,
-    );
-    if opts.registries.len() > 1 {
-        // Multi-registry text output is one block per registry. Keep these
-        // totals registry-scoped and do not count the run-scoped workspace
-        // condition once per registry. The workspace finding remains visible
-        // exactly once in the first block; JSON retains one true run total.
-        report_summary.print_registry_human();
-    } else {
-        let run_summary =
-            summary::DoctorSummary::combine(workspace.check_status(), [report_summary]);
-        run_summary.print_human();
-    }
-
-    println!();
-    println!("Diagnostics complete.");
-
-    Ok(())
+        if opts.registries.len() > 1 {
+            // Only the first block shows the shared workspace finding.
+            // Keep each registry's totals local. JSON has one run total.
+            report.summary.write_human(out, "Registry doctor")?;
+        } else {
+            summary::DoctorSummary::combine(workspace.check_status(), [report.summary])
+                .write_human(out, "Doctor")?;
+        }
+        writeln!(out)?;
+        writeln!(out, "Diagnostics complete.")?;
+        Ok(())
+    })
 }

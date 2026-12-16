@@ -209,8 +209,11 @@ when Shipper leaves its own evidence unchanged.
 If a pipeline closes or its destination fills up, discard the partial
 output. Check Shipper's own exit code, even if the last pipeline stage
 succeeded. In Bash, `set -o pipefail` helps surface these failures.
-A report write failure exits 1 for `ci`, `completion`, `plan-yank`,
-`fix-forward`, `remediate --dry-run`, `clean` and the config commands.
+A report write failure exits 1 for `doctor`, `plan`, `preflight`, `status`
+(including `--durable`), `ci`, `completion`, `plan-yank`, `fix-forward`,
+`remediate --dry-run`, `clean` and the config commands. Redirected preflight
+reports use plain text. Set a nonempty `NO_COLOR` to disable preflight
+verdict colors on a terminal.
 Look for the diagnostic on stderr. It can follow a successful local change.
 
 - After `config init`, validate the file at the reported path.
