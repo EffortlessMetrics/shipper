@@ -991,8 +991,11 @@ fn rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times(
     assert_eq!(calls.lines().count(), 4, "{calls}");
     let mut installs = calls.lines().filter(|l| l.starts_with("install "));
     let install = installs.next().expect("one smoke install");
+    // The batch fixture logs %*, which preserves quotes around the argument containing '='.
     assert!(
-        install.starts_with("install crate-c --version=0.1.0 --root "),
+        install.starts_with("install crate-c --version=0.1.0 --root ")
+            || (cfg!(windows)
+                && install.starts_with(r#"install crate-c "--version=0.1.0" --root "#)),
         "{install}"
     );
     assert!(
