@@ -5,7 +5,7 @@ pub(crate) use crate::webhook::{
     WebhookClient, WebhookConfig, WebhookEvent, dispatch_event as maybe_send_event,
 };
 use crate::webhook::{WebhookPayload, to_micro_payload};
-use chrono::Utc;
+use jiff::Timestamp;
 
 #[cfg(test)]
 mod tests {
@@ -65,7 +65,7 @@ mod tests {
 
     fn sample_payload(event: WebhookEvent) -> WebhookPayload {
         WebhookPayload {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event,
         }
     }

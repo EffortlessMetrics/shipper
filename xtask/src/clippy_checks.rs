@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
 use regex::Regex;
 use serde::Deserialize;
 
@@ -34,7 +33,7 @@ struct RawException {
 
 pub fn check_clippy_exceptions() -> Result<()> {
     let workspace_root = workspace_root()?;
-    let today = today_iso();
+    let today = crate::dates::today_iso();
 
     let ledger: ExceptionsLedger = read_toml(&workspace_root.join(EXCEPTIONS_LEDGER))?;
 
@@ -61,7 +60,7 @@ pub fn check_clippy_exceptions() -> Result<()> {
             }
         }
         if let Some(exp) = &e.expires
-            && date_is_past(exp, &today)
+            && crate::dates::date_is_past(exp, &today)
         {
             errors.push(format!(
                 "exception {label} expired: expires={exp} today={today}"
@@ -152,20 +151,4 @@ fn workspace_root() -> Result<PathBuf> {
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))?
         .to_path_buf();
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-fn date_is_past(date: &str, today: &str) -> bool {
-    let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok();
-    let today_parsed = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
-    match (parsed, today_parsed) {
-        (Some(d), Some(t)) => d < t,
-        _ => date.trim() < today,
-    }
 }

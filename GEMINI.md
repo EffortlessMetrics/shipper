@@ -14,7 +14,7 @@
 ## Project Overview
 
 - **Core Purpose:** Enhances `cargo publish` by adding a reliability layer that handles planning, preflight checks, retries, and state persistence.
-- **Main Technologies:** Rust (Edition 2024), `clap` (CLI), `anyhow` (Error Handling), `serde` (Serialization), `tokio` (Async - though much of the current logic is sync with thread sleeps), `chrono` (Time).
+- **Main Technologies:** Rust (Edition 2024), `clap` (CLI), `anyhow` (Error Handling), `serde` (Serialization), `tokio` (Async - though much of the current logic is sync with thread sleeps), `jiff` (Time).
 - **Architecture (three-crate product shape, #95):**
     - **`crates/shipper-core` (Engine):** Library only, no CLI deps. Owns planning, preflight, engine execution, registry interaction, state/receipts/events, remediation primitives. Stable embedding surface.
     - **`crates/shipper-cli` (CLI adapter):** Owns `clap` parsing, subcommand dispatch, help text, progress rendering. Wrappers call `run()` and propagate its `ExitCode`.

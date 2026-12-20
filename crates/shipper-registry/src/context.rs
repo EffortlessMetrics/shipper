@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::Deserialize;
+use shipper_types::Timestamp;
 use std::time::{Duration, Instant};
 
 use shipper_types::{
@@ -434,7 +434,7 @@ impl RegistryClient {
             evidence.push(ReadinessEvidence {
                 attempt: 1,
                 visible,
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 delay_before: Duration::ZERO,
             });
             return Ok((visible, evidence));
@@ -497,7 +497,7 @@ impl RegistryClient {
                 evidence.push(ReadinessEvidence {
                     attempt,
                     visible,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     delay_before: jittered_delay,
                 });
                 emit_event(readiness_poll_event(&package, attempt, visible))?;
@@ -568,7 +568,7 @@ impl RegistryClient {
 
 fn readiness_poll_event(package: &str, attempt: u32, visible: bool) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ReadinessPoll { attempt, visible },
         package: package.to_string(),
     }
@@ -576,7 +576,7 @@ fn readiness_poll_event(package: &str, attempt: u32, visible: bool) -> PublishEv
 
 fn readiness_poll_scheduled_event(package: &str, attempt: u32, delay: Duration) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ReadinessPollScheduled {
             attempt,
             delay_ms: delay.as_millis() as u64,
@@ -586,8 +586,10 @@ fn readiness_poll_scheduled_event(package: &str, attempt: u32, delay: Duration) 
     }
 }
 
-fn next_instant(delay: Duration) -> DateTime<Utc> {
-    Utc::now() + chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::zero())
+fn next_instant(delay: Duration) -> Timestamp {
+    Timestamp::now()
+        .checked_add(delay)
+        .unwrap_or(Timestamp::MAX)
 }
 
 #[derive(Debug, Deserialize)]
@@ -615,6 +617,15 @@ mod tests {
     use super::*;
 
     use crate::test_server::{with_multi_server, with_server, with_statuses};
+
+    #[test]
+    fn readiness_deadline_preserves_the_latest_representable_instant() {
+        let event = readiness_poll_scheduled_event("test", 1, Duration::MAX);
+        let EventType::ReadinessPollScheduled { next_poll_at, .. } = event.event_type else {
+            panic!("expected a scheduled poll");
+        };
+        assert_eq!(next_poll_at, Timestamp::MAX);
+    }
 
     fn test_registry(api_base: String) -> Registry {
         Registry {

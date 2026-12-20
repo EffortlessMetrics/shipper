@@ -17,13 +17,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::Deserialize;
 
 pub(crate) const LEDGER: &str = "policy/workflow-authority-exceptions.toml";
 pub(crate) const EXPECTED_SCHEMA: &str = "1.0";
 pub(crate) const EXPECTED_POLICY: &str = "workflow-authority-exceptions";
-const SECONDS_PER_DAY: u64 = 86_400;
 
 /// Read and parse the ledger without validating it.
 ///
@@ -94,38 +93,17 @@ impl AuthorityException {
     }
 }
 
-pub(crate) fn current_utc_date() -> Result<NaiveDate> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before the Unix epoch")?;
-    let unix_days = i64::try_from(elapsed.as_secs() / SECONDS_PER_DAY)
-        .context("current Unix day does not fit in i64")?;
-    date_from_unix_days(unix_days).context("current UTC date is outside Chrono's supported range")
+pub(crate) fn current_utc_date() -> Result<Date> {
+    utc_date(SystemTime::now())
 }
 
-/// Convert whole UTC days since 1970-01-01 to a civil date.
-///
-/// This is Howard Hinnant's public-domain civil-from-days algorithm. Keeping
-/// the conversion here avoids requiring Chrono's wall-clock feature merely to
-/// expire a private repository policy record.
-fn date_from_unix_days(unix_days: i64) -> Option<NaiveDate> {
-    let days = unix_days.checked_add(719_468)?;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    let year = year + i64::from(month <= 2);
-
-    NaiveDate::from_ymd_opt(
-        i32::try_from(year).ok()?,
-        u32::try_from(month).ok()?,
-        u32::try_from(day).ok()?,
-    )
+fn utc_date(now: SystemTime) -> Result<Date> {
+    // A bad runner clock must never make an expired exception look current.
+    now.duration_since(UNIX_EPOCH)
+        .context("system clock is before the Unix epoch")?;
+    let instant = jiff::Timestamp::try_from(now)
+        .context("current UTC date is outside the supported range")?;
+    Ok(jiff::tz::Offset::UTC.to_datetime(instant).date())
 }
 
 /// Resolve the workspace root the same way every other `xtask` helper does.
@@ -147,7 +125,7 @@ pub(crate) fn workspace_root() -> Result<PathBuf> {
 
 pub(crate) fn validate_doc<F>(
     doc: &AuthorityExceptionDoc,
-    today: NaiveDate,
+    today: Date,
     workflow_exists: F,
 ) -> Result<usize>
 where
@@ -192,11 +170,7 @@ where
     Ok(doc.authority_exception.len())
 }
 
-fn validate_exception<F>(
-    entry: &AuthorityException,
-    today: NaiveDate,
-    workflow_exists: &F,
-) -> Result<()>
+fn validate_exception<F>(entry: &AuthorityException, today: Date, workflow_exists: &F) -> Result<()>
 where
     F: Fn(&str) -> bool,
 {
@@ -316,8 +290,8 @@ fn require_text(label: &str, value: &str, minimum: usize) -> Result<()> {
     Ok(())
 }
 
-fn parse_date(label: &str, value: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+fn parse_date(label: &str, value: &str) -> Result<Date> {
+    Date::strptime("%F", value)
         .with_context(|| format!("authority exception {label} must be YYYY-MM-DD: {value}"))
 }
 
@@ -369,13 +343,17 @@ mod tests {
         }
     }
 
-    fn today() -> NaiveDate {
-        NaiveDate::parse_from_str(TODAY, "%Y-%m-%d").expect("valid date")
+    fn today() -> Date {
+        Date::strptime("%F", TODAY).expect("valid date")
     }
 
     #[test]
     fn unix_epoch_converts_to_the_expected_civil_date() {
-        assert_eq!(date_from_unix_days(0), NaiveDate::from_ymd_opt(1970, 1, 1));
+        assert_eq!(
+            utc_date(UNIX_EPOCH).expect("epoch"),
+            jiff::civil::date(1970, 1, 1)
+        );
+        assert!(utc_date(UNIX_EPOCH - std::time::Duration::from_secs(1)).is_err());
     }
 
     #[test]

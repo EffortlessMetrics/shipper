@@ -243,7 +243,7 @@ mod tests {
     use crate::lock::{LockInfo, parse_process_start_ticks};
     use crate::types::PublishEvent;
     use anyhow::{Result, ensure};
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use std::fs;
     use tempfile::tempdir;
 
@@ -261,10 +261,8 @@ mod tests {
         }
     }
 
-    fn time(seconds: i64) -> Result<chrono::DateTime<Utc>> {
-        Utc.timestamp_opt(seconds, 0)
-            .single()
-            .ok_or_else(|| anyhow::anyhow!("valid fixture time"))
+    fn time(seconds: i64) -> Result<jiff::Timestamp> {
+        Timestamp::from_second(seconds).map_err(Into::into)
     }
     fn identity(start: u64) -> ProcessIdentity {
         ProcessIdentity {

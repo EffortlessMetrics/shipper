@@ -21,7 +21,6 @@ shipper-cargo-failure = { path = "../crates/shipper-cargo-failure" }
 shipper-retry = { path = "../crates/shipper-retry" }
 shipper-sparse-index = { path = "../crates/shipper-sparse-index" }
 shipper-webhook = { path = "../crates/shipper-webhook" }
-chrono = { version = "0.4.44", default-features = false, features = ["now"] }
 hmac = "0.13"
 sha2 = { version = "0.11", default-features = false }
 url = "2.5.9"

@@ -133,8 +133,8 @@ fn assert_retry_refusal(cases: &[&str], expected: &str) {
                     state_version: state::CURRENT_STATE_VERSION.to_owned(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages: BTreeMap::new(),
                 };

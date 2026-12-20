@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::cargo::CargoOutput;
 use crate::ops::process::CleanupFailure;
@@ -108,7 +108,7 @@ pub(super) fn stop_rehearsal(
     message: String,
 ) -> anyhow::Error {
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageCleanupIncomplete {
             message: message.clone(),
         },

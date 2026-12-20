@@ -107,7 +107,7 @@ pub(crate) fn collect_environment_fingerprint() -> EnvironmentFingerprint {
         rust_version: "unknown".to_string(),
         cargo_version: "unknown".to_string(),
         env_vars: std::collections::BTreeMap::new(),
-        collected_at: chrono::Utc::now(),
+        collected_at: jiff::Timestamp::now(),
     });
 
     EnvironmentFingerprint {
@@ -679,9 +679,7 @@ mod snapshot_tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info);
@@ -702,9 +700,7 @@ mod snapshot_tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars,
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-06-01T12:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-06-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info);
@@ -719,9 +715,7 @@ mod snapshot_tests {
             rust_version: "1.82.0".to_string(),
             cargo_version: "1.82.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info.fingerprint());
@@ -740,9 +734,7 @@ mod snapshot_tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars,
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info.fingerprint());
@@ -786,9 +778,7 @@ mod snapshot_tests {
             rust_version: "1.79.0".to_string(),
             cargo_version: "1.79.0".to_string(),
             env_vars,
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-03-15T08:30:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-03-15T08:30:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info);
@@ -816,9 +806,7 @@ mod snapshot_tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-06-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-06-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info);
@@ -841,9 +829,7 @@ mod snapshot_tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars,
-            collected_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            collected_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
         };
 
         assert_yaml_snapshot!(info.fingerprint());

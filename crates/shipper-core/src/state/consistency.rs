@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use shipper_types::{
     ErrorClass, EventType, ExecutionResult, ExecutionState, PackageState, Receipt,
@@ -762,8 +762,8 @@ fn verify_state_matches_events(
                 live.max_attempts,
                 live.error_class,
                 live.next_attempt_at.is_some(),
-                live.started_at.to_rfc3339(),
-                live.ended_at.to_rfc3339(),
+                live.started_at.display_with_offset(jiff::tz::Offset::UTC),
+                live.ended_at.display_with_offset(jiff::tz::Offset::UTC),
                 live.redacted_message,
                 rebuilt.package,
                 rebuilt.version,
@@ -771,8 +771,8 @@ fn verify_state_matches_events(
                 rebuilt.max_attempts,
                 rebuilt.error_class,
                 rebuilt.next_attempt_at.is_some(),
-                rebuilt.started_at.to_rfc3339(),
-                rebuilt.ended_at.to_rfc3339(),
+                rebuilt.started_at.display_with_offset(jiff::tz::Offset::UTC),
+                rebuilt.ended_at.display_with_offset(jiff::tz::Offset::UTC),
                 rebuilt.redacted_message,
             ));
         }
@@ -797,8 +797,8 @@ fn verify_state_matches_events(
 
 #[derive(Debug)]
 struct LegacyAttemptTiming {
-    started_at: DateTime<Utc>,
-    output_at: Option<DateTime<Utc>>,
+    started_at: Timestamp,
+    output_at: Option<Timestamp>,
     saw_outcome: bool,
 }
 
@@ -1381,7 +1381,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use chrono::{Duration, Utc};
+    use jiff::{SignedDuration, Timestamp};
     use shipper_types::{
         AttemptDetail, EnvironmentFingerprint, ErrorClass, PackageEvidence, PackageProgress,
         PackageReceipt, PublishEvent, ReconciliationEvidenceKind, ReconciliationEvidenceSource,
@@ -1403,7 +1403,7 @@ mod tests {
                 version: version.to_string(),
                 attempts: 1,
                 state,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         )
     }
@@ -1419,8 +1419,8 @@ mod tests {
             },
             attempt_history: Vec::new(),
             packages: packages.into_iter().collect::<BTreeMap<_, _>>(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
         }
     }
 
@@ -1428,7 +1428,7 @@ mod tests {
     fn terminal_snapshot_after_modern_attempt_needs_independent_completion() {
         let state = make_state(vec![pkg_progress("a", "1.0.0", PackageState::Published)]);
         let event = |event_type| PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "a@1.0.0".into(),
             event_type,
         };
@@ -1476,7 +1476,7 @@ mod tests {
     fn completing_a_later_attempt_cannot_repair_an_earlier_upload_conflict() -> Result<()> {
         let key = "a@1.0.0";
         let event = |event_type| PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: key.into(),
             event_type,
         };
@@ -1545,7 +1545,7 @@ mod tests {
         let td = tempdir()?;
         let path = td.path().join(EVENTS_FILE);
         let event = |event_type| PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "a@1.0.0".into(),
             event_type,
         };
@@ -1592,7 +1592,7 @@ mod tests {
 
     fn published_event(name: &str, version: &str) -> PublishEvent {
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackagePublished { duration_ms: 10 },
             package: format!("{name}@{version}"),
         }
@@ -1600,7 +1600,7 @@ mod tests {
 
     fn plan_created_event() -> PublishEvent {
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PlanCreated {
                 plan_id: "test-plan".to_string(),
                 package_count: 1,
@@ -1614,8 +1614,8 @@ mod tests {
             receipt_version: "shipper.receipt.v2".to_string(),
             plan_id: "test-plan".to_string(),
             registry: Registry::crates_io(),
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             packages,
             event_log_path: Path::new(".shipper/events.jsonl").to_path_buf(),
             git_context: None,
@@ -1637,8 +1637,8 @@ mod tests {
             version: version.to_string(),
             attempts: 1,
             state,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 10,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -1654,7 +1654,7 @@ mod tests {
         package: &str,
         version: &str,
         attempt: u32,
-        started_at: chrono::DateTime<Utc>,
+        started_at: jiff::Timestamp,
     ) -> AttemptDetail {
         AttemptDetail {
             package: package.to_string(),
@@ -1675,7 +1675,7 @@ mod tests {
             schema_version: "shipper.reconciliation.v1".to_string(),
             plan_id: "test-plan".to_string(),
             registry: Registry::crates_io(),
-            generated_at: Utc::now(),
+            generated_at: Timestamp::now(),
             evidence_sources: vec![ReconciliationEvidenceSource {
                 kind: ReconciliationEvidenceKind::EventLog,
                 path: ".shipper/events.jsonl".to_string(),
@@ -1709,24 +1709,24 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: "all".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageUploaded,
                     package: "a@1.0.0".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: unknown.clone(),
                     },
                     package: "a@1.0.0".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: ReconciliationOutcome::Published {
                             attempts: 2,
@@ -1792,26 +1792,26 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: "all".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: not_published.clone(),
                     },
                     package: package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: still_unknown.clone(),
                     },
                     package: package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageFailed {
                         class: ErrorClass::Retryable,
                         message: "forged retryable tail".to_string(),
@@ -1819,7 +1819,7 @@ mod tests {
                     package: package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStopped {
                         reason:
                             shipper_types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
@@ -1876,12 +1876,12 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: "all".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: still_unknown.clone(),
                     },
@@ -1889,14 +1889,14 @@ mod tests {
                 },
                 published_event("b", "1.0.0"),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: not_published.clone(),
                     },
                     package: marker_package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageFailed {
                         class: ErrorClass::Retryable,
                         message: "retry budget exhausted".to_string(),
@@ -1904,7 +1904,7 @@ mod tests {
                     package: marker_package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStopped {
                         reason:
                             shipper_types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
@@ -1960,19 +1960,19 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: "all".to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: not_published.clone(),
                     },
                     package: package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageFailed {
                         class: ErrorClass::Retryable,
                         message: "retry budget exhausted".to_string(),
@@ -1980,7 +1980,7 @@ mod tests {
                     package: package.to_string(),
                 },
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStopped {
                         reason:
                             shipper_types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
@@ -2026,7 +2026,7 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: "all".to_string(),
                 },
@@ -2074,7 +2074,7 @@ mod tests {
         write_events(
             td.path(),
             vec![PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::PackageSkipped {
                     reason: "resume: state already published".to_string(),
                 },
@@ -2146,7 +2146,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "1".into(),
             plan_id: "test-plan".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: ["a", "b"]
                 .into_iter()
@@ -2205,7 +2205,7 @@ mod tests {
         let mut plan = ReleasePlan {
             plan_version: "1".into(),
             plan_id: state.plan_id.clone(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: state.registry.clone(),
             packages: vec![],
             dependencies: BTreeMap::new(),
@@ -2234,7 +2234,7 @@ mod tests {
         for previous in [
             published_event("a", "1.0.0"),
             PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 package: "a@1.0.0".into(),
                 event_type: EventType::PackageSkipped {
                     reason: "resume: state already published".into(),
@@ -2247,7 +2247,7 @@ mod tests {
                     plan_created_event(),
                     previous,
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "all".into(),
                         event_type: EventType::ExecutionStarted,
                     },
@@ -2272,12 +2272,12 @@ mod tests {
     #[test]
     fn receipt_coverage_preserves_empty_and_latest_segment_boundaries() {
         let started = || PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "all".into(),
             event_type: EventType::ExecutionStarted,
         };
         let skipped = || PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "a@1.0.0".into(),
             event_type: EventType::PackageSkipped {
                 reason: "resume: state already published".into(),
@@ -2300,14 +2300,14 @@ mod tests {
                     started(),
                     skipped(),
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "all".into(),
                         event_type: EventType::ExecutionFinished {
                             result: ExecutionResult::Success,
                         },
                     },
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "a@1.0.0".into(),
                         event_type: EventType::RehearsalPackagePublished {
                             name: "a".into(),
@@ -2364,7 +2364,7 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     package: "all".into(),
                     event_type: EventType::ExecutionStarted,
                 },
@@ -2403,7 +2403,7 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: shipper_types::ReconciliationOutcome::Published {
                             attempts: 1,
@@ -2430,9 +2430,9 @@ mod tests {
     #[test]
     fn legacy_attempt_metadata_does_not_block_resume_finalization() {
         let td = tempdir().expect("tempdir");
-        let attempt_started = Utc::now();
-        let upload_finished = attempt_started + Duration::seconds(2);
-        let published = upload_finished + Duration::seconds(1);
+        let attempt_started = Timestamp::now();
+        let upload_finished = attempt_started + SignedDuration::from_secs(2);
+        let published = upload_finished + SignedDuration::from_secs(1);
         write_events(
             td.path(),
             vec![
@@ -2503,8 +2503,8 @@ mod tests {
     fn legacy_attempt_metadata_mixed_resume_keeps_old_ends_and_matches_modern_exactly() -> Result<()>
     {
         let td = tempdir()?;
-        let t0 = Utc::now();
-        let at = |ms| t0 + Duration::milliseconds(ms);
+        let t0 = Timestamp::now();
+        let at = |ms| t0 + SignedDuration::from_millis(ms);
         let event = |ms, package: &str, event_type| PublishEvent {
             timestamp: at(ms),
             package: package.to_owned(),
@@ -2646,8 +2646,8 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn legacy_timing_refuses_unproven_attempt_origin_or_output() -> Result<()> {
-        let t0 = Utc::now();
-        let at = |s| t0 + Duration::seconds(s);
+        let t0 = Timestamp::now();
+        let at = |s| t0 + SignedDuration::from_secs(s);
         let old = "demo@1.0.0";
         let event = |s, package: &str, event_type| PublishEvent {
             timestamp: at(s),
@@ -2765,10 +2765,10 @@ mod tests {
     #[test]
     #[serial_test::serial]
     fn legacy_still_unknown_requires_the_old_cargo_failure_event() -> Result<()> {
-        let t0 = Utc::now();
+        let t0 = Timestamp::now();
         let package = "demo@1.0.0";
         let event = |offset, event_type| PublishEvent {
-            timestamp: t0 + Duration::seconds(offset),
+            timestamp: t0 + SignedDuration::from_secs(offset),
             package: package.into(),
             event_type,
         };
@@ -2831,7 +2831,7 @@ mod tests {
             let mut state =
                 rebuild_state_from_events(&path, StateRebuildOptions::new(Registry::crates_io()))?;
             let actual = &mut state.attempt_history[0];
-            assert_eq!(actual.ended_at, t0 + Duration::seconds(6));
+            assert_eq!(actual.ended_at, t0 + SignedDuration::from_secs(6));
             assert_eq!(actual.error_class, Some(ErrorClass::Ambiguous));
             assert_eq!(
                 actual.redacted_message.as_deref(),
@@ -2841,7 +2841,7 @@ mod tests {
                     registry_message
                 })
             );
-            actual.ended_at = t0 + Duration::seconds(2);
+            actual.ended_at = t0 + SignedDuration::from_secs(2);
             let result = verify_unfinished_consistency(&path, &state, Some(&report));
             if has_failure {
                 result?;
@@ -2863,7 +2863,7 @@ mod tests {
         let path = events_path(td.path());
         let key = "a@1.0.0";
         let event = |event_type| PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type,
             package: key.to_owned(),
         };
@@ -2931,7 +2931,7 @@ mod tests {
                 vec![
                     plan_created_event(),
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::PackageSkipped {
                             reason: reason.to_owned(),
                         },
@@ -2966,7 +2966,7 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageSkipped {
                         reason: "resume: state already published".to_string(),
                     },
@@ -2989,7 +2989,7 @@ mod tests {
             vec![
                 plan_created_event(),
                 PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PublishReconciled {
                         outcome: shipper_types::ReconciliationOutcome::Published {
                             attempts: 1,
@@ -3017,7 +3017,7 @@ mod tests {
     #[test]
     fn drift_finalization_rejects_attempt_history_mismatch() {
         let td = tempdir().expect("tempdir");
-        let now = Utc::now();
+        let now = Timestamp::now();
         write_events(
             td.path(),
             vec![

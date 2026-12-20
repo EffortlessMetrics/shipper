@@ -33,11 +33,11 @@
 //!
 //! ```rust
 //! use shipper_core::state::events::EventLog;
-//! use shipper_core::types::{EventType, PublishEvent};
+//! use shipper_core::types::{EventType, PublishEvent, Timestamp};
 //!
 //! let mut log = EventLog::new();
 //! log.record(PublishEvent {
-//!     timestamp: std::time::SystemTime::now().into(),
+//!     timestamp: Timestamp::now(),
 //!     event_type: EventType::PackageStarted {
 //!         name: "demo".into(),
 //!         version: "1.0.0".into(),

@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use chrono::Utc;
 use serial_test::serial;
+use shipper_types::Timestamp;
 use tempfile::tempdir;
 
 use shipper::config::{CliOverrides, ShipperConfig};
@@ -166,7 +166,7 @@ fn sample_state(plan_id: &str, packages: &[(&str, &str, PackageState, u32)]) -> 
                 version: version.to_string(),
                 attempts,
                 state: pstate.clone(),
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -174,8 +174,8 @@ fn sample_state(plan_id: &str, packages: &[(&str, &str, PackageState, u32)]) -> 
         state_version: state::CURRENT_STATE_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: map,
     }
@@ -189,8 +189,8 @@ fn sample_receipt(plan_id: &str, pkg_names: &[&str]) -> shipper::types::Receipt 
             version: "0.2.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 100,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -206,8 +206,8 @@ fn sample_receipt(plan_id: &str, pkg_names: &[&str]) -> shipper::types::Receipt 
         receipt_version: state::CURRENT_RECEIPT_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages,
         event_log_path: std::path::PathBuf::from(".shipper/events.jsonl"),
         git_context: None,
@@ -426,9 +426,9 @@ fn state_persistence_three_package_resume_flow() {
     if let Some(mid) = resumed.packages.get_mut("mid@0.2.0") {
         mid.state = PackageState::Published;
         mid.attempts = 1;
-        mid.last_updated_at = Utc::now();
+        mid.last_updated_at = Timestamp::now();
     }
-    resumed.updated_at = Utc::now();
+    resumed.updated_at = Timestamp::now();
     state::save_state(&state_dir, &resumed).expect("save after mid");
     assert!(state::has_incomplete_state(&state_dir));
 
@@ -439,9 +439,9 @@ fn state_persistence_three_package_resume_flow() {
     if let Some(top) = final_state.packages.get_mut("top@0.2.0") {
         top.state = PackageState::Published;
         top.attempts = 1;
-        top.last_updated_at = Utc::now();
+        top.last_updated_at = Timestamp::now();
     }
-    final_state.updated_at = Utc::now();
+    final_state.updated_at = Timestamp::now();
     state::save_state(&state_dir, &final_state).expect("save final");
 
     // Write receipt to signal completion
@@ -503,12 +503,12 @@ fn event_emission_full_lifecycle_with_preflight() {
 
     // Preflight phase
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightStarted,
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightWorkspaceVerify {
             status: shipper::types::PreflightCheckStatus::Passed,
             passed: true,
@@ -517,14 +517,14 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightNewCrateDetected {
             crate_name: "base".to_string(),
         },
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightComplete {
             finishability: Finishability::Proven,
         },
@@ -533,7 +533,7 @@ fn event_emission_full_lifecycle_with_preflight() {
 
     // Plan creation
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: plan_id.to_string(),
             package_count: 3,
@@ -541,14 +541,14 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
 
     // Publish base with readiness
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "base".to_string(),
             version: "0.2.0".to_string(),
@@ -556,7 +556,7 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageAttempted {
             attempt: 1,
             max_attempts: 1,
@@ -565,19 +565,19 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 1200 },
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ReadinessStarted {
             method: ReadinessMethod::Api,
         },
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ReadinessPoll {
             attempt: 1,
             visible: true,
@@ -585,7 +585,7 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ReadinessComplete {
             duration_ms: 500,
             attempts: 1,
@@ -595,7 +595,7 @@ fn event_emission_full_lifecycle_with_preflight() {
 
     // Publish mid â€” fails once then succeeds
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "mid".to_string(),
             version: "0.2.0".to_string(),
@@ -603,7 +603,7 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "mid@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageFailed {
             class: ErrorClass::Retryable,
             message: "connection reset".to_string(),
@@ -611,7 +611,7 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "mid@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageAttempted {
             attempt: 2,
             max_attempts: 2,
@@ -620,14 +620,14 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "mid@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 900 },
         package: "mid@0.2.0".to_string(),
     });
 
     // Publish top â€” succeeds first try
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "top".to_string(),
             version: "0.2.0".to_string(),
@@ -635,7 +635,7 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "top@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageAttempted {
             attempt: 1,
             max_attempts: 1,
@@ -644,14 +644,14 @@ fn event_emission_full_lifecycle_with_preflight() {
         package: "top@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 600 },
         package: "top@0.2.0".to_string(),
     });
 
     // Execution complete
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: ExecutionResult::Success,
         },
@@ -689,7 +689,7 @@ fn events_through_store_match_direct_event_log() {
 
     let mut events = EventLog::new();
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: "store-events-test".to_string(),
             package_count: 3,
@@ -697,12 +697,12 @@ fn events_through_store_match_direct_event_log() {
         package: "all".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "base".to_string(),
             version: "0.2.0".to_string(),
@@ -981,7 +981,7 @@ fn plan_state_store_full_lifecycle() {
                 version: pkg.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -989,8 +989,8 @@ fn plan_state_store_full_lifecycle() {
         state_version: state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -1004,7 +1004,7 @@ fn plan_state_store_full_lifecycle() {
     // Build events
     let mut events = EventLog::new();
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: ws.plan.plan_id.clone(),
             package_count: ws.plan.packages.len(),
@@ -1101,7 +1101,7 @@ fn event_log_clear_and_rerecord() {
     let mut log = EventLog::new();
 
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -1112,7 +1112,7 @@ fn event_log_clear_and_rerecord() {
 
     // Re-record after clear
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: "after-clear".to_string(),
             package_count: 1,
@@ -1251,16 +1251,16 @@ fn receipt_mixed_outcomes_through_file_store() {
         receipt_version: state::CURRENT_RECEIPT_VERSION.to_string(),
         plan_id: "mixed-receipt-facade".to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages: vec![
             PackageReceipt {
                 name: "base".to_string(),
                 version: "0.2.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: 800,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -1278,8 +1278,8 @@ fn receipt_mixed_outcomes_through_file_store() {
                     class: ErrorClass::Retryable,
                     message: "connection reset by peer".to_string(),
                 },
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: 15000,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -1296,8 +1296,8 @@ fn receipt_mixed_outcomes_through_file_store() {
                 state: PackageState::Skipped {
                     reason: "dependency mid failed".to_string(),
                 },
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: 0,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -1364,8 +1364,8 @@ fn environment_fingerprint_in_receipt_through_store() {
         receipt_version: state::CURRENT_RECEIPT_VERSION.to_string(),
         plan_id: "env-fp-test".to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages: vec![],
         event_log_path: std::path::PathBuf::from(".shipper/events.jsonl"),
         git_context: None,
@@ -1590,12 +1590,12 @@ fn event_log_full_publish_with_skipped_and_failed() {
 
     // Preflight
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightStarted,
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightComplete {
             finishability: Finishability::NotProven,
         },
@@ -1604,7 +1604,7 @@ fn event_log_full_publish_with_skipped_and_failed() {
 
     // Plan
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: "mixed-events-plan".to_string(),
             package_count: 3,
@@ -1612,14 +1612,14 @@ fn event_log_full_publish_with_skipped_and_failed() {
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
 
     // base: published
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "base".to_string(),
             version: "0.2.0".to_string(),
@@ -1627,14 +1627,14 @@ fn event_log_full_publish_with_skipped_and_failed() {
         package: "base@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 500 },
         package: "base@0.2.0".to_string(),
     });
 
     // mid: failed permanently
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "mid".to_string(),
             version: "0.2.0".to_string(),
@@ -1642,7 +1642,7 @@ fn event_log_full_publish_with_skipped_and_failed() {
         package: "mid@0.2.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageFailed {
             class: ErrorClass::Permanent,
             message: "invalid token".to_string(),
@@ -1652,7 +1652,7 @@ fn event_log_full_publish_with_skipped_and_failed() {
 
     // top: skipped because mid failed
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageSkipped {
             reason: "dependency mid failed".to_string(),
         },
@@ -1661,7 +1661,7 @@ fn event_log_full_publish_with_skipped_and_failed() {
 
     // Execution finished with partial failure
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: ExecutionResult::PartialFailure,
         },
@@ -1739,7 +1739,7 @@ fn state_resume_preserves_skipped_packages() {
     if let Some(top) = loaded.packages.get_mut("top@0.2.0") {
         top.state = PackageState::Published;
         top.attempts = 1;
-        top.last_updated_at = Utc::now();
+        top.last_updated_at = Timestamp::now();
     }
     state::save_state(&state_dir, &loaded).expect("save resumed");
 
@@ -1801,14 +1801,14 @@ fn error_recovery_fail_persist_resume_succeed() {
         assert!(matches!(mid.state, PackageState::Failed { .. }));
         mid.state = PackageState::Published;
         mid.attempts = 3;
-        mid.last_updated_at = Utc::now();
+        mid.last_updated_at = Timestamp::now();
     }
     if let Some(top) = resumed.packages.get_mut("top@0.2.0") {
         top.state = PackageState::Published;
         top.attempts = 1;
-        top.last_updated_at = Utc::now();
+        top.last_updated_at = Timestamp::now();
     }
-    resumed.updated_at = Utc::now();
+    resumed.updated_at = Timestamp::now();
     state::save_state(&state_dir, &resumed).expect("save resumed state");
 
     // Phase 3: Write receipt to complete
@@ -1866,7 +1866,7 @@ fn partial_publish_first_n_succeed_then_failure() {
     // Also persist an event log capturing the partial publish
     let mut events = EventLog::new();
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: plan_id.to_string(),
             package_count: 3,
@@ -1874,17 +1874,17 @@ fn partial_publish_first_n_succeed_then_failure() {
         package: "all".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 500 },
         package: "base@0.2.0".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 600 },
         package: "mid@0.2.0".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageFailed {
             class: ErrorClass::Permanent,
             message: "version conflict".to_string(),
@@ -1892,7 +1892,7 @@ fn partial_publish_first_n_succeed_then_failure() {
         package: "top@0.2.0".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: ExecutionResult::PartialFailure,
         },
@@ -2037,7 +2037,7 @@ fn event_log_jsonl_file_has_correct_structure() {
     let mut log = EventLog::new();
 
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: plan_id.to_string(),
             package_count: 2,
@@ -2045,12 +2045,12 @@ fn event_log_jsonl_file_has_correct_structure() {
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "alpha".to_string(),
             version: "1.0.0".to_string(),
@@ -2058,7 +2058,7 @@ fn event_log_jsonl_file_has_correct_structure() {
         package: "alpha@1.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageAttempted {
             attempt: 1,
             max_attempts: 1,
@@ -2067,12 +2067,12 @@ fn event_log_jsonl_file_has_correct_structure() {
         package: "alpha@1.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 750 },
         package: "alpha@1.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: ExecutionResult::Success,
         },
@@ -2120,16 +2120,16 @@ fn receipt_all_fields_persisted_and_roundtrip() {
         receipt_version: state::CURRENT_RECEIPT_VERSION.to_string(),
         plan_id: "receipt-fields-test".to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages: vec![
             PackageReceipt {
                 name: "alpha".to_string(),
                 version: "1.0.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: 1200,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -2144,8 +2144,8 @@ fn receipt_all_fields_persisted_and_roundtrip() {
                 version: "2.0.0".to_string(),
                 attempts: 2,
                 state: PackageState::Published,
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: 3400,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -2323,7 +2323,7 @@ fn event_log_per_package_filtering_correct() {
 
     // Record events for multiple packages
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: "filter-test".to_string(),
             package_count: 3,
@@ -2331,7 +2331,7 @@ fn event_log_per_package_filtering_correct() {
         package: "all".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "alpha".to_string(),
             version: "1.0.0".to_string(),
@@ -2339,12 +2339,12 @@ fn event_log_per_package_filtering_correct() {
         package: "alpha@1.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 100 },
         package: "alpha@1.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "beta".to_string(),
             version: "2.0.0".to_string(),
@@ -2352,7 +2352,7 @@ fn event_log_per_package_filtering_correct() {
         package: "beta@2.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageFailed {
             class: ErrorClass::Retryable,
             message: "timeout".to_string(),
@@ -2360,7 +2360,7 @@ fn event_log_per_package_filtering_correct() {
         package: "beta@2.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageAttempted {
             attempt: 2,
             max_attempts: 2,
@@ -2369,7 +2369,7 @@ fn event_log_per_package_filtering_correct() {
         package: "beta@2.0.0".to_string(),
     });
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackagePublished { duration_ms: 200 },
         package: "beta@2.0.0".to_string(),
     });
@@ -2456,7 +2456,7 @@ fn full_lifecycle_plan_events_receipt_through_store() {
                 version: pkg.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2464,8 +2464,8 @@ fn full_lifecycle_plan_events_receipt_through_store() {
         state_version: state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: packages.clone(),
     };
@@ -2474,7 +2474,7 @@ fn full_lifecycle_plan_events_receipt_through_store() {
     // Build event log for the full publish
     let mut events = EventLog::new();
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PlanCreated {
             plan_id: ws.plan.plan_id.clone(),
             package_count: ws.plan.packages.len(),
@@ -2482,13 +2482,13 @@ fn full_lifecycle_plan_events_receipt_through_store() {
         package: "all".to_string(),
     });
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStarted,
         package: "all".to_string(),
     });
     for pkg in &ws.plan.packages {
         events.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageStarted {
                 name: pkg.name.clone(),
                 version: pkg.version.clone(),
@@ -2496,13 +2496,13 @@ fn full_lifecycle_plan_events_receipt_through_store() {
             package: format!("{}@{}", pkg.name, pkg.version),
         });
         events.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackagePublished { duration_ms: 500 },
             package: format!("{}@{}", pkg.name, pkg.version),
         });
     }
     events.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: ExecutionResult::Success,
         },
@@ -2520,7 +2520,7 @@ fn full_lifecycle_plan_events_receipt_through_store() {
                 version: pkg.version.clone(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2528,8 +2528,8 @@ fn full_lifecycle_plan_events_receipt_through_store() {
         state_version: state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: final_packages,
     };

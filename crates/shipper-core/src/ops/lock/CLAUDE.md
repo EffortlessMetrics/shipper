@@ -108,5 +108,5 @@ execution evidence; Linux proof cannot establish it.
 
 Layer-1 synchronous I/O only. Do not import `engine`, `plan`, `state`, or `runtime`.
 No unsafe code or new crate is needed. The implementation uses standard file
-locking plus existing `anyhow`, `serde`, `serde_json`, `chrono`, `gethostname`,
+locking plus existing `anyhow`, `serde`, `serde_json`, `jiff`, `gethostname`,
 and `rand` dependencies. Parent-directory sync remains best effort.

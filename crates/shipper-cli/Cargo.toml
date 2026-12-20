@@ -35,7 +35,6 @@ console = "0.16.3"
 anyhow = "1"
 serde.workspace = true
 serde_json.workspace = true
-chrono = { workspace = true, features = ["serde"] }
 awhile.workspace = true
 
 # Shared domain types and typed config (used by CLI arg parsing +

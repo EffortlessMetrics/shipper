@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 mod ownership;
@@ -61,7 +61,8 @@ pub struct LockInfo {
     /// Hostname where the lock was acquired
     pub hostname: String,
     /// When the lock was acquired
-    pub acquired_at: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub acquired_at: Timestamp,
     /// Optional plan ID being executed
     pub plan_id: Option<String>,
 }
@@ -379,7 +380,7 @@ mod tests {
                 let old_info = LockInfo {
                     pid: 99999,
                     hostname: "prop-host".to_string(),
-                    acquired_at: Utc::now() - chrono::Duration::hours(i64::from(age_hours)),
+                    acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(i64::from(age_hours)),
                     plan_id: None,
                 };
                 std::fs::write(
@@ -404,7 +405,7 @@ mod tests {
                 let info = LockInfo {
                     pid: 88888,
                     hostname: "fresh-host".to_string(),
-                    acquired_at: Utc::now() - chrono::Duration::minutes(i64::from(age_minutes)),
+                    acquired_at: Timestamp::now() - jiff::SignedDuration::from_mins(i64::from(age_minutes)),
                     plan_id: None,
                 };
                 std::fs::write(
@@ -431,7 +432,7 @@ mod tests {
                 let info = LockInfo {
                     pid,
                     hostname: hostname.clone(),
-                    acquired_at: Utc::now(),
+                    acquired_at: Timestamp::now(),
                     plan_id: plan_id.clone(),
                 };
                 let json = serde_json::to_string(&info).expect("ser");
@@ -493,7 +494,7 @@ mod tests {
                 let old_info = LockInfo {
                     pid: 77777,
                     hostname: "stale-host".to_string(),
-                    acquired_at: Utc::now() - chrono::Duration::hours(i64::from(age_hours)),
+                    acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(i64::from(age_hours)),
                     plan_id: Some(plan_id),
                 };
                 std::fs::write(
@@ -621,7 +622,7 @@ mod tests {
         let old_info = LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(2),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(2),
             plan_id: None,
         };
         fs::write(
@@ -658,7 +659,7 @@ mod tests {
         let info = LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: Some("plan-123".to_string()),
         };
 
@@ -675,7 +676,7 @@ mod tests {
         let info = LockInfo {
             pid: 99,
             hostname: "h".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: None,
         };
         let json = serde_json::to_string(&info).expect("serialize");
@@ -831,7 +832,7 @@ mod tests {
         let info = LockInfo {
             pid: 99999,
             hostname: "other-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::minutes(30),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_mins(30),
             plan_id: Some("active-plan".to_string()),
         };
         fs::write(&lp, serde_json::to_string(&info).expect("ser")).expect("write");
@@ -853,7 +854,7 @@ mod tests {
         let old_info = LockInfo {
             pid: 11111,
             hostname: "stale-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(5),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(5),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&old_info).expect("ser")).expect("write");
@@ -906,7 +907,6 @@ mod tests {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
-    use chrono::TimeZone;
     use tempfile::tempdir;
 
     /// Helper to build a deterministic `LockInfo` for snapshot stability.
@@ -914,7 +914,7 @@ mod snapshot_tests {
         LockInfo {
             pid: 42,
             hostname: "build-host".to_string(),
-            acquired_at: Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap(),
+            acquired_at: "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap(),
             plan_id: plan_id.map(String::from),
         }
     }
@@ -1099,7 +1099,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 55555,
             hostname: "boundary-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::seconds(timeout_secs as i64),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_secs(timeout_secs as i64),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1125,7 +1125,8 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 55556,
             hostname: "past-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::seconds((timeout_secs + 2) as i64),
+            acquired_at: Timestamp::now()
+                - jiff::SignedDuration::from_secs((timeout_secs + 2) as i64),
             plan_id: Some("stale-plan".to_string()),
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1145,7 +1146,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 44444,
             hostname: "stale-nested".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(10),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(10),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1193,7 +1194,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 99990,
             hostname: "old".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(5),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(5),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1251,7 +1252,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 33333,
             hostname: "force-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::seconds(1),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_secs(1),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1426,7 +1427,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 22222,
             hostname: "zero-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::seconds(2),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_secs(2),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1465,7 +1466,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 11112,
             hostname: "large-timeout-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(24 * 365),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(24 * 365),
             plan_id: None,
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1497,7 +1498,7 @@ mod edge_case_tests {
         let info = LockInfo {
             pid: 11113,
             hostname: "max-host".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::weeks(52 * 100),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(24 * 7 * 52 * 100),
             plan_id: Some("ancient-plan".to_string()),
         };
         fs::write(&lp, serde_json::to_string(&info).unwrap()).unwrap();
@@ -1576,11 +1577,10 @@ mod edge_case_tests {
     }
 
     fn fixed_info(pid: u32, plan_id: Option<&str>) -> LockInfo {
-        use chrono::TimeZone;
         LockInfo {
             pid,
             hostname: "snap-host".to_string(),
-            acquired_at: Utc.with_ymd_and_hms(2025, 6, 15, 8, 30, 0).unwrap(),
+            acquired_at: "2025-06-15T08:30:00Z".parse::<Timestamp>().unwrap(),
             plan_id: plan_id.map(String::from),
         }
     }
@@ -1736,7 +1736,6 @@ mod proptest_edge_cases {
 #[cfg(test)]
 mod hardened_tests {
     use super::*;
-    use chrono::TimeZone;
     use tempfile::tempdir;
 
     // ── Lock acquisition metadata ───────────────────────────────────────
@@ -1751,10 +1750,10 @@ mod hardened_tests {
 
     #[test]
     fn acquire_timestamp_is_recent() {
-        let before = Utc::now();
+        let before = Timestamp::now();
         let td = tempdir().unwrap();
         let _lock = LockFile::acquire(td.path(), None).unwrap();
-        let after = Utc::now();
+        let after = Timestamp::now();
         let info = LockFile::read_lock_info(td.path(), None).unwrap();
         assert!(info.acquired_at >= before);
         assert!(info.acquired_at <= after);
@@ -1879,7 +1878,7 @@ mod hardened_tests {
         let old = LockInfo {
             pid: 65432,
             hostname: "old-machine".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(3),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(3),
             plan_id: Some("stale-run".to_string()),
         };
         fs::write(&lp, serde_json::to_string(&old).unwrap()).unwrap();
@@ -1918,7 +1917,7 @@ mod hardened_tests {
         let info = LockInfo {
             pid: 42,
             hostname: "snap-host".to_string(),
-            acquired_at: Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap(),
+            acquired_at: "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap(),
             plan_id: Some(String::new()),
         };
         let json = serde_json::to_string_pretty(&info).unwrap();
@@ -1930,7 +1929,7 @@ mod hardened_tests {
         let info = LockInfo {
             pid: 1,
             hostname: "h".to_string(),
-            acquired_at: Utc.with_ymd_and_hms(2025, 6, 1, 0, 0, 0).unwrap(),
+            acquired_at: "2025-06-01T00:00:00Z".parse::<Timestamp>().unwrap(),
             plan_id: Some("p".to_string()),
         };
         let json = serde_json::to_string_pretty(&info).unwrap();
@@ -1943,7 +1942,7 @@ mod hardened_tests {
         let info = LockInfo {
             pid: 42,
             hostname: "build-host".to_string(),
-            acquired_at: Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap(),
+            acquired_at: "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap(),
             plan_id: Some("updated-plan-456".to_string()),
         };
         let json = serde_json::to_string_pretty(&info).unwrap();
@@ -2022,7 +2021,7 @@ mod lock_edge_case_tests {
         let info = LockInfo {
             pid: 1,
             hostname: "other-machine".to_string(),
-            acquired_at: Utc::now() - chrono::Duration::hours(3),
+            acquired_at: Timestamp::now() - jiff::SignedDuration::from_hours(3),
             plan_id: Some("old-plan".to_string()),
         };
         std::fs::write(&lp, serde_json::to_string(&info).expect("ser")).expect("write");

@@ -295,7 +295,7 @@ pub fn render_text(plan: &RemediationPlan, artifact_path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use shipper_types::{
         EnvironmentFingerprint, PackageEvidence, PackageReceipt, PackageState, Receipt, Registry,
     };
@@ -306,8 +306,8 @@ mod tests {
             version: version.to_string(),
             attempts: 1,
             state,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 1,
             evidence: PackageEvidence {
                 attempts: Vec::new(),
@@ -324,8 +324,8 @@ mod tests {
             receipt_version: "shipper.receipt.v2".to_string(),
             plan_id: "plan-remediation".to_string(),
             registry: Registry::crates_io(),
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             packages,
             event_log_path: PathBuf::from(".shipper/events.jsonl"),
             git_context: None,

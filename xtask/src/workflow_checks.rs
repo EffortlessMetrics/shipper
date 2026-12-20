@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -262,7 +262,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .collect();
     let process_profiles = load_profile_names(&workspace_root, PROCESS_ALLOWLIST)?;
     let network_profiles = load_profile_names(&workspace_root, NETWORK_ALLOWLIST)?;
-    let today = today_iso();
+    let today = crate::dates::today_iso();
 
     // unreceipted / unused
     let entry_paths: BTreeSet<String> = entries.iter().filter_map(|e| e.path.clone()).collect();
@@ -304,7 +304,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .iter()
         .filter_map(|e| {
             e.expires.as_ref().and_then(|exp| {
-                if date_is_past(exp, &today) {
+                if crate::dates::date_is_past(exp, &today) {
                     Some(ExpiredEntry {
                         entry: format!("workflow: {}", e.path.clone().unwrap_or_default()),
                         expires: exp.clone(),
@@ -321,7 +321,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .iter()
         .filter_map(|e| {
             e.review_after.as_ref().and_then(|rev| {
-                if date_is_past(rev, &today) {
+                if crate::dates::date_is_past(rev, &today) {
                     Some(StaleEntry {
                         entry: format!("workflow: {}", e.path.clone().unwrap_or_default()),
                         review_after: rev.clone(),
@@ -365,15 +365,15 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
     let authority_violations = workflow_authority_violations(&workspace_root, &entries);
 
     // Reconcile every authority finding against the exact exception ledger.
-    // `NaiveDate::MAX` as the fallback fails closed: with no readable date,
+    // `Date::MAX` as the fallback fails closed: with no readable date,
     // every record reads as expired rather than as a live authorization.
-    let today_date = NaiveDate::parse_from_str(&today, "%Y-%m-%d").ok();
+    let today_date = Date::strptime("%F", &today).ok();
     let (authority_records, invalid_authority_ledger) =
         load_authority_records(&workspace_root, today_date);
     let reconciliation = reconcile_authority_exceptions(
         &authority_violations,
         &authority_records,
-        today_date.unwrap_or(NaiveDate::MAX),
+        today_date.unwrap_or(Date::MAX),
     );
 
     let findings = WorkflowFindings {
@@ -1149,7 +1149,7 @@ fn authority_finding_identity(finding: &WorkflowAuthorityFinding) -> String {
 fn reconcile_authority_exceptions(
     findings: &[WorkflowAuthorityFinding],
     records: &[AuthorityException],
-    today: NaiveDate,
+    today: Date,
 ) -> AuthorityReconciliation {
     let mut out = AuthorityReconciliation::default();
     let mut consumed = vec![false; records.len()];
@@ -1177,7 +1177,7 @@ fn reconcile_authority_exceptions(
             let record = &records[first];
             // An unparseable review date is treated as expired: a record whose
             // lifecycle cannot be read has no lifecycle.
-            let live = NaiveDate::parse_from_str(record.review_after.trim(), "%Y-%m-%d")
+            let live = Date::strptime("%F", record.review_after.trim())
                 .is_ok_and(|review_after| review_after >= today);
             if live {
                 out.authorized.push(AuthorizedException {
@@ -1201,7 +1201,7 @@ fn reconcile_authority_exceptions(
                     repository_boundary: finding.repository_boundary.clone(),
                     owner: record.owner.clone(),
                     review_after: record.review_after.clone(),
-                    today: today.format("%Y-%m-%d").to_string(),
+                    today: today.to_string(),
                 });
             }
             continue;
@@ -1289,7 +1289,7 @@ fn reconcile_authority_exceptions(
 /// render so an operator can see the whole picture.
 fn load_authority_records(
     workspace_root: &Path,
-    today: Option<NaiveDate>,
+    today: Option<Date>,
 ) -> (Vec<AuthorityException>, Vec<String>) {
     let mut invalid = Vec::new();
     let doc = match authority_exceptions::load(workspace_root) {
@@ -2245,7 +2245,7 @@ pub fn check_process_policy(mode: Mode) -> Result<()> {
 fn check_process_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
     let entries = load_workflow_allowlist(workspace_root)?;
     let workflows = tracked_workflow_files(workspace_root)?;
-    let today = today_date()?;
+    let today = crate::dates::today();
     let referenced = referenced_profiles(&entries, &workflows, ProfileKind::Process);
     let catalog = load_profile_catalog(workspace_root, PROCESS_ALLOWLIST, &referenced, today)?;
     let profiles_by_name = &catalog.profiles;
@@ -2303,7 +2303,7 @@ pub fn check_network_policy(mode: Mode) -> Result<()> {
 fn check_network_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
     let entries = load_workflow_allowlist(workspace_root)?;
     let workflows = tracked_workflow_files(workspace_root)?;
-    let today = today_date()?;
+    let today = crate::dates::today();
     let referenced = referenced_profiles(&entries, &workflows, ProfileKind::Network);
     let catalog = load_profile_catalog(workspace_root, NETWORK_ALLOWLIST, &referenced, today)?;
     let profiles_by_name = &catalog.profiles;
@@ -2363,7 +2363,7 @@ fn finish_profile_scan(
     tool: &'static str,
     report_basename: &str,
     mode: Mode,
-    today: NaiveDate,
+    today: Date,
     catalog: ProfileCatalog,
     workflows: Vec<PerWorkflowReport>,
 ) -> Result<()> {
@@ -2374,7 +2374,7 @@ fn finish_profile_scan(
     let report = ScanReport {
         tool,
         mode: mode_str(mode),
-        today: today.format("%Y-%m-%d").to_string(),
+        today: today.to_string(),
         summary: ScanSummary {
             workflows: workflows.len(),
             profiles: catalog.entries,
@@ -2499,7 +2499,7 @@ fn load_profile_catalog(
     workspace_root: &Path,
     rel: &str,
     referenced: &BTreeSet<String>,
-    today: NaiveDate,
+    today: Date,
 ) -> Result<ProfileCatalog> {
     let path = workspace_root.join(rel);
     let raw = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -2511,7 +2511,7 @@ fn load_profile_catalog(
 fn reconcile_profiles(
     raw_profiles: Vec<RawProfile>,
     referenced: &BTreeSet<String>,
-    today: NaiveDate,
+    today: Date,
 ) -> ProfileCatalog {
     let entries = raw_profiles.len();
     let mut findings = ProfileLifecycleFindings::default();
@@ -2572,7 +2572,7 @@ fn reconcile_profiles(
                 findings.stale.push(StaleProfile {
                     profile: name.clone(),
                     review_after: raw.review_after.clone().unwrap_or_default(),
-                    today: today.format("%Y-%m-%d").to_string(),
+                    today: today.to_string(),
                 });
             }
         }
@@ -2629,11 +2629,11 @@ fn parse_canonical_profile_date(
     field: &'static str,
     raw: Option<&str>,
     findings: &mut ProfileLifecycleFindings,
-) -> Option<NaiveDate> {
+) -> Option<Date> {
     let raw = raw?;
-    let parsed = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok();
+    let parsed = Date::strptime("%F", raw).ok();
     if let Some(date) = parsed
-        && date.format("%Y-%m-%d").to_string() == raw
+        && date.to_string() == raw
     {
         return Some(date);
     }
@@ -2906,15 +2906,6 @@ fn mode_str(mode: Mode) -> &'static str {
     }
 }
 
-fn date_is_past(date: &str, today: &str) -> bool {
-    let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok();
-    let today_parsed = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
-    match (parsed, today_parsed) {
-        (Some(d), Some(t)) => d < t,
-        _ => date.trim() < today,
-    }
-}
-
 fn workspace_root() -> Result<PathBuf> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .context("CARGO_MANIFEST_DIR not set; run via `cargo xtask`")?;
@@ -2924,19 +2915,6 @@ fn workspace_root() -> Result<PathBuf> {
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))?
         .to_path_buf();
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-fn today_date() -> Result<NaiveDate> {
-    let today = today_iso();
-    NaiveDate::parse_from_str(&today, "%Y-%m-%d")
-        .with_context(|| format!("parsing generated current date `{today}`"))
 }
 
 #[cfg(test)]
@@ -3837,8 +3815,8 @@ jobs:
 
     // ─── Authority exception reconciliation ────────────────────────────────
 
-    fn reconciliation_today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 8, 8).expect("valid date")
+    fn reconciliation_today() -> Date {
+        Date::new(2026, 8, 8).expect("valid date")
     }
 
     fn live_finding() -> WorkflowAuthorityFinding {
@@ -4176,7 +4154,7 @@ jobs:
         )
         .expect("write ledger");
 
-        let (records, invalid) = load_authority_records(&temp, NaiveDate::from_ymd_opt(2026, 8, 8));
+        let (records, invalid) = load_authority_records(&temp, Date::new(2026, 8, 8).ok());
 
         assert!(records.is_empty(), "{records:#?}");
         assert_eq!(invalid.len(), 1, "{invalid:#?}");
@@ -4221,7 +4199,7 @@ review_after = "2026-11-06"
         )
         .expect("write ledger");
 
-        let (records, invalid) = load_authority_records(&temp, NaiveDate::from_ymd_opt(2026, 8, 8));
+        let (records, invalid) = load_authority_records(&temp, Date::new(2026, 8, 8).ok());
 
         assert!(
             records.is_empty(),
@@ -4243,7 +4221,7 @@ review_after = "2026-11-06"
         let reconciled = reconcile_authority_exceptions(
             std::slice::from_ref(&finding),
             &records,
-            NaiveDate::from_ymd_opt(2026, 8, 8).expect("date"),
+            Date::new(2026, 8, 8).expect("date"),
         );
         assert!(reconciled.authorized.is_empty(), "{reconciled:#?}");
         assert_eq!(reconciled.unexcepted.len(), 1, "{reconciled:#?}");
@@ -4265,7 +4243,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn profile_lifecycle_accepts_current_referenced_profiles() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let referenced = BTreeSet::from(["ci".to_string(), "release".to_string()]);
         let catalog = reconcile_profiles(
             vec![
@@ -4286,7 +4264,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn profile_lifecycle_classifies_blank_and_invalid_fields_once() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let mut blank_owner = valid_profile("blank-owner", "2026-08-13");
         blank_owner.owner = Some("  ".to_string());
         let mut malformed_created = valid_profile("bad-created", "2026-08-13");
@@ -4323,7 +4301,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn duplicate_profile_names_fail_closed_without_last_write_wins() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let mut first = valid_profile("ci", "2026-08-13");
         first.allowed_processes = vec!["cargo".to_string()];
         let mut second = valid_profile("ci", "2026-08-13");
@@ -4346,7 +4324,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn stale_and_orphan_findings_only_block_strict_mode() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let catalog = reconcile_profiles(
             vec![
                 valid_profile("stale", "2026-08-11"),
@@ -4513,12 +4491,11 @@ review_after = "{review_after}"
             )
         }
 
-        let today = today_iso();
-        let yesterday = NaiveDate::parse_from_str(&today, "%Y-%m-%d")
+        let today = crate::dates::today_iso();
+        let yesterday = Date::strptime("%F", &today)
             .expect("current date parses")
-            .pred_opt()
+            .yesterday()
             .expect("current date has a predecessor")
-            .format("%Y-%m-%d")
             .to_string();
         let cases = [
             Case {

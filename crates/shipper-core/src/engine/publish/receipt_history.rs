@@ -51,7 +51,7 @@ fn decode(bytes: &[u8]) -> Option<Receipt> {
 struct JournalTail<'a> {
     open_plan: Option<&'a str>,
     report_writer: Option<&'a str>,
-    completed: Option<(&'a str, chrono::DateTime<chrono::Utc>, &'a ExecutionResult)>,
+    completed: Option<(&'a str, jiff::Timestamp, &'a ExecutionResult)>,
 }
 
 impl<'a> JournalTail<'a> {

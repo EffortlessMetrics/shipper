@@ -29,6 +29,23 @@ assert_eq!(
 );
 ```
 
+## Read a timestamp
+
+`Timestamp` re-exports Jiff's UTC instant. Deserialize Shipper records to
+preserve the original fractional precision and offset checks. The event
+log follows append order even when the clock moves backward.
+
+```rust
+use shipper_types::Timestamp;
+use std::time::Duration;
+
+let start = "2026-01-01T01:00:00+01:00".parse::<Timestamp>()?;
+let end = "2026-01-01T00:00:00.250Z".parse::<Timestamp>()?;
+assert_eq!(Duration::try_from(end - start)?, Duration::from_millis(250));
+assert!(Duration::try_from(start - end).is_err());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Work with evidence
 
 - `ReleasePlan::packages` gives dependency order. Use `group_by_levels()`

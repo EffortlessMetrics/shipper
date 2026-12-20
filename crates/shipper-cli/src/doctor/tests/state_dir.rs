@@ -18,7 +18,7 @@ fn workspace(root: &Path) -> plan::PlannedWorkspace {
         plan: ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "doctor-state-path".to_string(),
-            created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            created_at: shipper_types::Timestamp::from_second(1_700_000_000).unwrap(),
             registry: Registry::crates_io(),
             packages: vec![],
             dependencies: BTreeMap::new(),

@@ -890,7 +890,7 @@ mod resume_plan_id_mismatch {
         // An unreadable event log is an independent admission refusal, and a
         // recognized cleanup hold must take precedence over plan identity.
         let retained_event = shipper_core::types::PublishEvent {
-            timestamp: chrono::Utc::now(),
+            timestamp: shipper_types::Timestamp::now(),
             event_type: shipper_core::types::EventType::PlanCreated {
                 plan_id: "intentionally-wrong-plan-id-12345".into(),
                 package_count: 1,

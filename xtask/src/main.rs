@@ -15,6 +15,7 @@ mod check_file_policy;
 mod checks;
 mod ci_labels;
 mod clippy_checks;
+mod dates;
 mod doc_contracts;
 mod file_policy;
 mod mutants;

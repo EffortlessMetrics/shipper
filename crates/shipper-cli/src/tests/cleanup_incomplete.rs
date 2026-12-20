@@ -14,12 +14,12 @@ fn progress(name: &str, state: PackageState) -> PackageProgress {
         version: "0.1.0".into(),
         attempts: 1,
         state,
-        last_updated_at: Utc::now(),
+        last_updated_at: Timestamp::now(),
     }
 }
 
 fn receipt_for(progress: &[&PackageProgress]) -> Receipt {
-    let now = Utc::now();
+    let now = Timestamp::now();
     Receipt {
         receipt_version: "shipper.receipt.v2".into(),
         plan_id: "cleanup-plan".into(),
@@ -61,7 +61,7 @@ fn receipt_for(progress: &[&PackageProgress]) -> Receipt {
 
 fn cleanup_event(package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: package.into(),
         event_type: EventType::PackageCleanupIncomplete {
             message: "owned process cleanup could not be confirmed".into(),
@@ -207,13 +207,13 @@ fn cleanup_incomplete_event_clears_schedules_even_before_later_peer_events() {
     assert!(event_type_clears_next_action(&hold.event_type));
     assert!(!event_type_is_active_progress(&hold.event_type));
     let scheduled = PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: "peer@0.1.0".into(),
         event_type: EventType::RetryScheduled {
             attempt: 1,
             max_attempts: 3,
             delay_ms: 5_000,
-            next_attempt_at: Utc::now() + chrono::Duration::seconds(5),
+            next_attempt_at: Timestamp::now() + std::time::Duration::from_secs(5),
             reason: ErrorClass::Retryable,
             message: "retryable peer".into(),
         },
@@ -230,7 +230,7 @@ fn cleanup_incomplete_event_clears_schedules_even_before_later_peer_events() {
 #[serial]
 fn cleanup_incomplete_watch_is_global_with_or_without_state_projection() -> Result<()> {
     let td = tempdir()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ws = plan::PlannedWorkspace {
         workspace_root: td.path().into(),
         plan: ReleasePlan {

@@ -11,7 +11,7 @@ Pure-data descriptions of the runtime context: environment fingerprint, policy c
 `runtime` modules MAY import from:
 - `crate::ops::*` (the layer below)
 - `crate::types` (re-exports of `shipper-types`)
-- External pure-data crates (`serde`, `chrono`, etc.)
+- External pure-data crates (`serde`, `jiff`, etc.)
 
 `runtime` modules MUST NOT import from:
 - `crate::engine::...`

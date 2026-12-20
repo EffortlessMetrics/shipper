@@ -158,7 +158,7 @@ fn reconciliation_report_keeps_both_workers_after_delayed_snapshot() {
         EventType::ExecutionStarted,
     ] {
         initial_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "all".to_owned(),
             event_type,
         });

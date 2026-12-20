@@ -330,7 +330,7 @@ pub fn run_publish_parallel(
         prior_evidence,
         &events_path,
         &mut event_log,
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
         &crate::ops::auth::collect_auth_evidence(&ws.plan.registry.name),
         &reg.policy_evidence(),
     )?;

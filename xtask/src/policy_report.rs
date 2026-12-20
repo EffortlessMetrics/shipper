@@ -103,7 +103,7 @@ pub fn policy_report() -> Result<()> {
     // Step 3: write the unified artifacts.
     let unified = UnifiedReport {
         tool: "cargo xtask policy-report",
-        generated_at: today_iso(),
+        generated_at: crate::dates::today_iso(),
         areas,
         headline,
     };
@@ -267,13 +267,6 @@ fn workspace_root() -> Result<PathBuf> {
         .to_path_buf();
     let _: &Path = &root;
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
 }
 
 #[cfg(test)]

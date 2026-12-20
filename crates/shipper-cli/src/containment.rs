@@ -162,7 +162,7 @@ impl<'a> ContainmentContext<'a> {
         let path = events_path(&self.state_dir);
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: chrono::Utc::now(),
+            timestamp: shipper_types::Timestamp::now(),
             event_type: EventType::PackageYanked {
                 crate_name: name.to_string(),
                 version: version.to_string(),
@@ -217,7 +217,7 @@ impl<'a> ContainmentContext<'a> {
             .iter_mut()
             .find(|package| package.name == name && package.version == version)
             .ok_or_else(|| incomplete("receipt has no matching package entry"))?;
-        package.compromised_at = Some(chrono::Utc::now());
+        package.compromised_at = Some(shipper_types::Timestamp::now());
         package.compromised_by = Some(reason.to_string());
         write_receipt(&self.state_dir, &receipt)
             .map_err(|_| incomplete("receipt could not be written"))?;

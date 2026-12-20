@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Canonical rehearsal receipt file name.
@@ -41,8 +41,10 @@ pub struct RehearsalReceipt {
     pub packages_published: usize,
     /// Human-readable one-line summary (matches the CLI's stdout line).
     pub summary: String,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub started_at: Timestamp,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub completed_at: Timestamp,
 }
 
 pub fn rehearsal_path(state_dir: &Path) -> PathBuf {
@@ -143,8 +145,8 @@ mod tests {
             packages_attempted: 3,
             packages_published: 3,
             summary: "rehearsed 3 packages successfully".to_string(),
-            started_at: Utc::now(),
-            completed_at: Utc::now(),
+            started_at: Timestamp::now(),
+            completed_at: Timestamp::now(),
         }
     }
 

@@ -34,7 +34,7 @@ pub fn propose() -> Result<()> {
     let entries = load_allowlist(&workspace_root)?;
     let unreceipted = find_unreceipted(&tracked, &entries);
 
-    let today = today_iso();
+    let today = crate::dates::today_iso();
     let review_after = review_after_iso(&today);
 
     let out_dir = workspace_root.join(OUTPUT_DIR_REL);
@@ -165,20 +165,13 @@ fn workspace_root() -> Result<PathBuf> {
     Ok(root)
 }
 
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
 fn review_after_iso(today: &str) -> String {
     // 90-day default review window. Honest enough for a first-pass receipt;
     // human review can shorten or extend per entry.
-    let parsed = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
+    let parsed = jiff::civil::Date::strptime("%F", today).ok();
     parsed
-        .and_then(|d| d.checked_add_days(chrono::Days::new(90)))
-        .map(|d| d.format("%Y-%m-%d").to_string())
+        .and_then(|d| d.checked_add(jiff::Span::new().days(90)).ok())
+        .map(|d| d.to_string())
         .unwrap_or_else(|| today.to_string())
 }
 

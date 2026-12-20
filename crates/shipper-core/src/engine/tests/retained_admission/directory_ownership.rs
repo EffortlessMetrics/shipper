@@ -172,7 +172,7 @@ fn final_admission_rechecks_cleanup_after_a_clear_precheck() -> Result<()> {
         let before = fs::read(&path)?;
         let mut journal = events::EventLog::new();
         journal.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "demo@0.1.0".into(),
             event_type: EventType::PackageCleanupIncomplete {
                 message: "process cleanup unconfirmed after precheck".into(),

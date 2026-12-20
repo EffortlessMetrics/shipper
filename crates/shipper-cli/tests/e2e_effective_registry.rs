@@ -1013,7 +1013,7 @@ fn assert_later_hold(quiet: bool, during_first_target: bool) {
     let write_hold = move || {
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: chrono::Utc::now(),
+            timestamp: shipper_types::Timestamp::now(),
             package: "private-only@0.1.0".into(),
             event_type: EventType::PackageCleanupIncomplete {
                 message: "cleanup unconfirmed".into(),

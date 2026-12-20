@@ -234,10 +234,7 @@ pub fn baseline() -> Result<()> {
     let baseline = BaselineFile {
         schema_version: SCHEMA_VERSION,
         generated_by: "cargo xtask no-panic baseline (#187)",
-        generated_on: chrono::Utc::now()
-            .date_naive()
-            .format("%Y-%m-%d")
-            .to_string(),
+        generated_on: crate::dates::today_iso(),
         note: "Machine-generated. Run `cargo xtask no-panic baseline` to regenerate. \
                See docs/NO_PANIC_POLICY.md for semantics.",
         counts: scan.counts,

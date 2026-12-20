@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -45,8 +45,10 @@ impl Counts {
 struct Summary {
     schema_version: &'static str,
     plan_id: String,
-    started_at: DateTime<Utc>,
-    observed_at: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    started_at: Timestamp,
+    #[serde(with = "shipper_types::TimestampWire")]
+    observed_at: Timestamp,
     target_type: shipper_webhook::WebhookType,
     origin_sha256: Option<String>,
     timeout_secs: u64,
@@ -61,7 +63,7 @@ struct Summary {
 
 impl Summary {
     fn new(plan_id: &str, config: &WebhookConfig) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         // The path, credentials, query, signing material and response bodies
         // must never enter a delivery record or a diagnostic.
         let origin_sha256 = reqwest::Url::parse(&config.url).ok().map(|url| {
@@ -205,7 +207,7 @@ impl Shared {
             drop(state);
 
             let payload = webhook::to_micro_payload(&WebhookPayload {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event,
             });
             let result = notify(config, &payload);
@@ -258,7 +260,7 @@ impl Shared {
         }
         state.queue.clear();
         let report = &mut state.summary;
-        report.observed_at = Utc::now();
+        report.observed_at = Timestamp::now();
         report.total.finish();
         for counts in report.by_event.values_mut() {
             counts.finish();

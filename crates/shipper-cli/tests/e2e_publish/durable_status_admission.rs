@@ -155,7 +155,7 @@ fn retain_boundary(fixture: &ScopeFixture, boundary: Boundary) -> Result<()> {
                 },
             ] {
                 events.push(PublishEvent {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: shipper_types::Timestamp::now(),
                     package: "alpha@0.1.0".into(),
                     event_type,
                 });
@@ -198,7 +198,7 @@ fn retain_boundary(fixture: &ScopeFixture, boundary: Boundary) -> Result<()> {
                 EventType::ExecutionStopped { .. }
             ));
             events.push(PublishEvent {
-                timestamp: chrono::Utc::now(),
+                timestamp: shipper_types::Timestamp::now(),
                 package: "alpha@0.1.0".into(),
                 event_type: EventType::PackageUploaded,
             });

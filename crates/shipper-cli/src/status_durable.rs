@@ -864,13 +864,13 @@ mod tests {
     use std::path::PathBuf;
 
     use anyhow::{Result, ensure};
-    use chrono::Utc;
     use shipper_core::cli_bridge::UnknownLivenessReason;
     use shipper_core::types::{
         EnvironmentFingerprint, EventType, PackageEvidence, PackageProgress, PackageReceipt,
         PlannedPackage, PublishEvent, ReconciliationOperatorAction, ReconciliationOutcome,
         ReconciliationRecord, ReconciliationTrigger,
     };
+    use shipper_types::Timestamp;
 
     use super::*;
 
@@ -917,7 +917,7 @@ mod tests {
         ReleasePlan {
             plan_version: "shipper.plan.v1".into(),
             plan_id: "plan-a".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: registry(),
             packages: vec![PlannedPackage {
                 name: "demo".into(),
@@ -930,7 +930,7 @@ mod tests {
     }
 
     fn state(package_state: PackageState) -> ExecutionState {
-        let now = Utc::now();
+        let now = Timestamp::now();
         ExecutionState {
             state_version: "shipper.state.v1".into(),
             plan_id: "plan-a".into(),
@@ -952,7 +952,7 @@ mod tests {
     }
 
     fn receipt(result: ExecutionResult, package_state: PackageState) -> Receipt {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Receipt {
             receipt_version: "shipper.receipt.v2".into(),
             plan_id: "plan-a".into(),
@@ -1052,7 +1052,7 @@ mod tests {
             let mut log = EventLog::new();
             for event_type in events {
                 log.record(PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     package: package.into(),
                     event_type,
                 });
@@ -1577,7 +1577,8 @@ mod tests {
         ] {
             let mut batch = EventLog::new();
             batch.record(PublishEvent {
-                timestamp: chrono::DateTime::from_timestamp(seconds, 0).context("fixture time")?,
+                timestamp: shipper_types::Timestamp::from_second(seconds)
+                    .context("fixture time")?,
                 package: key.into(),
                 event_type: EventType::PublishReconciled { outcome },
             });
@@ -1645,7 +1646,7 @@ mod tests {
                     schema_version: "shipper.reconciliation.v1".into(),
                     plan_id: "plan-a".into(),
                     registry: registry(),
-                    generated_at: Utc::now(),
+                    generated_at: Timestamp::now(),
                     evidence_sources: Vec::new(),
                     records: vec![ReconciliationRecord {
                         package: "demo@0.1.0".into(),
@@ -1699,7 +1700,7 @@ mod tests {
         let state_dir = td.path().join(".operator-state");
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "retained-outside-plan@0.1.0".into(),
             event_type: EventType::PackageCleanupIncomplete {
                 message: "rehearsal process cleanup could not be confirmed".into(),

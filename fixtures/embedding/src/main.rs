@@ -255,6 +255,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn facade_exposes_instants_and_preserves_scheduled_event_precision() -> Result<()> {
+        use shipper::types::Timestamp;
+
+        let start = "2026-01-01T00:00:00.100Z".parse::<Timestamp>()?;
+        let event = PublishEvent {
+            timestamp: start,
+            event_type: EventType::PublishWaiting {
+                reason: "retry backoff".into(),
+                delay_ms: 150,
+                until: start.checked_add(Duration::from_millis(150))?,
+            },
+            package: "all".into(),
+        };
+        let wire = serde_json::to_value(event)?;
+        ensure!(wire["timestamp"] == "2026-01-01T00:00:00.100Z");
+        ensure!(wire["event_type"]["until"] == "2026-01-01T00:00:00.250Z");
+        let decoded: PublishEvent = serde_json::from_value(wire)?;
+        ensure!(decoded.timestamp == start);
+        Ok(())
+    }
+
+    #[test]
     fn rejects_missing_or_disagreeing_completion() -> Result<()> {
         let event: PublishEvent = serde_json::from_str(
             r#"{"timestamp":"2026-01-01T00:00:00Z","event_type":{"type":"preflight_complete","finishability":"not_proven"},"package":"all"}"#,

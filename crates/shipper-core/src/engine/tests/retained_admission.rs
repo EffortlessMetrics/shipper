@@ -100,8 +100,9 @@ fn every_entry_refuses_the_same_corrupted_controlled_stop_without_effects() -> R
                 }
                 "live-record" | "unknown-record" => {
                     let mut record = fixture.released_owner_record()?;
-                    record["acquired_at"] =
-                        serde_json::to_value(Utc::now() - chrono::Duration::days(30))?;
+                    record["acquired_at"] = serde_json::to_value(
+                        Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30),
+                    )?;
                     if defect == "unknown-record" {
                         record["hostname"] = "different-host".into();
                     }
@@ -443,7 +444,7 @@ fn pending_count_without_a_package_event_refuses_before_effects() -> Result<()> 
             },
         ] {
             log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type,
                 package: String::new(),
             });
@@ -730,7 +731,7 @@ fn fresh_direct_parallel_requires_unattempted_memory_when_no_state_exists() -> R
     // lifecycle markers. Losing their state must not turn them into a new run.
     let mut orphaned = events::EventLog::new();
     orphaned.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: "demo".into(),
             version: "0.1.0".into(),
@@ -795,7 +796,7 @@ fn preflight_and_rehearsal_history_do_not_prevent_a_fresh_publish() -> Result<()
             },
         ] {
             log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type,
                 package: "all".into(),
             });
@@ -1656,10 +1657,10 @@ fn legacy_v04_readiness_evidence_controls_resume() -> Result<()> {
             opts.readiness.enabled = true;
             let mut disk = init_state(&fixture.ws, &fixture.state_dir)?;
             let key = "demo@0.1.0";
-            let at = Utc::now();
-            let ended = at + chrono::Duration::milliseconds(1);
-            let output = ended + chrono::Duration::milliseconds(1);
-            let readiness = output + chrono::Duration::milliseconds(1);
+            let at = Timestamp::now();
+            let ended = at + jiff::SignedDuration::from_millis(1);
+            let output = ended + jiff::SignedDuration::from_millis(1);
+            let readiness = output + jiff::SignedDuration::from_millis(1);
             let progress = disk.packages.get_mut(key).context("legacy package")?;
             progress.attempts = 1;
             progress.state = phase.clone();
@@ -1721,7 +1722,7 @@ fn legacy_v04_readiness_evidence_controls_resume() -> Result<()> {
                     package: key.into(),
                 });
             }
-            let final_at = readiness + chrono::Duration::milliseconds(1);
+            let final_at = readiness + jiff::SignedDuration::from_millis(1);
             if terminal {
                 log.record(PublishEvent {
                     timestamp: final_at,
@@ -1732,7 +1733,7 @@ fn legacy_v04_readiness_evidence_controls_resume() -> Result<()> {
                 for (timestamp, event_type) in [
                     (final_at, EventType::ReadinessTimeout { max_wait_ms: 0 }),
                     (
-                        final_at + chrono::Duration::milliseconds(1),
+                        final_at + jiff::SignedDuration::from_millis(1),
                         EventType::PackageFailed {
                             class: ErrorClass::Ambiguous,
                             message: "published locally, but version not observed on registry within timeout".into(),

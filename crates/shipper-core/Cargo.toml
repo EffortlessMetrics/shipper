@@ -31,7 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
 rand = { version = "0.10.1", features = ["std"] }
-chrono = { workspace = true, features = ["serde"] }
+jiff.workspace = true
 awhile.workspace = true
 which = "8.0"
 toml.workspace = true

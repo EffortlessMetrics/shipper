@@ -258,7 +258,7 @@ fn build_report(workspace_root: &Path, metadata: Metadata, lockfile: &[u8]) -> R
 
     Ok(Report {
         tool: "cargo xtask package-surface",
-        generated_at: today_iso(),
+        generated_at: crate::dates::today_iso(),
         // Keep lock-only changes (including transitive updates) separate
         // from each package's declared requirements.
         lockfile_hash: fnv1a64_hex(lockfile),
@@ -638,13 +638,6 @@ fn workspace_root() -> Result<PathBuf> {
         .parent()
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))
         .map(Path::to_path_buf)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
 }
 
 #[cfg(test)]

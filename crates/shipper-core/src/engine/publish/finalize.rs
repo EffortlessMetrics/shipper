@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::engine::Reporter;
 use crate::engine::execute_package::InconclusivePrecheck;
@@ -28,7 +28,7 @@ fn append_stop(
     reporter: &mut dyn Reporter,
 ) -> Result<()> {
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStopped {
             reason: crate::types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
         },
@@ -118,7 +118,7 @@ pub(in crate::engine) fn record_consistency_drift(
         Ok(drift) if !drift.is_consistent() => {
             reporter.warn(&crate::state::consistency::format_drift_summary(&drift));
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::StateEventDriftDetected { drift },
                 package: "all".to_string(),
             });
@@ -137,7 +137,7 @@ pub(in crate::engine) fn finish_sequential_run(
     event_log: &mut events::EventLog,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
@@ -151,7 +151,7 @@ pub(in crate::engine) fn finish_sequential_run(
     )?;
     let exec_result = whole_plan_execution_result(&ws.plan, state);
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: exec_result.clone(),
         },
@@ -184,7 +184,7 @@ pub(in crate::engine) fn finish_parallel_run(
     event_log: &mut events::EventLog,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
@@ -198,7 +198,7 @@ pub(in crate::engine) fn finish_parallel_run(
     )?;
     let exec_result = whole_plan_execution_result(&ws.plan, state);
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: exec_result.clone(),
         },
@@ -228,7 +228,7 @@ fn write_receipt(
     state_dir: &Path,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
@@ -240,7 +240,7 @@ fn write_receipt(
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
         started_at: run_started,
-        finished_at: Utc::now(),
+        finished_at: Timestamp::now(),
         packages: receipts,
         event_log_path: PathBuf::from(state_dir).join("events.jsonl"),
         git_context,
@@ -364,7 +364,7 @@ mod tests {
         ReleasePlan {
             plan_version: "1".into(),
             plan_id: "whole-plan-completion".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: ["base", "a", "z"]
                 .into_iter()
@@ -387,8 +387,8 @@ mod tests {
             state_version: "shipper.state.v2".into(),
             plan_id: plan.plan_id.clone(),
             registry: plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: vec![],
             packages: plan
                 .packages
@@ -403,7 +403,7 @@ mod tests {
                             state: PackageState::Skipped {
                                 reason: "already published".into(),
                             },
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     )
                 })
@@ -419,8 +419,8 @@ mod tests {
             state: PackageState::Skipped {
                 reason: "already published".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 0,
             evidence: PackageEvidence {
                 attempts: vec![],

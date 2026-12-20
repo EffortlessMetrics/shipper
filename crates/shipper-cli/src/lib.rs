@@ -3860,7 +3860,7 @@ fn workspace_less_plan(spec: &ReleaseSpec) -> plan::PlannedWorkspace {
         plan: ReleasePlan {
             plan_version: shipper_core::state::execution_state::CURRENT_PLAN_VERSION.to_string(),
             plan_id: String::new(),
-            created_at: chrono::Utc::now(),
+            created_at: shipper_types::Timestamp::now(),
             registry: spec.registry.clone(),
             packages: Vec::new(),
             dependencies: BTreeMap::new(),
@@ -4559,7 +4559,7 @@ fn write_preflight(
             writeln!(
                 out,
                 "Timestamp: {}",
-                rep.timestamp.format("%Y-%m-%dT%H:%M:%SZ")
+                rep.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
             )?;
             writeln!(out)?;
             writeln!(
@@ -4726,7 +4726,7 @@ fn preflight_outcome_summary(outcome: &PreflightOutcomeReport) -> &'static str {
 mod preflight_outcome_tests {
     use super::*;
     use anyhow::ensure;
-    use chrono::Utc;
+    use shipper_types::Timestamp;
 
     fn report(
         finishability: Finishability,
@@ -4738,7 +4738,7 @@ mod preflight_outcome_tests {
             token_detected,
             finishability,
             packages,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         }
@@ -6455,17 +6455,17 @@ fn write_inspected_receipt(
     writeln!(
         out,
         "Started: {}",
-        receipt.started_at.format("%Y-%m-%dT%H:%M:%SZ")
+        receipt.started_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     )?;
     writeln!(
         out,
         "Finished: {}",
-        receipt.finished_at.format("%Y-%m-%dT%H:%M:%SZ")
+        receipt.finished_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     )?;
     writeln!(
         out,
         "Duration: {}ms",
-        (receipt.finished_at - receipt.started_at).num_milliseconds()
+        (receipt.finished_at - receipt.started_at).as_millis()
     )?;
     writeln!(out)?;
 
@@ -7415,8 +7415,8 @@ fn summarize_event(event: &PublishEvent) -> String {
     }
 }
 
-fn format_utc(value: chrono::DateTime<chrono::Utc>) -> String {
-    value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn format_utc(value: shipper_types::Timestamp) -> String {
+    value.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn format_millis(ms: u64) -> String {
@@ -7839,8 +7839,8 @@ mod tests {
 
     use std::fs;
 
-    use chrono::Utc;
     use serial_test::serial;
+    use shipper_types::Timestamp;
     use tempfile::tempdir;
 
     use super::*;
@@ -8893,7 +8893,7 @@ mod tests {
     fn status_watch_report_summarizes_state_and_scheduled_events() {
         let td = tempdir().expect("tempdir");
         let state_dir = td.path().join(".shipper");
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ws = plan::PlannedWorkspace {
             workspace_root: td.path().to_path_buf(),
             plan: ReleasePlan {
@@ -8952,7 +8952,7 @@ mod tests {
         };
         shipper_core::state::execution_state::save_state(&state_dir, &state).expect("save state");
 
-        let next_poll_at = now + chrono::Duration::seconds(5);
+        let next_poll_at = now + std::time::Duration::from_secs(5);
         let mut event_log = shipper_core::state::events::EventLog::new();
         event_log.record(PublishEvent {
             timestamp: now,
@@ -8998,7 +8998,7 @@ mod tests {
 
     #[test]
     fn status_watch_next_action_ignores_stale_schedules_after_terminal_event() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let scheduled = PublishEvent {
             timestamp: now,
             package: "beta@0.2.0".to_string(),
@@ -9006,7 +9006,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 delay_ms: 5_000,
-                next_attempt_at: now + chrono::Duration::seconds(5),
+                next_attempt_at: now + std::time::Duration::from_secs(5),
                 reason: shipper_core::types::ErrorClass::Retryable,
                 message: "rate limited".to_string(),
             },
@@ -9024,7 +9024,7 @@ mod tests {
 
     #[test]
     fn status_watch_current_package_ignores_stale_active_events_after_terminal_event() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let events = vec![
             PublishEvent {
                 timestamp: now,
@@ -9055,7 +9055,7 @@ mod tests {
         let td = tempdir().expect("tempdir");
         let events_path = td.path().join("events.jsonl");
         let event = PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "beta@0.2.0".to_string(),
             event_type: EventType::PackageStarted {
                 name: "beta".to_string(),
@@ -9080,7 +9080,7 @@ mod tests {
             plan: shipper_core::types::ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-x".to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: shipper_types::Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages: vec![],
                 dependencies: std::collections::BTreeMap::new(),
@@ -9162,7 +9162,7 @@ mod tests {
             plan: shipper_core::types::ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-y".to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: shipper_types::Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages: vec![],
                 dependencies: std::collections::BTreeMap::new(),
@@ -9494,7 +9494,7 @@ mode = "fast"
         let lock_info = shipper_core::lock::LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: Some("plan-123".to_string()),
         };
         let lock_path = shipper_core::lock::lock_path(&abs_state, Some(td.path()));
@@ -9534,7 +9534,7 @@ mode = "fast"
         let lock_info = shipper_core::lock::LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: Some("plan-123".to_string()),
         };
         fs::write(

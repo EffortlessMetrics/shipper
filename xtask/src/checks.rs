@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
 use globset::Glob;
 use serde::{Deserialize, Serialize};
 
@@ -208,7 +207,7 @@ fn run_check(
     // like `**/*.snap` looks "unused" in EntriesOnly mode because the
     // receipt universe is empty.
     let match_universe = collect_match_universe(&workspace_root, universe_src)?;
-    let today = today_iso();
+    let today = crate::dates::today_iso();
 
     let findings = reconcile(
         &receipt_universe,
@@ -310,7 +309,7 @@ fn reconcile(
         .iter()
         .filter_map(|e| {
             e.raw.expires.as_ref().and_then(|exp| {
-                if date_is_past(exp, today) {
+                if crate::dates::date_is_past(exp, today) {
                     Some(ExpiredEntry {
                         entry: e.label(),
                         expires: exp.clone(),
@@ -327,7 +326,7 @@ fn reconcile(
         .iter()
         .filter_map(|e| {
             e.raw.review_after.as_ref().and_then(|rev| {
-                if date_is_past(rev, today) {
+                if crate::dates::date_is_past(rev, today) {
                     Some(StaleEntry {
                         entry: e.label(),
                         review_after: rev.clone(),
@@ -396,15 +395,6 @@ fn entry_matches(entry: &Entry, path: &str) -> bool {
     match &entry.selector {
         Selector::Path(p) => p == path,
         Selector::Pattern(pat) => glob_matches(pat, path),
-    }
-}
-
-fn date_is_past(date: &str, today: &str) -> bool {
-    let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok();
-    let today_parsed = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
-    match (parsed, today_parsed) {
-        (Some(d), Some(t)) => d < t,
-        _ => date.trim() < today,
     }
 }
 
@@ -611,13 +601,6 @@ fn workspace_root() -> Result<PathBuf> {
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))?
         .to_path_buf();
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
 }
 
 fn write_report(workspace_root: &Path, basename: &str, report: &Report) -> Result<()> {

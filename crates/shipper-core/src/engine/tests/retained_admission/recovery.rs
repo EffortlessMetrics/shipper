@@ -100,7 +100,7 @@ fn assert_informational_start_preserves_admission(execution_segment: bool) -> Re
         };
         for (package, event_type) in starts {
             log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type,
                 package: package.into(),
             });
@@ -255,7 +255,7 @@ fn refused_probe_preserves_both_causes_when_the_stop_cannot_be_retained() -> Res
         let path = events::events_path(&fixture.state_dir);
         let mut log = events::EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ExecutionStarted,
             package: "all".into(),
         });

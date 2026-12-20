@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::engine::{Reporter, init_state, prevalidate_publish_registry_tokens};
 use crate::git;
@@ -27,7 +27,7 @@ pub(in crate::engine) struct PublishBootstrap {
     pub(in crate::engine) events_path: PathBuf,
     pub(in crate::engine) event_log: events::EventLog,
     pub(in crate::engine) state: ExecutionState,
-    pub(in crate::engine) run_started: DateTime<Utc>,
+    pub(in crate::engine) run_started: Timestamp,
 }
 
 pub(crate) fn validate_resume_target(ws: &PlannedWorkspace, opts: &RuntimeOptions) -> Result<()> {
@@ -92,7 +92,7 @@ pub(in crate::engine) fn prepare_publish_run(
 
     reporter.info(&format!("state dir: {}", state_dir.as_path().display()));
 
-    let run_started = Utc::now();
+    let run_started = Timestamp::now();
     record_execution_start(
         ws,
         prior_evidence,
@@ -185,7 +185,7 @@ pub(in crate::engine) fn record_execution_start(
     prior_evidence: super::admission::PriorEvidence,
     events_path: &Path,
     event_log: &mut events::EventLog,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     auth_evidence: &AuthEvidence,
     registry_policy_evidence: &crate::types::RegistryPolicyEvidence,
 ) -> Result<()> {
@@ -250,7 +250,7 @@ pub(in crate::engine) fn ensure_plan_package_entries(
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             });
     }
     // The journal now records the admitted plan. Use the same plan ID and
@@ -261,7 +261,7 @@ pub(in crate::engine) fn ensure_plan_package_entries(
         state.plan_id.clone_from(&ws.plan.plan_id);
         state.registry.clone_from(&ws.plan.registry);
     }
-    state.updated_at = Utc::now();
+    state.updated_at = Timestamp::now();
     state::save_state(state_dir, state)?;
     if changed && state::reconciliation_path(state_dir).try_exists()? {
         crate::state::reconciliation::write_report_from_events(

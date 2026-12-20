@@ -18,10 +18,10 @@
 | `anyhow` | 1.x | Error handling across library and CLI |
 | `thiserror` | 2.x | Typed error definitions |
 | `serde` / `serde_json` | 1.x / 1.x | Structured I/O for config, state, receipts and events |
-| `serde_with` | 3.x | Integer milliseconds in attempt and readiness evidence |
+| `serde_with` | 3.x | Integer milliseconds in evidence and the shared timestamp adapter |
 | `cargo_metadata` | 0.23.x | Reading workspace manifests |
 | `reqwest` | 0.13.x (blocking + json + rustls) | Registry HTTP API + webhook delivery |
-| `chrono` | 0.4.x | Timestamps in events and receipts |
+| `jiff` | 1.1.x | UTC timestamps in plans and evidence, HTTP retry dates and policy calendars |
 | `awhile` | 0.9.x | Parse and format durations, including retry delay strings |
 | `tokio` | 1.x | Async primitives (limited use; most logic is sync) |
 | `toml` | 1.x | `.shipper.toml` parsing |

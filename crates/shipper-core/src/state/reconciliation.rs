@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use shipper_types::{
     ErrorClass, EventType, ReadinessMethod, ReconciliationEvidenceKind,
     ReconciliationEvidenceSource, ReconciliationOperatorAction, ReconciliationOutcome,
@@ -59,7 +59,7 @@ pub fn write_report_from_events(
         schema_version: RECONCILIATION_SCHEMA_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: registry.clone(),
-        generated_at: Utc::now(),
+        generated_at: Timestamp::now(),
         evidence_sources,
         records,
     };
@@ -139,7 +139,7 @@ fn split_package_label(package: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use jiff::Timestamp;
     use shipper_types::{ErrorClass, EventType, PublishEvent, ReadinessMethod};
     use tempfile::tempdir;
 
@@ -152,7 +152,7 @@ mod tests {
         let events_path = super::super::events::events_path(&state_dir);
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageFailed {
                 class: ErrorClass::Ambiguous,
                 message: "cargo exited before registry truth was known".to_string(),
@@ -160,14 +160,14 @@ mod tests {
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciling {
                 method: ReadinessMethod::Both,
             },
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciled {
                 outcome: ReconciliationOutcome::Published {
                     attempts: 2,
@@ -229,7 +229,7 @@ mod tests {
         let events_path = super::super::events::events_path(&state_dir);
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageFailed {
                 class: ErrorClass::Ambiguous,
                 message: "cargo exited before registry truth was known".to_string(),
@@ -237,14 +237,14 @@ mod tests {
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciling {
                 method: ReadinessMethod::Both,
             },
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciled {
                 outcome: ReconciliationOutcome::StillUnknown {
                     attempts: 1,
@@ -255,14 +255,14 @@ mod tests {
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciling {
                 method: ReadinessMethod::Both,
             },
             package: "shipper-core@0.4.0".to_string(),
         });
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciled {
                 outcome: ReconciliationOutcome::Published {
                     attempts: 1,

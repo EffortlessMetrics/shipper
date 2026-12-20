@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
 use globset::Glob;
 use serde::{Deserialize, Serialize};
 
@@ -160,7 +159,7 @@ pub fn check(mode: Mode) -> Result<()> {
     let tracked_all = enumerate_non_rust(&workspace_root)?;
     let entries = load_allowlist(&workspace_root)?;
     let companion_selectors = load_companion_selectors(&workspace_root)?;
-    let today = today_iso();
+    let today = crate::dates::today_iso();
 
     // Pre-filter: drop files already receipted in any companion ledger.
     let tracked_non_rust: Vec<String> = tracked_all
@@ -252,7 +251,7 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
         .iter()
         .filter_map(|e| {
             e.raw.expires.as_ref().and_then(|exp| {
-                if date_is_past(exp, today) {
+                if crate::dates::date_is_past(exp, today) {
                     Some(ExpiredEntry {
                         entry: e.label(),
                         expires: exp.clone(),
@@ -269,7 +268,7 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
         .iter()
         .filter_map(|e| {
             e.raw.review_after.as_ref().and_then(|rev| {
-                if date_is_past(rev, today) {
+                if crate::dates::date_is_past(rev, today) {
                     Some(StaleEntry {
                         entry: e.label(),
                         review_after: rev.clone(),
@@ -333,18 +332,6 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
     match Glob::new(pattern) {
         Ok(g) => g.compile_matcher().is_match(path),
         Err(_) => false,
-    }
-}
-
-fn date_is_past(date: &str, today: &str) -> bool {
-    // ISO 8601 dates (YYYY-MM-DD) sort lexically, so plain string compare is
-    // correct as long as both sides are normalized. We accept anything chrono
-    // can parse to be defensive.
-    let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok();
-    let today_parsed = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
-    match (parsed, today_parsed) {
-        (Some(d), Some(t)) => d < t,
-        _ => date.trim() < today,
     }
 }
 
@@ -506,13 +493,6 @@ fn workspace_root() -> Result<PathBuf> {
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))?
         .to_path_buf();
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
 }
 
 fn write_report(workspace_root: &Path, report: &Report) -> Result<()> {

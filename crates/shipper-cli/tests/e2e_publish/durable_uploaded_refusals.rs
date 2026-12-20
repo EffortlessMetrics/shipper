@@ -83,7 +83,7 @@ fn durable_status_rejects_new_attempt_after_an_acknowledged_upload() -> Result<(
     let before: ExecutionState = serde_json::from_value(fixture.read("state.json")?)?;
     let mut tail = shipper_core::state::events::EventLog::new();
     tail.record(PublishEvent {
-        timestamp: chrono::Utc::now(),
+        timestamp: shipper_types::Timestamp::now(),
         package: "alpha@0.1.0".into(),
         event_type: EventType::PackageAttempted {
             attempt: 2,
@@ -220,7 +220,7 @@ fn peer_attempt(
         });
     }
     events.push(PublishEvent {
-        timestamp: chrono::Utc::now(),
+        timestamp: shipper_types::Timestamp::now(),
         package: "beta@0.1.0".into(),
         event_type: EventType::PackageAttempted {
             attempt: 1,
@@ -229,13 +229,13 @@ fn peer_attempt(
         },
     });
     events.extend(checkpoints.into_iter().map(|event_type| PublishEvent {
-        timestamp: chrono::Utc::now(),
+        timestamp: shipper_types::Timestamp::now(),
         package: "beta@0.1.0".into(),
         event_type,
     }));
     if resume_marker {
         events.push(PublishEvent {
-            timestamp: chrono::Utc::now(),
+            timestamp: shipper_types::Timestamp::now(),
             package: "beta@0.1.0".into(),
             event_type: EventType::PackageSkipped {
                 reason: "resume: state already skipped".into(),

@@ -1,7 +1,7 @@
 //! Per-package preflight: registry probes, regime stamping, factual check evidence.
 
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::engine::Reporter;
 use crate::plan::PlannedWorkspace;
@@ -54,7 +54,7 @@ pub(in crate::engine) fn check_packages(
 
         if is_new_crate {
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::PreflightNewCrateDetected {
                     crate_name: p.name.clone(),
                 },
@@ -79,7 +79,7 @@ pub(in crate::engine) fn check_packages(
         let ownership_verified = false;
 
         event_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PreflightOwnershipCheck {
                 crate_name: p.name.clone(),
                 owners_query_status,

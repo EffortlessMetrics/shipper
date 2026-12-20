@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use assert_cmd::Command;
-use chrono::Utc;
 use shipper_core::lock::{LockFile, lock_path};
 use shipper_core::plan::build_plan;
 use shipper_core::state::events::{EventLog, events_path};
@@ -21,6 +20,7 @@ use shipper_core::types::{
     ReconciliationOperatorAction, ReconciliationOutcome, ReconciliationRecord,
     ReconciliationReport, ReconciliationTrigger, Registry, ReleasePlan, ReleaseSpec,
 };
+use shipper_types::Timestamp;
 use tempfile::tempdir;
 use tiny_http::Server;
 
@@ -74,7 +74,7 @@ fn plan(root: &Path, base_url: &str) -> Result<ReleasePlan> {
 
 fn event(event_type: EventType, package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type,
         package: package.into(),
     }
@@ -101,7 +101,7 @@ fn write_events(
 }
 
 fn pending_state(plan: &ReleasePlan, state: PackageState) -> ExecutionState {
-    let now = Utc::now();
+    let now = Timestamp::now();
     ExecutionState {
         state_version: "shipper.state.v1".into(),
         plan_id: plan.plan_id.clone(),
@@ -196,7 +196,7 @@ fn write_still_unknown(state_dir: &Path, plan: &ReleasePlan) -> Result<()> {
         schema_version: "shipper.reconciliation.v1".into(),
         plan_id: plan.plan_id.clone(),
         registry: plan.registry.clone(),
-        generated_at: Utc::now(),
+        generated_at: Timestamp::now(),
         evidence_sources: Vec::new(),
         records: vec![ReconciliationRecord {
             package: "demo@0.1.0".into(),

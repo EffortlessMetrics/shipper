@@ -23,7 +23,7 @@ fn held_ownership_refuses_publish_and_resume_without_mutating_artifacts_or_start
                         .into(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    generated_at: Utc::now(),
+                    generated_at: Timestamp::now(),
                     evidence_sources: Vec::new(),
                     records: Vec::new(),
                 };
@@ -33,7 +33,7 @@ fn held_ownership_refuses_publish_and_resume_without_mutating_artifacts_or_start
                 )
                 .unwrap();
                 let event = crate::types::PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: crate::types::EventType::PlanCreated {
                         plan_id: ws.plan.plan_id.clone(),
                         package_count: ws.plan.packages.len(),
@@ -53,8 +53,10 @@ fn held_ownership_refuses_publish_and_resume_without_mutating_artifacts_or_start
                 // Age cannot authorize --force to steal this actual handle.
                 let mut metadata: serde_json::Value =
                     serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
-                metadata["acquired_at"] =
-                    serde_json::to_value(Utc::now() - chrono::Duration::days(30)).unwrap();
+                metadata["acquired_at"] = serde_json::to_value(
+                    Timestamp::now() - jiff::SignedDuration::from_hours(24 * 30),
+                )
+                .unwrap();
                 fs::write(&lock_path, serde_json::to_vec(&metadata).unwrap()).unwrap();
                 let retained: Vec<_> = [
                     state::state_path(&state_dir),

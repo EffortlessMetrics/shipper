@@ -27,12 +27,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use shipper_encrypt::EncryptionConfig as EncryptionSettings;
 
 use crate::webhook::WebhookConfig;
+use timestamp::OptionalTimestampWire;
+
+mod timestamp;
+
+/// A UTC instant used in plans, events, state, and receipts.
+pub use jiff::Timestamp;
 pub use shipper_duration::{deserialize_duration, serialize_duration};
-use shipper_encrypt::EncryptionConfig as EncryptionSettings;
+pub use timestamp::TimestampWire;
 
 pub mod storage;
 
@@ -739,7 +745,8 @@ pub struct PublishLevel {
 pub struct ReleasePlan {
     pub plan_version: String,
     pub plan_id: String,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub created_at: Timestamp,
     pub registry: Registry,
     /// Packages in publish order (dependencies first).
     pub packages: Vec<PlannedPackage>,
@@ -1071,7 +1078,8 @@ pub struct ReconciliationReport {
     pub schema_version: String,
     pub plan_id: String,
     pub registry: Registry,
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub generated_at: Timestamp,
     pub evidence_sources: Vec<ReconciliationEvidenceSource>,
     pub records: Vec<ReconciliationRecord>,
 }
@@ -1131,15 +1139,14 @@ pub enum ReconciliationOperatorAction {
 /// # Example
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use shipper_types::{PackageProgress, PackageState};
+/// use shipper_types::{PackageProgress, PackageState, Timestamp};
 ///
 /// let progress = PackageProgress {
 ///     name: "my-crate".to_string(),
 ///     version: "1.2.3".to_string(),
 ///     attempts: 2,
 ///     state: PackageState::Pending,
-///     last_updated_at: SystemTime::now().into(),
+///     last_updated_at: Timestamp::now(),
 /// };
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1152,7 +1159,8 @@ pub struct PackageProgress {
     /// persistence fallback can retain the observed attempt end time instead.
     /// Event replay uses the last appended event that updates this package;
     /// this timestamp need not increase.
-    pub last_updated_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub last_updated_at: Timestamp,
 }
 
 /// Durable state record for one `cargo publish` attempt.
@@ -1167,18 +1175,21 @@ pub struct AttemptDetail {
     pub attempt: u32,
     pub max_attempts: u32,
     /// Original wall-clock start observation, not a sequence number.
-    pub started_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub started_at: Timestamp,
     /// End observation selected by the live or replay completion path, which
     /// can precede `started_at` after clock rollback. Replaying a `StillUnknown`
     /// reconciliation can replace an earlier failure end with the reconciliation
     /// event time, while the live detail retains the failure end. These values
     /// are not universally identical. Replay uses the start time for an
     /// unfinished attempt without an end observation.
-    pub ended_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub ended_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_class: Option<ErrorClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_attempt_at: Option<DateTime<Utc>>,
+    #[serde(with = "OptionalTimestampWire")]
+    pub next_attempt_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redacted_message: Option<String>,
 }
@@ -1192,15 +1203,14 @@ pub struct AttemptDetail {
 /// # Example
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use shipper_types::{ExecutionState, Registry};
+/// use shipper_types::{ExecutionState, Registry, Timestamp};
 ///
 /// let state = ExecutionState {
 ///     state_version: "shipper.state.v1".to_string(),
 ///     plan_id: "abc123".to_string(),
 ///     registry: Registry::crates_io(),
-///     created_at: SystemTime::now().into(),
-///     updated_at: SystemTime::now().into(),
+///     created_at: Timestamp::now(),
+///     updated_at: Timestamp::now(),
 ///     attempt_history: Vec::new(),
 ///     packages: std::collections::BTreeMap::new(),
 /// };
@@ -1219,13 +1229,15 @@ pub struct ExecutionState {
     pub registry: Registry,
     /// Live projection creation time. Rebuilding a nonempty log uses the
     /// first appended event's timestamp, not the minimum timestamp.
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub created_at: Timestamp,
     /// Ordinary live transitions sample the wall clock at projection update;
     /// cleanup-hold persistence fallback can retain the observed attempt end.
     /// Rebuilding a nonempty log uses the last appended event's timestamp,
     /// not the maximum; this can precede `created_at`. An empty rebuild uses
     /// the rebuild time for both fields.
-    pub updated_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub updated_at: Timestamp,
     /// Per-attempt timeline written during publish, before final receipt
     /// construction. Defaults empty so older state files remain readable.
     /// Package and attempt identity establish causal relationships; this
@@ -1243,10 +1255,9 @@ pub struct ExecutionState {
 /// # Example
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use shipper_types::{PackageReceipt, PackageState, PackageEvidence};
+/// use shipper_types::{PackageEvidence, PackageReceipt, PackageState, Timestamp};
 ///
-/// let observed = SystemTime::now().into();
+/// let observed = Timestamp::now();
 /// let receipt = PackageReceipt {
 ///     name: "my-crate".to_string(),
 ///     version: "1.2.3".to_string(),
@@ -1271,8 +1282,10 @@ pub struct PackageReceipt {
     pub version: String,
     pub attempts: u32,
     pub state: PackageState,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub started_at: Timestamp,
+    #[serde(with = "TimestampWire")]
+    pub finished_at: Timestamp,
     pub duration_ms: u128,
     pub evidence: PackageEvidence,
 
@@ -1284,7 +1297,8 @@ pub struct PackageReceipt {
     // containment and fix-forward plans.
     /// When this package version was marked compromised, if recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compromised_at: Option<DateTime<Utc>>,
+    #[serde(with = "OptionalTimestampWire")]
+    pub compromised_at: Option<Timestamp>,
     /// Operator-supplied reason / attribution for the compromise marker.
     /// Often a CVE ID, an incident ticket, or a short free-form tag.
     /// Example: `"CVE-2026-0001: token leak via debug impl"`.
@@ -1321,8 +1335,8 @@ type EvidenceMillis = serde_with::As<serde_with::DurationMilliSeconds<u64>>;
 /// # Example
 ///
 /// ```
-/// use std::time::{Duration, SystemTime};
-/// use shipper_types::AttemptEvidence;
+/// use std::time::Duration;
+/// use shipper_types::{AttemptEvidence, Timestamp};
 ///
 /// let evidence = AttemptEvidence {
 ///     attempt_number: 1,
@@ -1330,7 +1344,7 @@ type EvidenceMillis = serde_with::As<serde_with::DurationMilliSeconds<u64>>;
 ///     exit_code: 0,
 ///     stdout_tail: "Uploading my-crate v1.2.3".to_string(),
 ///     stderr_tail: "".to_string(),
-///     timestamp: SystemTime::now().into(),
+///     timestamp: Timestamp::now(),
 ///     duration: Duration::from_secs(5),
 /// };
 /// ```
@@ -1341,7 +1355,8 @@ pub struct AttemptEvidence {
     pub exit_code: i32,
     pub stdout_tail: String,
     pub stderr_tail: String,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub timestamp: Timestamp,
     #[serde(with = "EvidenceMillis")]
     pub duration: Duration,
 }
@@ -1353,13 +1368,13 @@ pub struct AttemptEvidence {
 /// # Example
 ///
 /// ```
-/// use std::time::{Duration, SystemTime};
-/// use shipper_types::ReadinessEvidence;
+/// use std::time::Duration;
+/// use shipper_types::{ReadinessEvidence, Timestamp};
 ///
 /// let evidence = ReadinessEvidence {
 ///     attempt: 1,
 ///     visible: true,
-///     timestamp: SystemTime::now().into(),
+///     timestamp: Timestamp::now(),
 ///     delay_before: Duration::from_secs(2),
 /// };
 /// ```
@@ -1367,7 +1382,8 @@ pub struct AttemptEvidence {
 pub struct ReadinessEvidence {
     pub attempt: u32,
     pub visible: bool,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub timestamp: Timestamp,
     #[serde(with = "EvidenceMillis")]
     pub delay_before: Duration,
 }
@@ -1481,8 +1497,10 @@ pub struct Receipt {
     pub receipt_version: String,
     pub plan_id: String,
     pub registry: Registry,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub started_at: Timestamp,
+    #[serde(with = "TimestampWire")]
+    pub finished_at: Timestamp,
     pub packages: Vec<PackageReceipt>,
     pub event_log_path: PathBuf,
     #[serde(default)]
@@ -1510,11 +1528,10 @@ pub struct Receipt {
 /// # Example
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use shipper_types::{PublishEvent, EventType};
+/// use shipper_types::{EventType, PublishEvent, Timestamp};
 ///
 /// let event = PublishEvent {
-///     timestamp: SystemTime::now().into(),
+///     timestamp: Timestamp::now(),
 ///     event_type: EventType::ExecutionStarted,
 ///     package: "all".to_string(),
 /// };
@@ -1525,7 +1542,8 @@ pub struct PublishEvent {
     /// Original wall-clock observation time, which can precede the append or
     /// an earlier line's timestamp. Delayed workers and clock rollback do not
     /// cause this value to be replaced, clamped, or used to reorder the log.
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub timestamp: Timestamp,
     pub event_type: EventType,
     /// The package label (usually `name@version`) or `all` for run-wide events.
     pub package: String, // "name@version"
@@ -1657,7 +1675,8 @@ pub enum EventType {
     PublishWaiting {
         reason: String,
         delay_ms: u64,
-        until: DateTime<Utc>,
+        #[serde(with = "TimestampWire")]
+        until: Timestamp,
     },
 
     // Registry pacing signal captured before retry scheduling. This is separate
@@ -1762,7 +1781,8 @@ pub enum EventType {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
-        next_attempt_at: DateTime<Utc>,
+        #[serde(with = "TimestampWire")]
+        next_attempt_at: Timestamp,
         reason: ErrorClass,
         message: String,
     },
@@ -1770,7 +1790,8 @@ pub enum EventType {
         attempt: u32,
         max_attempts: u32,
         delay_ms: u64,
-        next_attempt_at: DateTime<Utc>,
+        #[serde(with = "TimestampWire")]
+        next_attempt_at: Timestamp,
         reason: ErrorClass,
         message: String,
     },
@@ -1786,7 +1807,8 @@ pub enum EventType {
     ReadinessPollScheduled {
         attempt: u32,
         delay_ms: u64,
-        next_poll_at: DateTime<Utc>,
+        #[serde(with = "TimestampWire")]
+        next_poll_at: Timestamp,
     },
     ReadinessComplete {
         duration_ms: u64,
@@ -2032,8 +2054,7 @@ impl PreflightCheckStatus {
 /// # Example
 ///
 /// ```
-/// use std::time::SystemTime;
-/// use shipper_types::{PreflightReport, Finishability, PreflightPackage, PreflightCheckStatus};
+/// use shipper_types::{Finishability, PreflightCheckStatus, PreflightPackage, PreflightReport, Timestamp};
 ///
 /// let report = PreflightReport {
 ///     plan_id: "abc123".to_string(),
@@ -2053,7 +2074,7 @@ impl PreflightCheckStatus {
 ///             dry_run_output: None,
 ///         },
 ///     ],
-///     timestamp: SystemTime::now().into(),
+///     timestamp: Timestamp::now(),
 ///     estimated_publish_duration: None,
 ///     dry_run_output: None,
 /// };
@@ -2072,7 +2093,8 @@ pub struct PreflightReport {
     pub token_detected: bool,
     pub finishability: Finishability,
     pub packages: Vec<PreflightPackage>,
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "TimestampWire")]
+    pub timestamp: Timestamp,
     /// Minimum registry pacing estimate derived from package regimes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimated_publish_duration: Option<PreflightDurationEstimate>,
@@ -2286,7 +2308,7 @@ mod tests {
                 version: "1.2.3".to_string(),
                 attempts: 2,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
 
@@ -2294,8 +2316,8 @@ mod tests {
             state_version: "shipper.state.v1".to_string(),
             plan_id: "plan-1".to_string(),
             registry: Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -2536,7 +2558,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "deadbeef01234567".to_string(),
-            created_at: "2025-06-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+            created_at: "2025-06-01T00:00:00Z".parse::<Timestamp>().unwrap(),
             registry: Registry::crates_io(),
             packages: vec![
                 PlannedPackage {
@@ -2571,7 +2593,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "nodeps".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: vec![PlannedPackage {
                 name: "standalone".to_string(),
@@ -2591,7 +2613,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "single".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: vec![PlannedPackage {
                 name: "solo".to_string(),
@@ -2613,7 +2635,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "chain".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: vec![
                 PlannedPackage {
@@ -2655,7 +2677,7 @@ mod tests {
         let plan = ReleasePlan {
             plan_version: "shipper.plan.v1".to_string(),
             plan_id: "parallel".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: vec![
                 PlannedPackage {
@@ -2688,7 +2710,7 @@ mod tests {
 
     #[test]
     fn receipt_with_ambiguous_state_roundtrip() {
-        let t = "2025-01-15T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let t = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
         let receipt = Receipt {
             receipt_version: "shipper.receipt.v1".to_string(),
             plan_id: "ambig-test".to_string(),
@@ -2735,7 +2757,7 @@ mod tests {
 
     #[test]
     fn receipt_empty_packages_roundtrip() {
-        let t = Utc::now();
+        let t = Timestamp::now();
         let receipt = Receipt {
             receipt_version: "shipper.receipt.v1".to_string(),
             plan_id: "empty".to_string(),
@@ -2762,7 +2784,7 @@ mod tests {
 
     #[test]
     fn receipt_all_state_variants_roundtrip() {
-        let t = Utc::now();
+        let t = Timestamp::now();
         let states = vec![
             PackageState::Published,
             PackageState::Uploaded,
@@ -2897,7 +2919,7 @@ mod tests {
 
     #[test]
     fn package_progress_epoch_timestamp_roundtrip() {
-        let epoch = DateTime::from_timestamp(0, 0).unwrap();
+        let epoch = Timestamp::from_second(0).unwrap();
         let progress = PackageProgress {
             name: "epoch-crate".to_string(),
             version: "0.0.1".to_string(),
@@ -2907,12 +2929,12 @@ mod tests {
         };
         let json = serde_json::to_string(&progress).unwrap();
         let parsed: PackageProgress = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.last_updated_at.timestamp(), 0);
+        assert_eq!(parsed.last_updated_at.as_second(), 0);
     }
 
     #[test]
     fn package_progress_far_future_timestamp_roundtrip() {
-        let far_future = DateTime::from_timestamp(4102444800, 0).unwrap(); // 2100-01-01
+        let far_future = Timestamp::from_second(4102444800).unwrap(); // 2100-01-01
         let progress = PackageProgress {
             name: "future-crate".to_string(),
             version: "99.0.0".to_string(),
@@ -2922,7 +2944,7 @@ mod tests {
         };
         let json = serde_json::to_string(&progress).unwrap();
         let parsed: PackageProgress = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.last_updated_at.timestamp(), 4102444800);
+        assert_eq!(parsed.last_updated_at.as_second(), 4102444800);
     }
 
     #[test]
@@ -2948,7 +2970,7 @@ mod tests {
                 version: "1.0.0".to_string(),
                 attempts: 1,
                 state: state.clone(),
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             };
             let json = serde_json::to_string(&progress).unwrap();
             let parsed: PackageProgress = serde_json::from_str(&json).unwrap();
@@ -3371,7 +3393,7 @@ mod tests {
             exit_code: 0,
             stdout_tail: String::new(),
             stderr_tail: String::new(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             duration: Duration::from_micros(5_000_600),
         };
         let mut wire = serde_json::to_value(evidence).unwrap();
@@ -3388,7 +3410,7 @@ mod tests {
         let evidence = ReadinessEvidence {
             attempt: 1,
             visible: true,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             delay_before: Duration::from_millis(2500),
         };
         let mut wire = serde_json::to_value(evidence).unwrap();
@@ -3464,7 +3486,7 @@ mod tests {
 
         #[test]
         fn package_progress_debug_snapshot() {
-            let t = "2025-01-15T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+            let t = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
             let progress = PackageProgress {
                 name: "snapshot-crate".to_string(),
                 version: "1.0.0".to_string(),
@@ -3482,8 +3504,8 @@ mod tests {
     mod snapshots {
         use super::*;
 
-        fn fixed_time() -> DateTime<Utc> {
-            "2025-01-15T12:00:00Z".parse::<DateTime<Utc>>().unwrap()
+        fn fixed_time() -> Timestamp {
+            "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
         }
 
         #[test]
@@ -4413,7 +4435,7 @@ mod tests {
                     token_detected,
                     finishability,
                     packages: packages.clone(),
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     estimated_publish_duration: None,
                     dry_run_output: Some("workspace dry-run output".to_string()),
                 };
@@ -4877,7 +4899,7 @@ mod tests {
                 let plan = ReleasePlan {
                     plan_version: "shipper.plan.v1".to_string(),
                     plan_id,
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     registry: Registry::crates_io(),
                     packages,
                     dependencies: deps,
@@ -4909,7 +4931,7 @@ mod tests {
                     version,
                     attempts,
                     state,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 };
                 let json = serde_json::to_string(&progress).unwrap();
                 let parsed: PackageProgress = serde_json::from_str(&json).unwrap();
@@ -4933,15 +4955,15 @@ mod tests {
                         version: format!("{i}.0.0"),
                         attempts: i as u32,
                         state: PackageState::Pending,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     });
                 }
                 let state = ExecutionState {
                     state_version: "shipper.state.v1".to_string(),
                     plan_id,
                     registry: Registry::crates_io(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -4983,7 +5005,7 @@ mod tests {
                     exit_code,
                     stdout_tail: "Uploading test v1.0.0".to_string(),
                     stderr_tail: String::new(),
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     duration: Duration::from_millis(duration_ms),
                 };
                 let json = serde_json::to_string(&evidence).unwrap();
@@ -5003,7 +5025,7 @@ mod tests {
                 let evidence = ReadinessEvidence {
                     attempt,
                     visible,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     delay_before: Duration::from_millis(delay_ms),
                 };
                 let json = serde_json::to_string(&evidence).unwrap();
@@ -5023,7 +5045,7 @@ mod tests {
                         exit_code: if i == attempt_count - 1 { 0 } else { 1 },
                         stdout_tail: "output".to_string(),
                         stderr_tail: String::new(),
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         duration: Duration::from_secs(5),
                     })
                     .collect();
@@ -5044,7 +5066,7 @@ mod tests {
                 attempts in 1u32..5,
                 duration_ms in 0u128..600_000,
             ) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let receipt = PackageReceipt {
                     name,
                     version,
@@ -5076,7 +5098,7 @@ mod tests {
                 plan_id in "[a-f0-9]{8,64}",
                 pkg_count in 0usize..3,
             ) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let packages: Vec<PackageReceipt> = (0..pkg_count)
                     .map(|i| PackageReceipt {
                         name: format!("crate-{i}"),
@@ -5149,7 +5171,7 @@ mod tests {
                     },
                 };
                 let event = PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type,
                     package: "test@1.0.0".to_string(),
                 };
@@ -5209,18 +5231,18 @@ mod tests {
                     8 => EventType::PackagePublished { duration_ms: 100 },
                     9 => EventType::PackageFailed { class: ErrorClass::Retryable, message: "err".to_string() },
                     10 => EventType::PackageSkipped { reason: "exists".to_string() },
-                    11 => EventType::PublishWaiting { reason: "retry backoff".to_string(), delay_ms: 1000, until: Utc::now() },
+                    11 => EventType::PublishWaiting { reason: "retry backoff".to_string(), delay_ms: 1000, until: Timestamp::now() },
                     12 => EventType::RateLimitObserved { is_new_crate: true, retry_after_ms: Some(30_000), message: "rate limited".to_string() },
                     13 => EventType::ReadinessStarted { method: ReadinessMethod::Api },
                     14 => EventType::ReadinessPoll { attempt: 1, visible: false },
-                    15 => EventType::ReadinessPollScheduled { attempt: 2, delay_ms: 1000, next_poll_at: Utc::now() },
+                    15 => EventType::ReadinessPollScheduled { attempt: 2, delay_ms: 1000, next_poll_at: Timestamp::now() },
                     16 => EventType::ReadinessComplete { duration_ms: 500, attempts: 3 },
                     17 => EventType::ReadinessTimeout { max_wait_ms: 60000 },
                     18 => EventType::ReadinessError { duration_ms: 500 },
                     19 => EventType::IndexReadinessStarted { crate_name: "a".to_string(), version: "1.0.0".to_string() },
                     20 => EventType::IndexReadinessCheck { crate_name: "a".to_string(), version: "1.0.0".to_string(), found: true },
                     21 => EventType::IndexReadinessComplete { crate_name: "a".to_string(), version: "1.0.0".to_string(), visible: true },
-                    22 => EventType::RetryScheduled { attempt: 1, max_attempts: 3, delay_ms: 1000, next_attempt_at: Utc::now(), reason: ErrorClass::Retryable, message: "retry".to_string() },
+                    22 => EventType::RetryScheduled { attempt: 1, max_attempts: 3, delay_ms: 1000, next_attempt_at: Timestamp::now(), reason: ErrorClass::Retryable, message: "retry".to_string() },
                     23 => EventType::PreflightStarted,
                     _ => EventType::PreflightComplete { finishability: Finishability::Proven },
                 };
@@ -5400,7 +5422,7 @@ mod tests {
         // ===== Receipt generation from ExecutionState =====
 
         fn build_receipt_from_state(state: &ExecutionState) -> Receipt {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let packages: Vec<PackageReceipt> = state
                 .packages
                 .values()
@@ -5458,7 +5480,7 @@ mod tests {
                             version: format!("{i}.0.0"),
                             attempts: 1,
                             state: PackageState::Published,
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     );
                 }
@@ -5466,8 +5488,8 @@ mod tests {
                     state_version: "shipper.state.v1".to_string(),
                     plan_id: plan_id.clone(),
                     registry: Registry::crates_io(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -5500,7 +5522,7 @@ mod tests {
                             version: format!("{i}.0.0"),
                             attempts: (i as u32) + 1,
                             state: state_variant,
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     );
                 }
@@ -5508,8 +5530,8 @@ mod tests {
                     state_version: "shipper.state.v1".to_string(),
                     plan_id: "test-plan".to_string(),
                     registry: Registry::crates_io(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -5636,7 +5658,7 @@ mod tests {
                 let plan = ReleasePlan {
                     plan_version: "shipper.plan.v1".to_string(),
                     plan_id: plan_id.clone(),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     registry: Registry {
                         name: registry_name.clone(),
                         api_base: api_base.clone(),
@@ -5744,7 +5766,7 @@ mod tests {
                 shipper_ver in "[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}",
                 os_name in "[a-z]{3,10}",
             ) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let packages: Vec<PackageReceipt> = (0..pkg_count)
                     .map(|i| {
                         let state = match i % 5 {
@@ -5843,7 +5865,7 @@ mod tests {
                             version: format!("{i}.0.0"),
                             attempts: (i as u32) + 1,
                             state,
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     );
                 }
@@ -5851,8 +5873,8 @@ mod tests {
                     state_version: "shipper.state.v1".to_string(),
                     plan_id: plan_id.clone(),
                     registry: Registry::crates_io(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages: packages.clone(),
                 };
@@ -6039,18 +6061,18 @@ mod tests {
                     8 => EventType::PackagePublished { duration_ms: 100 },
                     9 => EventType::PackageFailed { class: ErrorClass::Retryable, message: msg.clone() },
                     10 => EventType::PackageSkipped { reason: msg.clone() },
-                    11 => EventType::PublishWaiting { reason: msg.clone(), delay_ms: 1000, until: Utc::now() },
+                    11 => EventType::PublishWaiting { reason: msg.clone(), delay_ms: 1000, until: Timestamp::now() },
                     12 => EventType::RateLimitObserved { is_new_crate: true, retry_after_ms: Some(30_000), message: msg.clone() },
                     13 => EventType::ReadinessStarted { method: ReadinessMethod::Api },
                     14 => EventType::ReadinessPoll { attempt: 1, visible: false },
-                    15 => EventType::ReadinessPollScheduled { attempt: 2, delay_ms: 1000, next_poll_at: Utc::now() },
+                    15 => EventType::ReadinessPollScheduled { attempt: 2, delay_ms: 1000, next_poll_at: Timestamp::now() },
                     16 => EventType::ReadinessComplete { duration_ms: 500, attempts: 3 },
                     17 => EventType::ReadinessTimeout { max_wait_ms: 60000 },
                     18 => EventType::ReadinessError { duration_ms: 500 },
                     19 => EventType::IndexReadinessStarted { crate_name: msg.clone(), version: "1.0.0".to_string() },
                     20 => EventType::IndexReadinessCheck { crate_name: msg.clone(), version: "1.0.0".to_string(), found: true },
                     21 => EventType::IndexReadinessComplete { crate_name: msg.clone(), version: "1.0.0".to_string(), visible: true },
-                    22 => EventType::RetryScheduled { attempt: 1, max_attempts: 3, delay_ms: 1000, next_attempt_at: Utc::now(), reason: ErrorClass::Retryable, message: msg.clone() },
+                    22 => EventType::RetryScheduled { attempt: 1, max_attempts: 3, delay_ms: 1000, next_attempt_at: Timestamp::now(), reason: ErrorClass::Retryable, message: msg.clone() },
                     23 => EventType::PreflightStarted,
                     _ => EventType::PreflightComplete { finishability: Finishability::Proven },
                 };
@@ -6063,7 +6085,7 @@ mod tests {
                 pkg in "[a-z][a-z0-9-]{0,15}@[0-9]+\\.[0-9]+\\.[0-9]+",
             ) {
                 let event = PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::ExecutionStarted,
                     package: pkg,
                 };
@@ -6114,7 +6136,7 @@ mod tests {
                 attempt_count in 0usize..5,
                 readiness_count in 0usize..5,
             ) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let attempts: Vec<AttemptEvidence> = (0..attempt_count)
                     .map(|i| AttemptEvidence {
                         attempt_number: i as u32 + 1,
@@ -6200,7 +6222,7 @@ mod tests {
                 let plan = ReleasePlan {
                     plan_version: "shipper.plan.v1".to_string(),
                     plan_id: plan_id.clone(),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     registry: Registry::crates_io(),
                     packages: packages.clone(),
                     dependencies: deps.clone(),
@@ -6244,7 +6266,7 @@ mod tests {
                 let plan = ReleasePlan {
                     plan_version: "shipper.plan.v1".to_string(),
                     plan_id: "test-plan".to_string(),
-                    created_at: Utc::now(),
+                    created_at: Timestamp::now(),
                     registry: Registry::crates_io(),
                     packages,
                     dependencies: deps.clone(),
@@ -6280,7 +6302,7 @@ mod tests {
             fn receipt_contains_all_plan_packages(
                 pkg_count in 1usize..8,
             ) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let packages: Vec<PlannedPackage> = (0..pkg_count)
                     .map(|i| PlannedPackage {
                         name: format!("crate-{i}"),

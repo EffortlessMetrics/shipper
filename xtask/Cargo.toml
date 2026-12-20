@@ -17,7 +17,7 @@ sha2.workspace = true
 hex = "0.4.3"
 toml.workspace = true
 globset = "0.4"
-chrono.workspace = true
+jiff.workspace = true
 regex = "1"
 # AST-based panic-family detector (no-panic baseline, #187). `span-locations`
 # on proc-macro2 enables `.start().line`/`.column` from non-proc-macro

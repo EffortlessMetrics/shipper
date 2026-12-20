@@ -4,7 +4,7 @@
 //! HTTP transport behavior to the dedicated microcrate.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod transport_privacy_tests;
@@ -88,7 +88,8 @@ pub enum WebhookEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WebhookPayload {
     /// Timestamp of the event (ISO 8601).
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub timestamp: Timestamp,
     /// Event details.
     pub event: WebhookEvent,
 }
@@ -153,7 +154,7 @@ fn dispatch_event_with(
 
     let spawned = spawn_bounded(move |_permit| {
         let payload = WebhookPayload {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event,
         };
 
@@ -403,7 +404,7 @@ mod tests {
 
     fn sample_payload(event: WebhookEvent) -> WebhookPayload {
         WebhookPayload {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event,
         }
     }

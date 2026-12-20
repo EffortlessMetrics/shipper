@@ -311,7 +311,7 @@ fn resume_missing_state_cleanup_incomplete_never_suggests_publish() {
     let mut log = EventLog::new();
     // A retained package outside the current plan still holds this directory.
     log.record(PublishEvent {
-        timestamp: chrono::Utc::now(),
+        timestamp: shipper_types::Timestamp::now(),
         package: "retired@0.1.0".into(),
         event_type: EventType::PackageCleanupIncomplete {
             message: "owned process cleanup could not be confirmed".into(),

@@ -22,7 +22,7 @@ fn assert_cleanup(error: &anyhow::Error) {
 
 fn hold_event() -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: KEY.into(),
         event_type: EventType::PackageCleanupIncomplete {
             message: "owned process cleanup not confirmed".into(),
@@ -191,7 +191,7 @@ fn cleanup_hold_is_absorbing_when_rebuilding_later_ordinary_events() {
         EventType::PackagePublished { duration_ms: 1 },
     ] {
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: KEY.into(),
             event_type,
         });
@@ -227,7 +227,7 @@ fn cleanup_hold_persistence_failures_keep_memory_and_any_recorded_evidence_close
             KEY,
             1,
             PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 package: KEY.into(),
                 event_type: EventType::PackageAttempted {
                     command: "cargo publish".into(),
@@ -249,7 +249,7 @@ fn cleanup_hold_persistence_failures_keep_memory_and_any_recorded_evidence_close
         }
         let shared = Arc::new(Mutex::new(retained));
         let shared_log = Arc::new(Mutex::new(log));
-        let now = Utc::now();
+        let now = Timestamp::now();
         let error = cleanup::stop_publish(
             &shared,
             &state_dir,

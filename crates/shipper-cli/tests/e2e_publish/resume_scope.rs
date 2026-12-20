@@ -132,7 +132,7 @@ impl ScopeFixture {
         if let Some(event_type) = prior_event {
             events.push_str(&serde_json::to_string(
                 &shipper_core::types::PublishEvent {
-                    timestamp: chrono::Utc::now(),
+                    timestamp: shipper_types::Timestamp::now(),
                     event_type,
                     package: "alpha@0.1.0".into(),
                 },

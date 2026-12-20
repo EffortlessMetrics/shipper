@@ -35,7 +35,7 @@ fn refuse_before_effects(
 
 fn record(log: &mut events::EventLog, event_type: EventType) {
     log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: "demo@0.1.0".into(),
         event_type,
     });
@@ -60,7 +60,7 @@ fn retained_attempt_numbers_are_independent_and_can_start_above_one() -> Result<
             .context("fixture package")?
             .attempts = attempt;
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package,
             event_type: EventType::PackageAttempted {
                 attempt,
@@ -93,7 +93,7 @@ fn retained_attempt_numbers_must_increase_across_invocations() -> Result<()> {
             let mut log = events::EventLog::new();
             for &attempt in numbers {
                 log.record(PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     package: "all".into(),
                     event_type: EventType::ExecutionStarted,
                 });

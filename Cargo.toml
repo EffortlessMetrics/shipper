@@ -98,7 +98,7 @@ awhile = { version = "0.9.0", default-features = false }
 # Only round-trip tests write TOML.
 toml = { version = "1.1.2", default-features = false, features = ["std", "parse", "serde"] }
 # Timestamps use UTC. Keep the existing wasm time source without local zone discovery.
-chrono = { version = "0.4.44", default-features = false, features = ["now", "wasmbind"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "js"] }
 # Share the minimum supported HTTP and runtime versions across consumers.
 reqwest = { version = "0.13.5", features = ["blocking", "rustls"] }
 tokio = "1.53.4"

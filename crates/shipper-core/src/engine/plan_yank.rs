@@ -278,7 +278,7 @@ pub fn render_text(plan: &YankPlan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use shipper_types::{
         EnvironmentFingerprint, PackageEvidence, PackageReceipt, PackageState, Receipt, Registry,
     };
@@ -290,14 +290,14 @@ mod tests {
             version: "0.1.0".to_string(),
             attempts: 1,
             state,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 10,
             evidence: PackageEvidence {
                 attempts: vec![],
                 readiness_checks: vec![],
             },
-            compromised_at: compromised.map(|_| Utc::now()),
+            compromised_at: compromised.map(|_| Timestamp::now()),
             compromised_by: compromised.map(str::to_string),
             superseded_by: None,
         }
@@ -308,8 +308,8 @@ mod tests {
             receipt_version: "shipper.receipt.v2".to_string(),
             plan_id: "plan-sample".to_string(),
             registry: Registry::crates_io(),
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             packages,
             event_log_path: PathBuf::from(".shipper/events.jsonl"),
             git_context: None,

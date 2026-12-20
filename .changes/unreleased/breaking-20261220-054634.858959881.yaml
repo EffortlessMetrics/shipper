@@ -1,0 +1,6 @@
+kind: breaking
+body: Use the re-exported Timestamp from shipper_types or shipper::types in place of chrono::DateTime<chrono::Utc>. Shipper keeps UTC record precision and rejects unrepresentable leap seconds.
+time: 2026-12-20T05:46:34.858959881Z
+custom:
+    Audience: Embedders
+    Importance: Detailed

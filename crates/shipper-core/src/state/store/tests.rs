@@ -7,7 +7,7 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::types::{PackageProgress, PackageReceipt, PackageState, Registry};
-use chrono::Utc;
+use jiff::Timestamp;
 
 fn sample_state() -> ExecutionState {
     let mut packages = BTreeMap::new();
@@ -18,7 +18,7 @@ fn sample_state() -> ExecutionState {
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
 
@@ -26,8 +26,8 @@ fn sample_state() -> ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }
@@ -38,15 +38,15 @@ fn sample_receipt() -> Receipt {
         receipt_version: "shipper.receipt.v2".to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages: vec![PackageReceipt {
             name: "demo".to_string(),
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 10,
             evidence: crate::types::PackageEvidence {
                 attempts: vec![],
@@ -123,7 +123,7 @@ fn file_store_saves_and_loads_events() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -306,7 +306,7 @@ fn file_store_state_with_all_package_states() {
     let store = FileStore::new(td.path().to_path_buf());
 
     let mut packages = BTreeMap::new();
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     packages.insert(
         "a@0.1.0".to_string(),
@@ -461,7 +461,7 @@ fn file_store_receipt_with_multiple_packages() {
     let td = tempdir().expect("tempdir");
     let store = FileStore::new(td.path().to_path_buf());
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut receipt = sample_receipt();
     receipt.packages.push(PackageReceipt {
         name: "lib-a".to_string(),
@@ -502,12 +502,12 @@ fn file_store_events_multiple_entries_roundtrip() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PackageStarted {
             name: "demo".to_string(),
             version: "0.1.0".to_string(),
@@ -515,12 +515,12 @@ fn file_store_events_multiple_entries_roundtrip() {
         package: "demo".to_string(),
     });
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PackagePublished { duration_ms: 1500 },
         package: "demo".to_string(),
     });
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionFinished {
             result: crate::types::ExecutionResult::Success,
         },
@@ -539,7 +539,7 @@ fn file_store_events_overwrite() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -548,12 +548,12 @@ fn file_store_events_overwrite() {
     // Save different events
     let mut events2 = EventLog::new();
     events2.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PreflightStarted,
         package: "all".to_string(),
     });
     events2.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PreflightComplete {
             finishability: crate::types::Finishability::Proven,
         },
@@ -596,7 +596,7 @@ fn file_store_clear_removes_events_too() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -744,8 +744,8 @@ fn file_store_state_with_empty_packages() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "empty".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -869,15 +869,15 @@ mod proptests {
                 receipt_version: "shipper.receipt.v2".to_string(),
                 plan_id,
                 registry: Registry::crates_io(),
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 packages: vec![PackageReceipt {
                     name: name.clone(),
                     version: version.clone(),
                     attempts: 1,
                     state: PackageState::Published,
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: 10,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![],
@@ -930,15 +930,15 @@ mod proptests {
                 receipt_version: "shipper.receipt.v2".to_string(),
                 plan_id: "rt-test".to_string(),
                 registry: Registry::crates_io(),
-                started_at: Utc::now(),
-                finished_at: Utc::now(),
+                started_at: Timestamp::now(),
+                finished_at: Timestamp::now(),
                 packages: vec![PackageReceipt {
                     name: name.clone(),
                     version: version.clone(),
                     attempts,
                     state: PackageState::Published,
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: duration,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![],
@@ -981,14 +981,14 @@ mod proptests {
             let mut events = EventLog::new();
             // Always start with ExecutionStarted
             events.record(crate::types::PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: crate::types::EventType::ExecutionStarted,
                 package: "all".to_string(),
             });
             // Add N package events
             for _ in 0..event_count {
                 events.record(crate::types::PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: crate::types::EventType::PackageStarted {
                         name: pkg_name.clone(),
                         version: version.clone(),
@@ -1108,7 +1108,7 @@ fn file_store_state_very_long_package_name() {
             version: "1.0.0".to_string(),
             attempts: 0,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
 
@@ -1116,8 +1116,8 @@ fn file_store_state_very_long_package_name() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "long".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -1139,8 +1139,8 @@ fn file_store_state_empty_plan_id() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: String::new(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -1196,7 +1196,7 @@ fn file_store_receipt_all_published() {
     let td = tempdir().expect("tempdir");
     let store = FileStore::new(td.path().to_path_buf());
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let receipt = Receipt {
         receipt_version: "shipper.receipt.v2".to_string(),
         plan_id: "all-pub".to_string(),
@@ -1268,7 +1268,7 @@ fn file_store_receipt_some_failed() {
     let td = tempdir().expect("tempdir");
     let store = FileStore::new(td.path().to_path_buf());
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let receipt = Receipt {
         receipt_version: "shipper.receipt.v2".to_string(),
         plan_id: "some-failed".to_string(),
@@ -1358,7 +1358,7 @@ fn file_store_save_events_creates_parent_directories() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -1391,7 +1391,7 @@ fn file_store_clear_partial_only_events_exist() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::ExecutionStarted,
         package: "all".to_string(),
     });
@@ -1468,8 +1468,8 @@ fn file_store_concurrent_writers_last_write_readable() {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: format!("writer-{i}"),
                     registry: Registry::crates_io(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages: BTreeMap::new(),
                 };
@@ -1480,7 +1480,7 @@ fn file_store_concurrent_writers_last_write_readable() {
                         version: "1.0.0".to_string(),
                         attempts: 0,
                         state: PackageState::Pending,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 // Write must not panic; errors are tolerable under contention
@@ -1510,7 +1510,7 @@ fn file_store_state_with_many_packages() {
     let td = tempdir().expect("tempdir");
     let store = FileStore::new(td.path().to_path_buf());
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut packages = BTreeMap::new();
     for i in 0..100 {
         let name = format!("crate-{i}");
@@ -1549,7 +1549,7 @@ fn file_store_receipt_empty_strings_roundtrip() {
     let td = tempdir().expect("tempdir");
     let store = FileStore::new(td.path().to_path_buf());
 
-    let now = Utc::now();
+    let now = Timestamp::now();
     let receipt = Receipt {
         receipt_version: "shipper.receipt.v2".to_string(),
         plan_id: String::new(),
@@ -1656,7 +1656,7 @@ fn file_store_events_for_package_filter_after_roundtrip() {
 
     let mut events = EventLog::new();
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PackageStarted {
             name: "alpha".to_string(),
             version: "1.0.0".to_string(),
@@ -1664,7 +1664,7 @@ fn file_store_events_for_package_filter_after_roundtrip() {
         package: "alpha@1.0.0".to_string(),
     });
     events.record(crate::types::PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: crate::types::EventType::PackageStarted {
             name: "beta".to_string(),
             version: "2.0.0".to_string(),
@@ -1719,7 +1719,7 @@ mod proptests_hardened {
         ) {
             let td = tempdir().expect("tempdir");
             let store = FileStore::new(td.path().to_path_buf());
-            let now = Utc::now();
+            let now = Timestamp::now();
 
             let mut packages = BTreeMap::new();
             for i in 0..pkg_count {

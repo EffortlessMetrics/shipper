@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::cargo;
 use crate::ops::auth;
@@ -945,7 +945,7 @@ pub(crate) fn run_rehearsal_with_metadata(
     crate::state::rehearsal::archive_previous(&state_dir)?;
     let events_path = events::events_path(&state_dir);
     let mut event_log = events::EventLog::new();
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
 
     reporter.info(&format!(
         "rehearsal starting for {} packages against '{}'",
@@ -968,7 +968,7 @@ pub(crate) fn run_rehearsal_with_metadata(
     let rehearsal_client =
         init_registry_client(rehearsal_reg.clone(), &state_dir, &rehearsal_opts)?;
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::RegistryPolicyApplied {
             evidence: rehearsal_client.policy_evidence(),
         },
@@ -1009,7 +1009,7 @@ pub(crate) fn run_rehearsal_with_metadata(
         }
         if captured.interrupted || crate::ops::process::interruption::requested() {
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -1045,7 +1045,7 @@ pub(crate) fn run_rehearsal_with_metadata(
                 out.stderr_tail
             ));
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -1071,7 +1071,7 @@ pub(crate) fn run_rehearsal_with_metadata(
             );
             reporter.error(&msg);
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -1088,7 +1088,7 @@ pub(crate) fn run_rehearsal_with_metadata(
 
         let duration_ms = start.elapsed().as_millis();
         event_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::RehearsalPackagePublished {
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -1112,7 +1112,7 @@ pub(crate) fn run_rehearsal_with_metadata(
         ));
 
         event_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::RehearsalSmokeCheckStarted {
                 name: smoke_pkg.name.clone(),
                 version: smoke_pkg.version.clone(),
@@ -1158,7 +1158,7 @@ pub(crate) fn run_rehearsal_with_metadata(
         if let Some((reason, message)) = failure {
             reporter.error(&message);
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalSmokeCheckFailed {
                     name: smoke_pkg.name.clone(),
                     version: smoke_pkg.version.clone(),
@@ -1173,7 +1173,7 @@ pub(crate) fn run_rehearsal_with_metadata(
         } else {
             let duration_ms = smoke_start.elapsed().as_millis();
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalSmokeCheckSucceeded {
                     name: smoke_pkg.name.clone(),
                     version: smoke_pkg.version.clone(),
@@ -1201,7 +1201,7 @@ pub(crate) fn run_rehearsal_with_metadata(
         )
     };
 
-    let completed_at = Utc::now();
+    let completed_at = Timestamp::now();
     event_log.record(PublishEvent {
         timestamp: completed_at,
         event_type: EventType::RehearsalComplete {
@@ -1259,7 +1259,7 @@ pub(crate) fn init_state(ws: &PlannedWorkspace, state_dir: &Path) -> Result<Exec
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -1268,8 +1268,8 @@ pub(crate) fn init_state(ws: &PlannedWorkspace, state_dir: &Path) -> Result<Exec
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -1302,7 +1302,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serial_test::serial;
     use tempfile::tempdir;
     use tiny_http::{Header, Response, Server, StatusCode};
@@ -1495,7 +1495,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-demo".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     api_base: api_base.clone(),
@@ -3051,15 +3051,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     version: "0.1.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let seeded = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -3138,15 +3138,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         class: ErrorClass::Ambiguous,
                         message: "prior run: publish outcome ambiguous".to_string(),
                     },
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let seeded = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -4067,8 +4067,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages: BTreeMap::from([(
                         "alpha@1.0.0".to_string(),
@@ -4077,7 +4077,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                             version: "1.0.0".to_string(),
                             attempts: 1,
                             state: PackageState::Published,
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     )]),
                 },
@@ -4208,8 +4208,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages: BTreeMap::new(),
             };
@@ -4688,15 +4688,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4722,15 +4722,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4783,14 +4783,14 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 class: ErrorClass::Retryable,
                 message: "registry confirmed NotPublished".to_string(),
             },
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         };
         let mut state = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::from([
                 ("alpha@0.1.0".to_string(), failed("alpha", 1)),
@@ -4894,15 +4894,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4979,7 +4979,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -5010,7 +5010,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -5036,7 +5036,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -5062,7 +5062,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 dry_run_status: crate::types::PreflightCheckStatus::Failed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -5721,15 +5721,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     version: "0.1.0".to_string(),
                     attempts: 1,
                     state: PackageState::Uploaded,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let st = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -6608,15 +6608,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -6735,15 +6735,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     version: "1.0.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let st = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -6874,16 +6874,16 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 api_base: "https://crates.io".to_string(),
                 index_base: None,
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             packages: vec![
                 PackageReceipt {
                     name: "alpha".to_string(),
                     version: "1.0.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: 1234,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![AttemptEvidence {
@@ -6892,13 +6892,13 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                             exit_code: 0,
                             stdout_tail: "Uploading alpha".to_string(),
                             stderr_tail: String::new(),
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             duration: Duration::from_millis(500),
                         }],
                         readiness_checks: vec![ReadinessEvidence {
                             attempt: 1,
                             visible: true,
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             delay_before: Duration::from_millis(100),
                         }],
                     },
@@ -6913,8 +6913,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     state: PackageState::Skipped {
                         reason: "already published".to_string(),
                     },
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: 10,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![],
@@ -6959,7 +6959,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                     class: ErrorClass::Retryable,
                     message: "timeout".to_string(),
                 },
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
@@ -6970,8 +6970,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 api_base: "https://crates.io".to_string(),
                 index_base: None,
             },
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -7433,7 +7433,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-sm-test".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     index_base: Some(api_base.clone()),
@@ -7756,7 +7756,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         version: "1.0.0".to_string(),
                         attempts: 1,
                         state: PackageState::Uploaded,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let reg = test_registry_client(ws.plan.registry.clone()).expect("registry");
@@ -7858,7 +7858,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let reg = test_registry_client(ws.plan.registry.clone()).expect("registry");
@@ -7939,7 +7939,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         version: "1.0.0".to_string(),
                         attempts: 1,
                         state: PackageState::Published,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 packages.insert(
@@ -7949,15 +7949,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         version: "2.0.0".to_string(),
                         attempts: 0,
                         state: PackageState::Pending,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -8022,15 +8022,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "completely-different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -8324,15 +8324,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         version: "0.1.0".to_string(),
                         attempts: 1,
                         state: PackageState::Uploaded,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -8594,15 +8594,15 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "old-plan-id".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -8903,7 +8903,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         version: "1.0.0".to_string(),
                         attempts,
                         state,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
@@ -8914,8 +8914,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         api_base: "https://crates.io".to_string(),
                         index_base: None,
                     },
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -9270,8 +9270,8 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
             } else {
                 "rehearsal failed".into()
             },
-            started_at: Utc::now(),
-            completed_at: Utc::now(),
+            started_at: Timestamp::now(),
+            completed_at: Timestamp::now(),
         };
         crate::state::rehearsal::save_rehearsal(state_dir, &receipt).expect("write");
         receipt

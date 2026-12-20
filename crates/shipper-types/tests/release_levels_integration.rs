@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use chrono::Utc;
+use shipper_types::Timestamp;
 use shipper_types::{PlannedPackage, Registry, ReleasePlan};
 
 fn pkg(name: &str) -> PlannedPackage {
@@ -18,7 +18,7 @@ fn release_plan_groups_parallel_levels_from_shared_microcrate_logic() {
     let plan = ReleasePlan {
         plan_version: "shipper.plan.v1".to_string(),
         plan_id: "test-plan".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages: vec![pkg("core"), pkg("api"), pkg("cli"), pkg("app")],
         dependencies: BTreeMap::from([
