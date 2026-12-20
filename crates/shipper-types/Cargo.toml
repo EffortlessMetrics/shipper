@@ -16,7 +16,7 @@ serde.workspace = true
 anyhow = "1.0"
 chrono = { workspace = true, features = ["serde"] }
 serde_with = { version = "3.22.0", default-features = false }
-humantime-serde = "1.1"
+awhile = { workspace = true, features = ["serde"] }
 shipper-encrypt.workspace = true
 shipper-duration.workspace = true
 

@@ -17,7 +17,7 @@ struct DurationHolder {
 
 #[test]
 fn format_zero() {
-    let formatted = humantime::format_duration(Duration::ZERO).to_string();
+    let formatted = awhile::format_duration(Duration::ZERO).to_string();
     insta::assert_snapshot!("format_zero", formatted);
 }
 
@@ -28,7 +28,7 @@ fn format_milliseconds() {
         .iter()
         .map(|&ms| {
             let d = Duration::from_millis(ms);
-            format!("{ms}ms => {}", humantime::format_duration(d))
+            format!("{ms}ms => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_milliseconds", output.join("\n"));
@@ -41,7 +41,7 @@ fn format_seconds() {
         .iter()
         .map(|&s| {
             let d = Duration::from_secs(s);
-            format!("{s}s => {}", humantime::format_duration(d))
+            format!("{s}s => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_seconds", output.join("\n"));
@@ -54,7 +54,7 @@ fn format_minutes() {
         .iter()
         .map(|&m| {
             let d = Duration::from_secs(m * 60);
-            format!("{m}m => {}", humantime::format_duration(d))
+            format!("{m}m => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_minutes", output.join("\n"));
@@ -67,7 +67,7 @@ fn format_hours() {
         .iter()
         .map(|&h| {
             let d = Duration::from_secs(h * 3600);
-            format!("{h}h => {}", humantime::format_duration(d))
+            format!("{h}h => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_hours", output.join("\n"));
@@ -80,7 +80,7 @@ fn format_days() {
         .iter()
         .map(|&d_val| {
             let d = Duration::from_secs(d_val * 86400);
-            format!("{d_val}d => {}", humantime::format_duration(d))
+            format!("{d_val}d => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_days", output.join("\n"));
@@ -98,7 +98,7 @@ fn format_mixed_durations() {
         .iter()
         .map(|&(secs, label)| {
             let d = Duration::from_secs(secs);
-            format!("{label} ({secs}s) => {}", humantime::format_duration(d))
+            format!("{label} ({secs}s) => {}", awhile::format_duration(d))
         })
         .collect();
     insta::assert_snapshot!("format_mixed_durations", output.join("\n"));

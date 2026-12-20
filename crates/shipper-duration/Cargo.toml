@@ -13,7 +13,7 @@ categories = ["development-tools"]
 
 [dependencies]
 serde.workspace = true
-humantime.workspace = true
+awhile.workspace = true
 
 [dev-dependencies]
 insta = { workspace = true }

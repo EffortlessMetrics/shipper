@@ -158,6 +158,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "awhile"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bb2f968e494b8c85fb6db0ae8372d9e39603bf2c79189ab353910e08a257725"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -884,22 +893,6 @@ name = "httpdate"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
-
-[[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
-name = "humantime-serde"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57a3db5ea5923d99402c94e9feb261dc5ee9b4efa158b0315f788cf549cc200c"
-dependencies = [
- "humantime",
- "serde",
-]
 
 [[package]]
 name = "hybrid-array"
@@ -2063,12 +2056,12 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "awhile",
  "chrono",
  "clap",
  "clap_complete",
  "console",
  "ctrlc",
- "humantime",
  "indicatif",
  "insta",
  "predicates",
@@ -2112,13 +2105,13 @@ name = "shipper-core"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "awhile",
  "cargo_metadata",
  "chrono",
  "console",
  "dirs",
  "gethostname",
  "hex",
- "humantime",
  "insta",
  "interprocess",
  "processkit",
@@ -2152,7 +2145,7 @@ dependencies = [
 name = "shipper-duration"
 version = "0.5.0"
 dependencies = [
- "humantime",
+ "awhile",
  "insta",
  "proptest",
  "serde",
@@ -2234,8 +2227,8 @@ name = "shipper-types"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "awhile",
  "chrono",
- "humantime-serde",
  "insta",
  "proptest",
  "serde",

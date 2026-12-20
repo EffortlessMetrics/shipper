@@ -1376,7 +1376,7 @@ impl Reporter for CliReporter {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "[warn] {pkg_name}@{pkg_version}: {message} ({reason:?}); next attempt in {} (attempt {}/{})",
-                humantime::format_duration(delay),
+                awhile::format_duration(delay),
                 attempt.saturating_add(1),
                 max_attempts,
             );
@@ -4638,7 +4638,7 @@ fn write_preflight(
                 writeln!(
                     out,
                     "  Estimated registry pacing: at least {}",
-                    humantime::format_duration(estimate.minimum_registry_pacing)
+                    awhile::format_duration(estimate.minimum_registry_pacing)
                 )?;
                 writeln!(
                     out,
@@ -5225,10 +5225,8 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
                 name: estimate.registry_profile.clone(),
                 first_publish_count: estimate.first_publish_count,
                 update_count: estimate.update_count,
-                minimum_registry_pacing: humantime::format_duration(
-                    estimate.minimum_registry_pacing,
-                )
-                .to_string(),
+                minimum_registry_pacing: awhile::format_duration(estimate.minimum_registry_pacing)
+                    .to_string(),
                 notes: estimate.notes.clone(),
             }
         }),
@@ -7422,7 +7420,7 @@ fn format_utc(value: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 fn format_millis(ms: u64) -> String {
-    humantime::format_duration(Duration::from_millis(ms)).to_string()
+    awhile::format_duration(Duration::from_millis(ms)).to_string()
 }
 
 /// What `clean` did to one path, in the order it happened.

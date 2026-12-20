@@ -51,11 +51,11 @@ pub struct RetryStrategyConfig {
     pub max_attempts: u32,
     /// Base delay for backoff calculations.
     #[serde(default = "default_base_delay")]
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "awhile::serde")]
     pub base_delay: Duration,
     /// Cap on the calculated backoff before jitter.
     #[serde(default = "default_max_delay")]
-    #[serde(with = "humantime_serde")]
+    #[serde(with = "awhile::serde")]
     pub max_delay: Duration,
     /// Fractional variation in the capped delay. Shipper accepts 0.0 through 1.0.
     #[serde(default = "default_jitter")]
@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn delay_fields_accept_humantime_strings_and_round_trip() {
+    fn delay_fields_accept_duration_strings_and_round_trip() {
         let config: RetryStrategyConfig =
             serde_json::from_str(r#"{"base_delay":"5s","max_delay":"3m"}"#).expect("deserialize");
         assert_eq!(config.base_delay, Duration::from_secs(5));
@@ -191,6 +191,25 @@ mod tests {
         assert_eq!(wire["base_delay"], "1s 250ms");
         assert_eq!(wire["max_delay"], "1m 30s");
         assert!(serde_json::from_str::<RetryStrategyConfig>(r#"{"base_delay":"1250"}"#).is_err());
+    }
+
+    #[test]
+    fn retry_delays_keep_submillisecond_precision_and_require_strings() {
+        let delays: RetryStrategyConfig =
+            serde_json::from_str(r#"{"base_delay":"1µs 4ns","max_delay":"1.5s"}"#)
+                .expect("read fractional and microsecond delays");
+        assert_eq!(delays.base_delay, Duration::from_nanos(1_004));
+        assert_eq!(delays.max_delay, Duration::from_millis(1_500));
+        let wire = serde_json::to_value(delays).expect("serialize delays");
+        assert_eq!(wire["base_delay"], "1us 4ns");
+        assert_eq!(wire["max_delay"], "1s 500ms");
+
+        for value in [serde_json::json!(1500), serde_json::json!("PT1.5S")] {
+            for field in ["base_delay", "max_delay"] {
+                let invalid = serde_json::json!({(field): value});
+                assert!(serde_json::from_value::<RetryStrategyConfig>(invalid).is_err());
+            }
+        }
     }
 
     #[test]

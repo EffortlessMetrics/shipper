@@ -84,7 +84,7 @@ pub(super) fn run_supervised(
                 format!(
                     "\n{} timed out after {}",
                     program,
-                    humantime::format_duration(timeout.expect("timeout set when deadline expires"))
+                    awhile::format_duration(timeout.expect("timeout set when deadline expires"))
                 )
                 .as_bytes(),
             );

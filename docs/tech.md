@@ -22,7 +22,7 @@
 | `cargo_metadata` | 0.23.x | Reading workspace manifests |
 | `reqwest` | 0.13.x (blocking + json + rustls) | Registry HTTP API + webhook delivery |
 | `chrono` | 0.4.x | Timestamps in events and receipts |
-| `humantime` | 2.x | Human-readable duration parsing/formatting |
+| `awhile` | 0.9.x | Parse and format durations, including retry delay strings |
 | `tokio` | 1.x | Async primitives (limited use; most logic is sync) |
 | `toml` | 1.x | `.shipper.toml` parsing |
 | `console` / `indicatif` | 0.16.x / 0.18.x | TTY output + progress bars |

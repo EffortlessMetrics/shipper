@@ -6,12 +6,12 @@ Shipper configuration and retained evidence.
 ## Parse a time span
 
 ```rust
-use shipper_duration::parse_duration;
+use shipper_duration::{DurationError, parse_duration};
 use std::time::Duration;
 
 let delay = parse_duration("1m 250ms").expect("duration with units");
 assert_eq!(delay, Duration::from_millis(60_250));
-assert!(parse_duration("later").is_err());
+assert_eq!(parse_duration("later"), Err(DurationError::NumberExpected(0)));
 ```
 
 When deriving Serde types, use `shipper_duration::deserialize_duration`

@@ -9,6 +9,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serializer};
 
+/// Error returned by [`parse_duration`].
+pub use awhile::DurationError;
+
 /// Parse a human-readable duration string (for example `2s`, `500ms`, `1m`).
 ///
 /// # Examples
@@ -21,8 +24,8 @@ use serde::{Deserialize, Deserializer, Serializer};
 /// assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
 /// assert_eq!(parse_duration("1m").unwrap(), Duration::from_secs(60));
 /// ```
-pub fn parse_duration(input: &str) -> Result<Duration, humantime::DurationError> {
-    humantime::parse_duration(input)
+pub fn parse_duration(input: &str) -> Result<Duration, DurationError> {
+    awhile::parse_duration(input)
 }
 
 /// Deserialize a [`Duration`] from either a human-readable string or a millisecond integer.
@@ -73,6 +76,39 @@ mod tests {
             Duration::from_millis(250)
         );
         assert_eq!(parse_duration("2s").expect("parse"), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn preserve_duration_grammar_and_exact_units() {
+        for (input, expected) in [
+            ("1 000ms", Duration::from_secs(1)),
+            ("1h30m 0.25s", Duration::from_millis(5_400_250)),
+            ("1.001ms 2µs 3us 4ns", Duration::from_nanos(1_006_004)),
+            ("0.5d", Duration::from_hours(12)),
+            ("1m", Duration::from_mins(1)),
+            ("1M", Duration::from_secs(2_630_016)),
+            ("1year", Duration::from_hours(8_766)),
+            ("18446744073709551615s 999999999ns", Duration::MAX),
+        ] {
+            assert_eq!(parse_duration(input), Ok(expected), "{input}");
+        }
+        for input in [
+            "PT1H",
+            "1:30:00",
+            "1 hour and 2 minutes",
+            "1.5ns",
+            "0.0001h",
+        ] {
+            assert!(parse_duration(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn nanosecond_carry_past_duration_max_returns_an_error() {
+        let input = "18446744073709551615s 1000000000ns";
+        assert_eq!(parse_duration(input), Err(DurationError::NumberOverflow));
+        let json = serde_json::json!({"value": input});
+        assert!(serde_json::from_value::<DurationHolder>(json).is_err());
     }
 
     #[test]
@@ -165,7 +201,7 @@ mod proptests {
         #[test]
         fn format_is_never_empty(ms in 0u64..10_000_000_000u64) {
             let d = Duration::from_millis(ms);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             prop_assert!(!formatted.is_empty(), "formatted duration was empty for {ms}ms");
         }
 
@@ -173,8 +209,8 @@ mod proptests {
         #[test]
         fn format_consistency(ms in 0u64..10_000_000_000u64) {
             let d = Duration::from_millis(ms);
-            let first = humantime::format_duration(d).to_string();
-            let second = humantime::format_duration(d).to_string();
+            let first = awhile::format_duration(d).to_string();
+            let second = awhile::format_duration(d).to_string();
             prop_assert_eq!(first, second);
         }
 
@@ -182,7 +218,7 @@ mod proptests {
         #[test]
         fn parse_format_roundtrip(ms in 0u64..10_000_000u64) {
             let d = Duration::from_millis(ms);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             let parsed = parse_duration(&formatted).expect("should parse formatted duration");
             prop_assert_eq!(parsed, d);
         }
@@ -191,7 +227,7 @@ mod proptests {
         #[test]
         fn millisecond_range_contains_ms(ms in 1u64..1000u64) {
             let d = Duration::from_millis(ms);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             prop_assert!(formatted.contains("ms"), "expected 'ms' in \"{formatted}\"");
         }
 
@@ -199,7 +235,7 @@ mod proptests {
         #[test]
         fn seconds_range_contains_s(secs in 1u64..60u64) {
             let d = Duration::from_secs(secs);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             prop_assert!(formatted.contains('s'), "expected 's' in \"{formatted}\"");
         }
 
@@ -207,7 +243,7 @@ mod proptests {
         #[test]
         fn minutes_range_contains_m(mins in 1u64..60u64) {
             let d = Duration::from_secs(mins * 60);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             prop_assert!(formatted.contains('m'), "expected 'm' in \"{formatted}\"");
         }
 
@@ -215,7 +251,7 @@ mod proptests {
         #[test]
         fn hours_range_contains_h(hours in 1u64..24u64) {
             let d = Duration::from_secs(hours * 3600);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             prop_assert!(formatted.contains('h'), "expected 'h' in \"{formatted}\"");
         }
 
@@ -231,7 +267,7 @@ mod proptests {
         #[test]
         fn serde_toml_string_roundtrip(ms in 1u64..10_000_000u64) {
             let d = Duration::from_millis(ms);
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             let toml_str = format!("value = \"{formatted}\"");
             let holder: DurationHolder = toml::from_str(&toml_str).expect("toml deserialize");
             prop_assert_eq!(holder.value, d);
@@ -250,7 +286,7 @@ mod proptests {
             b_ms in 0u64..1_000_000u64,
         ) {
             let combined = Duration::from_millis(a_ms) + Duration::from_millis(b_ms);
-            let formatted = humantime::format_duration(combined).to_string();
+            let formatted = awhile::format_duration(combined).to_string();
             let parsed = parse_duration(&formatted).expect("should parse formatted combined duration");
             prop_assert_eq!(parsed, combined);
         }
@@ -458,7 +494,7 @@ mod edge_case_tests {
             Duration::from_secs(90061),
         ];
         for d in cases {
-            let formatted = humantime::format_duration(d).to_string();
+            let formatted = awhile::format_duration(d).to_string();
             let parsed = parse_duration(&formatted).unwrap();
             assert_eq!(parsed, d, "roundtrip failed for {formatted}");
         }
@@ -617,7 +653,7 @@ mod coverage_gaps {
 
     #[test]
     fn parse_internal_space_between_digit_and_unit_is_accepted() {
-        // humantime allows whitespace between the number and its unit suffix.
+        // Allow whitespace between the number and its unit suffix.
         assert_eq!(parse_duration("2 s").unwrap(), Duration::from_secs(2));
     }
 
@@ -625,20 +661,19 @@ mod coverage_gaps {
 
     #[test]
     fn parse_empty_string_error_is_duration_error() {
-        let err: humantime::DurationError = parse_duration("").expect_err("empty must fail");
+        let err: DurationError = parse_duration("").expect_err("empty must fail");
         assert!(!err.to_string().is_empty());
     }
 
     #[test]
     fn parse_garbage_string_error_is_duration_error() {
-        let err: humantime::DurationError =
-            parse_duration("not a duration").expect_err("garbage must fail");
+        let err: DurationError = parse_duration("not a duration").expect_err("garbage must fail");
         assert!(!err.to_string().is_empty());
     }
 
     #[test]
     fn parse_negative_string_error_is_duration_error() {
-        let err: humantime::DurationError = parse_duration("-1s").expect_err("negative must fail");
+        let err: DurationError = parse_duration("-1s").expect_err("negative must fail");
         assert!(!err.to_string().is_empty());
     }
 
@@ -746,7 +781,7 @@ mod snapshot_tests {
             ("one_day", Duration::from_hours(24)),
         ]
         .into_iter()
-        .map(|(name, d)| (name, humantime::format_duration(d).to_string()))
+        .map(|(name, d)| (name, awhile::format_duration(d).to_string()))
         .collect();
         assert_debug_snapshot!(formatted);
     }

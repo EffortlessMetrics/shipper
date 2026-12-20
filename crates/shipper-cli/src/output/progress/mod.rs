@@ -241,7 +241,7 @@ impl ProgressReporter {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "[retry] {pkg_name}@{pkg_version}: {message} ({reason}); next attempt in {} (attempt {next_attempt}/{max_attempts})",
-                humantime::format_duration(delay),
+                awhile::format_duration(delay),
             );
             thread::sleep(delay);
         }

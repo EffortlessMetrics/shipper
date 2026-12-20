@@ -73,7 +73,7 @@ pub trait Reporter {
             pkg_version,
             message,
             reason,
-            humantime::format_duration(delay),
+            awhile::format_duration(delay),
             attempt.saturating_add(1),
             max_attempts,
         ));
