@@ -2874,7 +2874,7 @@ pub fn run() -> Result<std::process::ExitCode> {
             && cli.format == "json";
     let mut reporter = CliReporter::new(cli.quiet || structured_execution, structured_execution);
 
-    match cli.cmd.expect("subcommand checked above") {
+    match cli.cmd.context("a Shipper subcommand is required")? {
         Commands::Plan => {
             let ws = primary_plan()?;
             stdout_report("plan", |out| write_plan(out, ws, cli.verbose, &cli.format))?;
@@ -2951,8 +2951,10 @@ pub fn run() -> Result<std::process::ExitCode> {
                     .collect();
 
                 let requires_state = batch_retained.contains(&reg.name);
-                if !requires_state && total_packages > 0 && current_opts.resume_from.is_none() {
-                    let first_pkg = &current_planned.plan.packages[0];
+                if !requires_state
+                    && current_opts.resume_from.is_none()
+                    && let Some(first_pkg) = current_planned.plan.packages.first()
+                {
                     progress.set_package(1, &first_pkg.name, &first_pkg.version);
                 }
 
@@ -3183,11 +3185,16 @@ pub fn run() -> Result<std::process::ExitCode> {
             })?;
         }
         Commands::Doctor => {
+            // Do not silently truncate a multi-registry report if a planning
+            // change forgets to record a status for one of the targets.
+            anyhow::ensure!(
+                planned_workspaces.len() == doctor_plan_statuses.len(),
+                "doctor requires a planning status for every registry"
+            );
+            let targets = planned_workspaces.iter().zip(&doctor_plan_statuses);
             if cli.format == "json" {
                 let mut reports = Vec::new();
-                for (current_planned, target_status) in
-                    planned_workspaces.iter().zip(&doctor_plan_statuses)
-                {
+                for (current_planned, target_status) in targets {
                     reports.push(doctor::collect_report(
                         current_planned,
                         &opts,
@@ -3196,7 +3203,7 @@ pub fn run() -> Result<std::process::ExitCode> {
                 }
                 doctor::print_json(reports, &workspace_status)?;
             } else {
-                for (idx, current_planned) in planned_workspaces.iter().enumerate() {
+                for (idx, (current_planned, target_status)) in targets.enumerate() {
                     if opts.registries.len() > 1 {
                         let reg = &current_planned.plan.registry;
                         writeln!(
@@ -3212,7 +3219,7 @@ pub fn run() -> Result<std::process::ExitCode> {
                         &opts,
                         &mut reporter,
                         &workspace_status,
-                        doctor_plan_statuses[idx].as_ref(),
+                        target_status.as_ref(),
                         idx == 0,
                     )?;
                 }
@@ -3681,13 +3688,8 @@ pub fn run() -> Result<std::process::ExitCode> {
                 &cli.format,
             )?;
         }
-        Commands::Config(_) => {
-            // This should never be reached since we handle Config commands early
-            unreachable!("Config commands should be handled before this match");
-        }
-        Commands::Completion { .. } => {
-            // This should never be reached since we handle Completion commands early
-            unreachable!("Completion commands should be handled before this match");
+        Commands::Config(_) | Commands::Completion { .. } => {
+            bail!("internal error dispatching a workspace-independent command after planning")
         }
     }
 
@@ -6252,7 +6254,7 @@ fn live_event_text(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
     match std::str::from_utf8(bytes) {
         Err(error) if error.error_len().is_none() => {
             let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-            std::str::from_utf8(&bytes[..end])
+            std::str::from_utf8(bytes.get(..end).ok_or(error)?)
         }
         result => result,
     }

@@ -44,19 +44,14 @@ pub fn parse_schema_version(version: &str) -> Result<u32> {
     let Some(document_type) = parts.next() else {
         anyhow::bail!("invalid schema version format: {version}");
     };
-    let Some(raw_version) = parts.next() else {
+    let Some(version_part) = parts.next().and_then(|part| part.strip_prefix('v')) else {
         anyhow::bail!("invalid schema version format: {version}");
     };
 
-    if parts.next().is_some()
-        || prefix != "shipper"
-        || document_type.is_empty()
-        || !raw_version.starts_with('v')
-    {
+    if parts.next().is_some() || prefix != "shipper" || document_type.is_empty() {
         anyhow::bail!("invalid schema version format: {version}");
     }
 
-    let version_part = &raw_version[1..];
     if version_part.is_empty() || !version_part.bytes().all(|byte| byte.is_ascii_digit()) {
         anyhow::bail!("invalid version number in schema version: {version}");
     }
@@ -367,6 +362,20 @@ mod tests {
     #[test]
     fn parse_schema_version_rejects_tab_separated() {
         assert!(parse_schema_version("shipper\treceipt\tv1").is_err());
+    }
+
+    #[test]
+    fn schema_version_distinguishes_non_ascii_prefix_and_number_errors() {
+        for (version, reason) in [
+            ("shipper.state.λ1", "invalid schema version format"),
+            (
+                "shipper.state.vλ",
+                "invalid version number in schema version",
+            ),
+        ] {
+            let error = parse_schema_version(version).expect_err("invalid version");
+            assert_eq!(error.to_string(), format!("{reason}: {version}"));
+        }
     }
 
     #[test]

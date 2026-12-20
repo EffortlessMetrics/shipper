@@ -1,0 +1,6 @@
+kind: maintenance
+body: Use checked access for CLI commands, plan progress, live event text, build metadata and failure matching. Pin schema diagnostics and retry classification next to multibyte text.
+time: 2026-12-20T02:41:33.402531042Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

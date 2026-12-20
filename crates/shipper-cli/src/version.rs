@@ -53,7 +53,7 @@ fn archive_commit(bytes: &[u8]) -> &str {
     if info.git.dirty || sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return "unknown";
     }
-    &sha[..7]
+    sha.get(..7).unwrap_or("unknown")
 }
 
 #[cfg(test)]
@@ -86,6 +86,7 @@ mod tests {
             "invalid",
             "{}",
             r#"{"git":{"sha1":"0123456"}}"#,
+            r#"{"git":{"sha1":"012345λ89abcdef0123456789abcdef01234567"}}"#,
             r#"{"git":{"sha1":"0123456789abcdef0123456789abcdef0123456Z"}}"#,
             r#"{"git":{"sha1":"0123456789abcdef0123456789abcdef01234567","dirty":true}}"#,
         ] {

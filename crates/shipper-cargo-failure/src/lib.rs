@@ -80,8 +80,12 @@ const RETRYABLE_PATTERNS: [FailurePattern; 20] = [
 fn contains_token(haystack: &str, token: &str) -> bool {
     haystack.match_indices(token).any(|(start, matched)| {
         let end = start + matched.len();
-        is_token_boundary(haystack[..start].chars().next_back())
-            && is_token_boundary(haystack[end..].chars().next())
+        haystack
+            .get(..start)
+            .is_some_and(|left| is_token_boundary(left.chars().next_back()))
+            && haystack
+                .get(end..)
+                .is_some_and(|right| is_token_boundary(right.chars().next()))
     })
 }
 
@@ -563,6 +567,24 @@ mod tests {
     fn unicode_content_without_patterns_is_ambiguous() {
         let o = classify_publish_failure("エラーが発生しました 🚨", "出力なし");
         assert_eq!(o.class, CargoFailureClass::Ambiguous);
+    }
+
+    #[test]
+    fn token_matches_use_ascii_boundaries_next_to_multibyte_text() {
+        for message in ["λ429🦀", "429界", "⚠dns", "v1503b / 503"] {
+            assert_eq!(
+                classify_publish_failure(message, "").class,
+                CargoFailureClass::Retryable,
+                "{message}"
+            );
+        }
+        for message in ["λ429a", "v429🦀", "🦀adns", "5030界"] {
+            assert_eq!(
+                classify_publish_failure(message, "").class,
+                CargoFailureClass::Ambiguous,
+                "{message}"
+            );
+        }
     }
 
     #[test]
