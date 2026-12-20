@@ -5,7 +5,7 @@ This file captures durable invariants for human, Claude Code, and Codex review o
 ## Product invariants
 
 - **`unsafe_code = "forbid"` is enforced workspace-wide.** No `unsafe` blocks anywhere.
-- **Edition 2024, MSRV 1.95, resolver v3.** Bumping the MSRV is a semver-significant operation. Changing it requires a coordinated update to `Cargo.toml`, `rust-toolchain.toml`, `clippy.toml`, CI workflows (`ci.yml`, `coverage.yml`, `release.yml` msrv-gate), and documentation.
+- **Edition 2024, MSRV 1.95, resolver v3.** Bumping the MSRV is a semver-significant operation. Coordinate changes to `Cargo.toml`, `rust-toolchain.toml`, `clippy.toml`, the workflow pins (including the required Rust job, full CI, coverage, native builds and the release gate) and documentation.
 - **Three-crate product shape.** Behavior work lives in `shipper-core`. CLI work (clap derive, help text, progress rendering) lives in `shipper-cli`. The `shipper` crate is an install façade plus curated re-export; it changes rarely.
 - **Events are authoritative.** `events.jsonl` is the source of truth for what happened. `state.json` is a projection. `receipt.json` is a summary derived at end-of-run. When the three disagree, events win — and a drift is a bug.
 - **Tokens are opaque strings, never logged.** Token resolution follows `CARGO_REGISTRY_TOKEN` → `CARGO_REGISTRIES_<NAME>_TOKEN` → `$CARGO_HOME/credentials.toml`. The `shipper-output-sanitizer` crate sanitizes cargo and shell output before persistence or logging.
@@ -13,12 +13,12 @@ This file captures durable invariants for human, Claude Code, and Codex review o
 
 ## CI invariants
 
-- **All product behavior change is gated by `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace`.**
-- **MSRV is enforced by `MSRV Check` on PR and by `msrv-gate` on the publish train.** Both pin to the workspace's declared `rust-version`.
+- **Check [Shipper Rust Small Result](../ci/test-evidence-lanes.md#required-pr-gate) on the current PR.** It requires a successful `Shipper Rust Small (GitHub-hosted)` job. That job verifies Rust and Cargo 1.95.0 on Linux and runs formatting, workspace compilation, Clippy, nextest, doctests, package verification and CLI help.
+- **Look for `MSRV Check` in [weekly or manually triggered full CI](../../.github/workflows/ci.yml).** On ordinary PRs the required Rust job already uses the minimum version. The release workflow has a separate `msrv-gate`.
 - **Tests that mutate environment variables or filesystem are `#[serial]`** via `serial_test` for isolation.
 - **Registry interactions in tests use `tiny_http` mock servers, never real registries.**
 - **Snapshot tests use `insta`; property-based tests use `proptest`.**
-- **CI runs on ubuntu, windows, and macos for the test matrix.** Windows behavior is not optional.
+- **Check platform-specific behavior on the target host.** The [native candidate workflow](../../.github/workflows/native-candidate.yml) tests packaged executables on Linux, Windows, Intel macOS and Apple silicon macOS. Require a matching source commit and tree for those claims.
 
 ## Pull-request currentness invariants
 

@@ -252,7 +252,7 @@ The `policy` job runs the seven file and workflow checks in blocking-allowlist m
 
 | Job | Workflow | Trigger | What it proves |
 |---|---|---|---|
-| `coverage` | `coverage.yml` | `push` to main, dispatch, or a code-changing PR event while `coverage`/`full-ci` is present | Codecov line/branch coverage. Label-only events deliberately do not start or cancel this lane. |
+| [`coverage`](coverage.md) | `coverage.yml` | Path-filtered pushes and same-repository PRs to main. PRs also require `coverage` or `full-ci`. Manual dispatch bypasses both filters. | GitHub retains the coverage reports for 14 days. Check the Codecov upload separately. |
 | `ripr-pilot` | `ripr.yml` | PRs touching `crates/**`, `xtask/**`, `Cargo.{toml,lock}`, `ripr.toml`, `policy/ripr-suppressions.toml`, `.github/workflows/ripr.yml`. `continue-on-error: true`. | Static mutation-exposure analysis across the repository. Relate recommendations to the actual patch during review. |
 | `mutants-pr` | `mutation.yml` | PRs labeled `mutation` or `full-ci` | Runtime mutation backstop scoped to the PR's changed files via `cargo xtask mutants-pr --changed`. Blocking when it runs. |
 

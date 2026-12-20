@@ -66,14 +66,14 @@ live in [Tool Substrate Standard](ci/tool-substrate.md).
 
 ## CI
 
-GitHub Actions has separate proof lanes:
+Development uses GitHub-hosted runners. Choose the workflow by what you need to verify.
 
-- [`em-ci-routed-rust.yml`](../.github/workflows/em-ci-routed-rust.yml) — routed
-  Linux PR checks, including workspace tests, doc tests, and package verification.
-- [`ci.yml`](../.github/workflows/ci.yml) — broader Linux proof on main pushes,
-  manual dispatch, and the weekly schedule, with an explicit manual hosted route.
-- [`release.yml`](../.github/workflows/release.yml) — release-authority-gated
-  binary builds, packaged-executable proof, and publication/resume operations.
+| Workflow | When it runs and what it checks |
+|---|---|
+| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Trusted, review-ready PRs, pushes to `main`, merge groups and manual runs use Rust 1.95.0 on Linux. The required result covers lint, workspace tests, doctests, package verification and CLI help. |
+| [CI](../.github/workflows/ci.yml) | Trusted, review-ready PRs to `main` run policy checks. Pushes to `main` run policy and Cargo Audit. The full twelve-job suite runs weekly and on demand. |
+| [Native candidate proof](../.github/workflows/native-candidate.yml) | A separate manual run checks packaged executables and recovery on Linux, Windows and both macOS architectures. |
+| [Release](../.github/workflows/release.yml) | Only `EffortlessMetrics/shipper` can run release jobs, including publication and resume. |
 
 The [CI section of the Testing Guide](testing.md#ci-integration) describes
 property-test intensity, fuzz conditions, and platform limits. Configured jobs
