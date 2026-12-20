@@ -1,0 +1,6 @@
+kind: maintenance
+body: Shipper development CI now uses GitHub-hosted runners. The required Rust checks stay on pull requests and main. Weekly and manual runs cover the full suite.
+time: 2026-12-20T08:28:00.753996181Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

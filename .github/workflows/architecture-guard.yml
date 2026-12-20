@@ -24,13 +24,13 @@ permissions:
 jobs:
   layer-imports:
     name: forbid upward layer imports
-    if: github.repository != 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-nano
-      labels: [self-hosted, linux, x64, em-ci, cx23, ci-nano, trusted-pr]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
-    steps: &layer_steps
+    steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: check runner routing policy
         run: scripts/ci/no-bare-self-hosted.sh
@@ -54,10 +54,3 @@ jobs:
 
       - name: check plan/ does not import upward
         run: python3 scripts/ci/check-source-guards.py plan
-
-  layer-imports-hosted:
-    name: forbid upward layer imports (GitHub-hosted)
-    if: github.repository == 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps: *layer_steps

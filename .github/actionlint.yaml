@@ -1,31 +1,11 @@
 self-hosted-runner:
   # jactionlint otherwise accepts arbitrary labels beside `self-hosted`.
-  # Keep the existing approved-label policy and enumerate built-in/hosted labels.
+  # check-source-guards.py also verifies the native matrices and release guard.
   strict-labels: true
   labels:
-    - self-hosted
-    - linux
-    - macos
-    - windows
-    - x64
-    - arm
-    - arm64
-    - ubuntu-latest
     - ubuntu-24.04
     - macos-15-intel
     - macos-15
     - windows-2025
-    - em-ci
-    - trusted-pr
-    - cx23
-    - cx33
-    - cx43
-    - cpx42
-    - cx53
-    - ci-nano
-    - rust-tiny
-    - rust-medium
-    - rust-large
-    - rust-16gb
 
 config-variables: null

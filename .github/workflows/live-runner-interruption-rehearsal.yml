@@ -11,20 +11,23 @@ on:
       - "crates/shipper-core/src/engine/**"
       - "crates/shipper-core/src/state/**"
 
+concurrency:
+  group: live-interruption-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   interrupt:
     name: Interrupt and upload .shipper
-    if: &self_hosted >-
-      github.repository != 'EffortlessMetrics/shipper-swarm' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]
-    steps: &interrupt_steps
+    if: &trusted github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check artifact rehearsal routing
         run: python3 scripts/ci/check-live-interruption-routing.py --test
@@ -39,8 +42,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.environment == 'github-hosted' && 'hosted-' || '' }}${{ runner.os }}-cargo-live-interruption-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.environment == 'github-hosted' && 'hosted-' || '' }}${{ runner.os }}-cargo-live-interruption-
+          key: hosted-${{ runner.os }}-cargo-live-interruption-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-${{ runner.os }}-cargo-live-interruption-
 
       - name: Create interrupted .shipper artifact
         env:
@@ -60,13 +63,14 @@ jobs:
 
   resume:
     name: Download .shipper and resume
-    if: *self_hosted
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]
+    if: *trusted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     needs: interrupt
-    steps: &resume_steps
+    steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -78,8 +82,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.environment == 'github-hosted' && 'hosted-' || '' }}${{ runner.os }}-cargo-live-interruption-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.environment == 'github-hosted' && 'hosted-' || '' }}${{ runner.os }}-cargo-live-interruption-
+          key: hosted-${{ runner.os }}-cargo-live-interruption-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-${{ runner.os }}-cargo-live-interruption-
 
       - name: Prepare rehearsal root
         run: |
@@ -106,22 +110,3 @@ jobs:
           path: ${{ runner.temp }}/shipper-live-interruption/.shipper/
           include-hidden-files: true
           retention-days: 30
-
-  # Swarm's path-triggered merge proof must not wait for unavailable cx43
-  # allocation. Keep the release-authority repository's existing route intact.
-  interrupt-hosted:
-    name: Interrupt and upload .shipper (GitHub-hosted)
-    if: &swarm_hosted >-
-      github.repository == 'EffortlessMetrics/shipper-swarm' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps: *interrupt_steps
-
-  resume-hosted:
-    name: Download .shipper and resume (GitHub-hosted)
-    if: *swarm_hosted
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: interrupt-hosted
-    steps: *resume_steps

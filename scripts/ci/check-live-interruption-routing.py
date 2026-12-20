@@ -13,11 +13,8 @@ import sys
 
 LAYOUT = runpy.run_path(str(Path(__file__).with_name("check-full-ci-hosted.py")))
 sections = LAYOUT["sections"]
-scalar = LAYOUT["scalar"]
-TRUSTED = "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
-SWARM = "github.repository == 'EffortlessMetrics/shipper-swarm' && " + TRUSTED
-SOURCE = "github.repository != 'EffortlessMetrics/shipper-swarm' && " + TRUSTED
-CACHE = "${{ runner.environment == 'github-hosted' && 'hosted-' || '' }}"
+TRUSTED = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+CACHE = "hosted-"
 ROOT = "${{ runner.temp }}/shipper-live-interruption"
 SEED = "shipper-live-interruption-seed-${{ github.run_id }}"
 RESUMED = "shipper-live-interruption-resume-${{ github.run_id }}"
@@ -38,39 +35,33 @@ def check(text):
 
     document = sections(text, 0)
     jobs = sections(document.get("jobs", ""), 2)
-    require(set(jobs) == {"interrupt", "resume", "interrupt-hosted", "resume-hosted"}, "exactly two route pairs are required")
+    require(set(jobs) == set(TESTS), "exactly one hosted interrupt/resume pair is required")
     require(document.get("permissions", "").strip() == "contents: read", "permissions must remain read-only")
     require("secrets." not in text and "continue-on-error:" not in text, "rehearsal must not receive secrets or waive failures")
     trigger = document.get("on", "")
     for path in [".github/workflows/live-runner-interruption-rehearsal.yml", "scripts/ci/check-live-interruption-routing.py", "scripts/ci/check-full-ci-hosted.py", "crates/shipper-cli/tests/e2e_rehearse.rs", "crates/shipper-core/src/engine/**", "crates/shipper-core/src/state/**"]:
         require(f'      - "{path}"' in trigger, f"missing proof trigger: {path}")
     require(set(sections(trigger, 2)) == {"workflow_dispatch", "pull_request"}, "rehearsal triggers must remain dispatch and path-scoped PR")
-    aliases = {"self_hosted": SOURCE, "swarm_hosted": SWARM}
-
     for phase in TESTS:
-        original = sections(jobs.get(phase, ""), 4)
-        hosted = sections(jobs.get(phase + "-hosted", ""), 4)
-        require(scalar(original.get("if", ""), aliases) == SOURCE, f"{phase}: source route or fork refusal changed")
-        require(scalar(hosted.get("if", ""), aliases) == SWARM, f"{phase}: hosted route must be swarm-only and refuse forks")
-        if phase == "interrupt":
-            require(original.get("if", "").startswith("&self_hosted "), "source guard anchor missing")
-            require(hosted.get("if", "").startswith("&swarm_hosted "), "swarm guard anchor missing")
-        expected_runner = "group: em-ci-small labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]"
-        require(" ".join(original.get("runs-on", "").split()) == expected_runner, f"{phase}: original scoped source runner changed")
-        require(hosted.get("runs-on") == "ubuntu-24.04", f"{phase}: hosted runner changed")
-        require(hosted.get("timeout-minutes") == "30", f"{phase}: hosted runtime must be bounded")
-        require(original.get("steps", "").startswith("&" + phase + "_steps\n"), f"{phase}: original steps must be the shared authority")
-        require(hosted.get("steps") == "*" + phase + "_steps", f"{phase}: hosted steps must alias the complete original sequence")
-        require(original.get("needs") == ("interrupt" if phase == "resume" else None), f"{phase}: source dependency changed")
-        require(hosted.get("needs") == ("interrupt-hosted" if phase == "resume" else None), f"{phase}: hosted resume must depend on selected interrupt")
-        expected_fields = {"name", "if", "runs-on", "steps"} | ({"needs"} if phase == "resume" else set())
-        require(set(original) == expected_fields, f"{phase}: source job has an unexpected override")
-        require(set(hosted) == expected_fields | {"timeout-minutes"}, f"{phase}: hosted job has an unexpected override")
-
-        steps = original.get("steps", "")
+        fields = sections(jobs.get(phase, ""), 4)
+        guard = "&trusted " + TRUSTED if phase == "interrupt" else "*trusted"
+        require(fields.get("if") == guard, f"{phase}: same-repository PR guard changed")
+        require(fields.get("runs-on") == "ubuntu-24.04", f"{phase}: hosted runner changed")
+        require(fields.get("timeout-minutes") == "30", f"{phase}: hosted runtime must be bounded")
+        require(fields.get("needs") == ("interrupt" if phase == "resume" else None),
+                f"{phase}: resume must depend on this run's interrupt")
+        expected_fields = {"name", "if", "runs-on", "steps", "timeout-minutes"}
+        if phase == "resume":
+            expected_fields.add("needs")
+        require(set(fields) == expected_fields, f"{phase}: unexpected override")
+        checkout = LAYOUT["job_steps"](jobs, phase)
+        require(checkout and checkout[0] == {
+            "uses": "actions/checkout@v7.0.1", "with": "          persist-credentials: false",
+        }, f"{phase}: check out the event source without persisting credentials")
+        steps = fields.get("steps", "")
         require(re.findall(r"^\s+(cargo .+)$", steps, re.M) == [TEST_PREFIX + TESTS[phase] + TEST_SUFFIX], f"{phase}: exact ignored test command changed")
         for cache in re.findall(r"^\s+(?:key|restore-keys): (.+)$", steps, re.M):
-            require(cache.startswith(CACHE), f"{phase}: hosted/source cache mixing")
+            require(cache.startswith(CACHE), f"{phase}: hosted cache isolation lost")
         named_steps = dict(re.findall(r"(?ms)^      - name: ([^\n]+)\n(.*?)(?=^      - |\Z)", steps))
         test_name = "Create interrupted .shipper artifact" if phase == "interrupt" else "Resume from downloaded .shipper"
         test = sections(named_steps.get(test_name, ""), 8)
@@ -96,11 +87,11 @@ def check(text):
 
 def test_mutations(text):
     mutants = [
-        ("cross-repository hosted route", "github.repository == 'EffortlessMetrics/shipper-swarm' &&", "true &&"),
+        ("missing guard", "if: *trusted", "if: always()"),
         ("fork execution", TRUSTED, "true"),
-        ("unselected dependency", "needs: interrupt-hosted", "needs: interrupt"),
-        ("wrong shared steps", "steps: *resume_steps", "steps: *interrupt_steps"),
-        ("source runner drift", "cx43, rust-medium", "cx53, rust-large"),
+        ("unselected dependency", "needs: interrupt", "needs: other"),
+        ("persisted credentials", "persist-credentials: false", "persist-credentials: true"),
+        ("wrong runner", "runs-on: ubuntu-24.04", "runs-on: self-hosted"),
         ("permission expansion", "contents: read", "contents: write"),
         ("skipped resume test", "      - name: Resume from downloaded .shipper\n", "      - name: Resume from downloaded .shipper\n        if: false\n"),
         ("wrong test", TESTS["resume"], TESTS["interrupt"]),
@@ -110,9 +101,9 @@ def test_mutations(text):
         ("unrelated seed artifact", "name: " + SEED, "name: unrelated-seed"),
         ("cross-run download", "uses: actions/download-artifact@v8", "uses: actions/upload-artifact@v8"),
         ("real registry", "127.0.0.1:39197", "crates.io:443"),
-        ("cache mixing", CACHE, ""),
+        ("cache mixing", "key: " + CACHE, "key: "),
         ("unbounded job", "timeout-minutes: 30", "timeout-minutes: 360"),
-        ("waived failure", "steps: *resume_steps", "continue-on-error: true\n    steps: *resume_steps"),
+        ("waived failure", "needs: interrupt", "continue-on-error: true\n    needs: interrupt"),
     ]
     for name, old, new in mutants:
         if old not in text:
@@ -133,7 +124,7 @@ def main():
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
         return 1
-    print("Swarm/source route separation, selected dependencies, shared tests and artifact handoff verified.")
+    print("Hosted runner trust, dependencies, tests and artifact handoff verified.")
     if args.test:
         test_mutations(text)
     return 0

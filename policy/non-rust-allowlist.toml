@@ -420,10 +420,10 @@ kind = "workflow_lint_config"
 surface = "ci"
 classification = "config"
 owner = "release/ci"
-reason = "Compatible actionlint configuration used by jactionlint to constrain approved self-hosted runner labels and workflow policy variables."
-covered_by = ["runner-routing-guard.yml", "jactionlint --profile correctness --no-online --shellcheck=\"\""]
+reason = "Limit jactionlint to the four GitHub-hosted images used by Linux and the native build matrices."
+covered_by = [".github/workflows/runner-routing-guard.yml", "jactionlint --profile correctness --no-online --shellcheck=\"\""]
 created = "2026-07-12"
-review_after = "2026-10-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".github/PULL_REQUEST_TEMPLATE.md"
@@ -459,23 +459,12 @@ created = "2026-05-13"
 review_after = "2026-08-13"
 
 [[file]]
-path = "scripts/ci/normalize-routed-rust-result.py"
-kind = "ci_policy_script"
-surface = "ci"
-classification = "script"
-owner = "release/ci"
-reason = "Normalize routed Rust workflow results into one deterministic blocking signal."
-covered_by = [".github/workflows/em-ci-routed-rust.yml", ".github/workflows/runner-routing-guard.yml"]
-created = "2026-07-18"
-review_after = "2026-10-18"
-
-[[file]]
 path = "scripts/ci/check-source-guards.py"
 kind = "ci_policy_script"
 surface = "ci"
 classification = "script"
 owner = "release/ci"
-reason = "Check scoped runner declarations and direct Rust layer imports on both runner types with the standard library and rejecting fixtures."
+reason = "Require hosted runners, the two native matrices and release repository guards. Check direct Rust layer imports with rejecting fixtures."
 covered_by = [".github/workflows/runner-routing-guard.yml", ".github/workflows/architecture-guard.yml", "python3 scripts/ci/check-source-guards.py runners --test"]
 created = "2026-12-13"
 review_after = "2027-03-13"
@@ -486,10 +475,10 @@ kind = "ci_policy_script"
 surface = "ci"
 classification = "script"
 owner = "release/ci"
-reason = "Validate explicit manual full-CI route exclusivity, all twelve paired jobs, shared proof steps, hosted dependency selection, cache isolation, and runtime budgets with rejecting fixtures. Actionlint remains the YAML syntax authority."
+reason = "Check event selection, hosted runners, twelve job budgets, executable policy and MSRV proof, cache isolation, artifacts and dependencies. Reject weakened controls in workflow fixtures."
 covered_by = [".github/workflows/ci.yml", "python3 scripts/ci/check-full-ci-hosted.py --test"]
 created = "2026-09-07"
-review_after = "2026-12-07"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/check-live-interruption-routing.py"
@@ -497,10 +486,10 @@ kind = "ci_policy_script"
 surface = "ci"
 classification = "script"
 owner = "release/ci"
-reason = "Validate the swarm-only hosted interruption/resume route, fork refusal, shared command ownership, artifact handoff, selected dependency, read-only permissions, cache isolation, and runtime bounds with rejecting fixtures. Actionlint owns YAML syntax."
+reason = "Check the hosted interruption and resume jobs, fork refusal, test commands, artifact handoff, read-only permissions, cache isolation and runtime bounds with rejecting fixtures."
 covered_by = [".github/workflows/live-runner-interruption-rehearsal.yml", "python3 scripts/ci/check-live-interruption-routing.py --test"]
 created = "2026-09-08"
-review_after = "2026-12-08"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/check-windows-publish-interruption.py"

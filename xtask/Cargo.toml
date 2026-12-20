@@ -25,5 +25,8 @@ regex = "1"
 syn = { version = "3", features = ["full", "visit", "extra-traits"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [lints]
 workspace = true

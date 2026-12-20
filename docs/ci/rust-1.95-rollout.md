@@ -16,7 +16,7 @@ This document is the historical map for the Rust 1.95 and 0.4.0 release-quality 
 | Coverage | advisory / routed | keep advisory / routed | present |
 | ripr | advisory PR exposure lane | keep advisory | advisory |
 | Mutation | weekly + label-gated PR lane | keep opt-in | advisory / opt-in |
-| CI economics | full CI + routed Rust small lane | preserve cost discipline | present |
+| CI economics | weekly or manual full CI + hosted Rust checks | preserve cost discipline | present |
 | Release proof | 0.4.0 readiness and publish proof | preserve release authority proof | stable |
 
 ## Why This Is a Minor Release
@@ -36,19 +36,21 @@ MSRV is part of the semver promise for a library/tool. Raising from 1.92 to 1.95
 
 ## Existing Proof Lanes (Preserve)
 
-The current CI already provides strong safety coverage. This rollout must not weaken any of these lanes.
+The [CI inventory](test-evidence-lanes.md) tracks the current checks.
+The Rust producer runs on trusted ready PRs, main pushes, merge groups
+and explicit dispatches. Full CI runs weekly and on demand.
 
 | Lane | Trigger | Notes |
 |---|---|---|
-| fmt + clippy | Every PR / push | `RUSTFLAGS=-Dwarnings` and `-D warnings` — warns are errors |
-| nextest (Linux/Windows/macOS) | Every PR / push | Three-OS matrix |
-| MSRV gate | Every PR / push | Pinned to `1.95.0` |
-| BDD smoke | Every PR / push | Cucumber feature specs in `features/` |
-| Architecture guard | Every PR / push | Crate boundary enforcement |
-| Security / audit | Every PR / push | `cargo audit` |
-| Coverage | main / dispatch / `coverage` / `full-ci` | Codecov integration, advisory |
-| Fuzz | Nightly schedule | Fuzz targets in `fuzz/` |
-| Mutation | Nightly / labeled PRs | `.cargo/mutants.toml` |
+| fmt + clippy | Rust producer and full CI | Warnings are errors |
+| nextest on Linux | Rust producer and full CI | Native candidate checks run separately on Linux, Windows and macOS |
+| MSRV | Rust producer and full CI | Pinned to `1.95.0` in the producer and the dedicated `msrv` job |
+| BDD | Workspace nextest and dedicated full CI job | Publish, resume and rehearsal scenarios |
+| Architecture guard | Relevant main pushes and trusted PRs | Crate boundary enforcement |
+| Security / audit | Main pushes and full CI | `cargo audit` |
+| Coverage | Relevant main pushes, manual runs and eligible labeled PRs | Codecov integration, advisory |
+| Fuzz | Relevant PRs and main pushes, daily and manual | Longer campaigns run daily or on dispatch |
+| Mutation | Weekly, manual and opt-in trusted PRs | `.cargo/mutants.toml` |
 | Release dogfood | `v*.*.*` tags / `workflow_dispatch` | Source repo release workflow remains the release authority; Trusted Publishing default is not promoted without short-lived-token proof |
 
 ## Gaps Closed Or Converted By This Rollout

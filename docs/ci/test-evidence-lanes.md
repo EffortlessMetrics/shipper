@@ -1,21 +1,21 @@
 # Test Evidence Lanes
 
-This document maps the configured test evidence lanes for `shipper`: their
-triggers, selected checks, and proof scope. See the [Testing Guide](../testing.md)
-for local commands and workspace selection. A configured lane is not a passing
-receipt: candidate claims require its source SHA, run ID, selected-job results,
-and artifacts.
+Development runs on GitHub-hosted runners. Use the [Testing Guide](../testing.md)
+for local commands. Record the source SHA, run ID, selected jobs and
+artifacts for each result. A green summary alone can hide skipped jobs.
 
 ## Doctrine
 
-```
-PRs:     routed Rust-small required gate + ripr (advisory) + targeted mutation when risk warrants it
-Main:    broad full-CI evidence after merge
-Scheduled: weekly broad CI / crypto / mutation; nightly fuzz campaigns
-Release: publish / readiness / security proof must be clean to ship
-```
+| Event | Baseline checks |
+|---|---|
+| Trusted, review-ready PR to `main` | Pinned Rust checks and the `Policy` job. Changed paths or opt-in labels may add focused checks. |
+| Push to `main` | Pinned Rust checks, policy and Cargo Audit. Path filters select additional coverage, fuzz compilation and guards. |
+| Weekly or explicit full run | All twelve `CI` jobs. Collect full evidence once on the reviewed source. |
+| Release | Only `EffortlessMetrics/shipper` has release authority. Development builds cannot publish. |
 
-The `ripr` pilot analyzes test coverage of behavior across the checkout. Its static findings may predate the PR. It does not run mutants. Full mutation testing is the runtime backstop and belongs in label-gated PRs, weekly schedule, and release lanes — never the default PR hot path.
+The `ripr` pilot analyzes test coverage across the checkout. Its static
+findings may predate the PR. Mutation tests execute separately on demand,
+on eligible PRs and weekly.
 
 ## Workflow Inventory
 
@@ -26,81 +26,45 @@ this inventory aligned when workflows are added, removed, or retargeted.
 |---|---|---|---|
 | `architecture-guard.yml` | Path-scoped main pushes and same-repository PRs to main | Layer imports and runner labels | Advisory in swarm branch protection |
 | `runner-routing-guard.yml` | `push` + path-scoped `pull_request` + `workflow_dispatch` | Workflow routing policy guard | Advisory |
-| `em-ci-routed-rust.yml` | `push` + non-draft `pull_request` / `ready_for_review` + `merge_group` + `workflow_dispatch` | Review-forward required PR gate | Required via `Shipper Rust Small Result` after PR readiness |
-| `ci.yml` | `push` + `workflow_dispatch` + weekly `schedule` + trusted review-ready `pull_request` | Main/manual full CI + scoped hosted PR policy | Full CI on main/manual; PR policy evidence is not the default required Rust gate |
+| `em-ci-routed-rust.yml` | Main pushes, PRs including `ready_for_review`, merge groups and manual dispatch | Hosted Rust checks for trusted ready PRs. The required result refuses drafts and forks. | Required via `Shipper Rust Small Result` after PR readiness |
+| `ci.yml` | `push` + `workflow_dispatch` + weekly `schedule` + trusted review-ready `pull_request` | PR policy, main policy and audit, weekly or manual full suite | Separate from the required Rust result |
 | `coverage.yml` | `push` (main) + `pull_request` + `workflow_dispatch` | Advisory / labeled | Advisory |
 | `fuzz.yml` | path-scoped `push` + `pull_request`; nightly `schedule` + `workflow_dispatch` | Compile all fuzz binaries; execute selected campaigns only nightly/manually | Advisory |
-| `live-runner-interruption-rehearsal.yml` | `workflow_dispatch` + path-scoped same-repository `pull_request` | Safe two-job artifact interruption/resume proof; automatic GitHub-hosted route in swarm | Both selected jobs required when triggered |
+| `live-runner-interruption-rehearsal.yml` | `workflow_dispatch` + path-scoped same-repository `pull_request` | Hosted two-job interruption and resume proof | Both selected jobs required when triggered |
 | `cross-run-recovery-rehearsal.yml` | Explicit swarm-only `workflow_dispatch` | Three separate seed/retry/finish runs with immediate-predecessor artifact provenance | Manual candidate evidence; not automatic PR proof |
 | `native-candidate.yml` | Manual dispatch on swarm `main`, or opt-in Windows diagnostics on a branch | Locked archive execution, Cargo pipe tests and shared evidence guards on four hosts | Development evidence for #417 and #460 |
 | `mutation.yml` | `schedule` + `workflow_dispatch` + `pull_request` (label-gated) | Weekly + label-gated PR | Advisory |
-| `release.yml` | `push` (tags `v*.*.*`) + `workflow_dispatch` | Tag-triggered | Required (when triggered) |
+| `release.yml` | `push` (tags `v*.*.*`) + `workflow_dispatch` | Release repository only | Inactive in swarm |
 | `ripr.yml` | Path-scoped same-repository PRs and manual runs | Checkout-wide pilot with a 450-second analysis budget | Advisory |
 
 ## Required PR Gate
 
-Draft pull requests are review-only for the expensive Rust producer:
-creating or editing a draft skips router/producer work. The tiny hosted
-`Shipper Rust Small Result` intentionally executes and **fails closed** with
-an actionable draft/not-qualified message. GitHub treats skipped required jobs
-as successful, so the required result must not be skipped on a draft: a skipped
-result could otherwise be mistaken for mergeable proof after the PR becomes
-ready. Fork PRs without an eligible trusted producer likewise fail this result.
-Marking the same-repository PR ready for review triggers a complete new required
-producer/result on that source, including when the commit SHA is unchanged.
-After any ready-PR update, require its latest exact-head successful Result; a
-draft-time failure never qualifies the candidate. Push, merge-group and manual
-routes retain their prior behavior. Already-running jobs are not retroactively
-cancelled when a PR becomes draft. The regression is
-`cargo test -p xtask --test routed_draft_admission --locked`.
+The [Rust workflow](../../.github/workflows/em-ci-routed-rust.yml) has one
+producer, `rust_small_github`, and one result check,
+**Shipper Rust Small Result**. Both repositories run these jobs on
+GitHub-hosted Ubuntu 24.04. Branch protection in `shipper-swarm` requires
+the result check. No runner inventory, organization token or routing label
+is needed.
 
-`em-ci-routed-rust.yml` is the required PR workflow. Branch protection requires
-only the normalized `Shipper Rust Small Result` check.
+- On `opened`, `synchronize`, `reopened` or `ready_for_review`, only a
+  non-draft, same-repository PR runs the producer. Dependabot uses the
+  same check. Label changes cannot restart it.
+- On a draft or fork the producer skips checkout. The required check always
+  runs and fails closed. GitHub can treat a skipped required job as passing.
+  Marking a trusted PR ready starts fresh checks even at the same SHA.
+  Converting to draft does not cancel an existing run.
+- On pushes to `main`, `merge_group` and manual dispatch the same producer
+  runs. The result job has no repository permissions and accepts only
+  `needs.rust_small_github.result == 'success'`. A failed, skipped, cancelled
+  or absent producer cannot qualify the candidate.
 
-In `EffortlessMetrics/shipper-swarm`, trusted same-repo PRs route through
-self-hosted runners in this order:
+Check the latest run against the actual source before merging. For a fork,
+review the changes before moving them to a trusted same-repository branch.
+Repair a dependency bump on a maintainer branch only if needed. Never add
+release or runner credentials to get a PR through CI.
 
-```text
-CX43 -> CPX42 -> CX53
-```
-
-The router and normalized-result bootstrap jobs run on GitHub-hosted
-infrastructure so they can observe an empty self-hosted pool. The selected
-Rust execution lane remains self-hosted when capacity is available. When no
-approved runner is idle, the router explicitly selects the full GitHub-hosted
-fallback lane; this is not a silent fallback or a label-triggered bypass.
-
-Public fork PRs are denied by the normalized result instead of running
-repository code on self-hosted runners. A maintainer can move trusted work onto
-a same-repo branch when it needs the swarm gate.
-
-Dependabot PRs are same-repo dependency maintenance. Their bot-authored runs do
-not receive the runner-read secret, so the router automatically selects the
-secret-free GitHub-hosted Rust-small lane with
-`router_reason=bot_pr_github_fallback` and `fallback_allowed=true`. This is the
-normal bot-PR gate path, not a pre-evaluation failure or a reason to expose the
-secret. A maintainer-authored refresh is needed only when the normalized gate
-actually fails or the candidate requires a repair:
-
-```text
-1. Inspect the dependency diff and confirm it is narrow.
-2. Run focused local validation such as `cargo check --workspace --locked`.
-3. If the gate fails or the candidate needs repair, add a maintainer-authored
-   commit or recreate the bump on a trusted same-repo branch.
-4. Require the normal `Shipper Rust Small Result`, a current substantive review
-   through Codex, Claude, or a human reviewer, and any focused dependency
-   validation before merge.
-```
-
-This is not a fallback-policy exception. Do not add release credentials, crates.io
-tokens, signing secrets, or broad bot secret access to make dependency PRs pass.
-
-Do not infer release-authority behavior from this swarm routing policy.
-`EffortlessMetrics/shipper` remains the release authority, and the broad
-`shipper-swarm` self-hosted sweep must not be synced there until release
-runner, binary-build, and credential boundaries are explicitly decided.
-
-The self-hosted Rust-small lane proves:
+The producer verifies the active compiler and Cargo against the repository
+pin (1.95.0), clears wrapper overrides and runs all nine commands.
 
 ```bash
 cargo fmt --all -- --check
@@ -114,100 +78,65 @@ cargo run -p shipper -- plan --help
 cargo run -p shipper -- preflight --help
 ```
 
-`cargo package` proves each crate builds from its own `.crate` tarball with
-path dependencies resolved through version requirements — the check the
-`install-smoke` lane structurally cannot make, because `cargo install --path`
-resolves path deps directly.
+The package check uses a fresh directory under `runner.temp` for each
+attempt. It verifies the archives with versioned dependencies. The full
+suite's `cargo install --path` check exercises the local source installation.
+Debug symbols and incremental state are disabled in the hosted Rust and
+broad CI build caches. Debug assertions stay enabled for tests. The required
+Rust cache key includes the toolchain, workflow and lockfiles so changes to
+the build profile can save a new cache even when dependencies stay fixed.
 
-`cargo fmt --check` and `cargo clippy` run here — not only in `ci.yml`'s
-`lint` job — because its narrow PR trigger now runs **only the hosted policy**
-job, not full-CI lint. Without these commands in Rust-small, lint regressions
-would reach main before full CI catches them.
-
-The GitHub-hosted fallback lane runs the same command list. It used to
-prove less (`cargo check` + `--help` only); that was reverted after a
-regression escaped through it, and the fallback now carries the full
-gate. Only the runner differs.
+Run `cargo test -p xtask --locked --test routed_draft_admission` to check
+the event filters, toolchain, commands and failure cases for the required job.
 
 ## `ci.yml` — Full-CI Lane Map
 
-`ci.yml` runs broad full CI on pushes to `main`, manual `workflow_dispatch`,
-and Sunday at 03:00 UTC (`0 3 * * 0`). It also has a **narrow** non-draft,
-trusted PR event solely for the existing hosted policy job; none of the twelve
-full-CI default/manual suites becomes a PR-triggered job. The
-[workflow source](../../.github/workflows/ci.yml) owns these predicates and
-commands. The table names its default Linux self-hosted jobs;
-explicit manual hosted selection substitutes the counterparts described below.
-Every selected job must complete successfully before its configured scope can
-be claimed as passing evidence.
+The [CI workflow](../../.github/workflows/ci.yml) defines each job once.
+The full suite runs every Sunday at 01:17 UTC (`17 1 * * 0`) and on manual
+dispatch. The schedule avoids the daily fuzz campaign at 03:00 UTC.
+A push to `main` runs just `policy` and `security` in this workflow.
+For trusted review-ready PRs to `main`, only `policy` runs. The required
+Rust workflow supplies the ordinary build, lint and workspace test results.
 
 | Job | Predicate | Configured check |
 |---|---|---|
-| `lint` | `push` / `workflow_dispatch` / `schedule` | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings`. |
-| `policy` | `push` / `workflow_dispatch` / `schedule` | Run `policy-report` before the seven `--mode blocking-allowlist` checks so the uploaded reports retain the enforced results. Doc contracts stay advisory. See [non-Rust rollout](../policy/NON_RUST_ROLLOUT.md). |
-| `test` (nextest) | `push` / `workflow_dispatch` / `schedule` | `cargo nextest run --workspace --all-features --profile ci` with `INSTA_UPDATE=no`, `PROPTEST_CASES=16`, and `PROPTEST_MAX_SHRINK_ITERS=1000`; then `cargo test --workspace --doc`. Execution is on Linux. |
-| `install-smoke` | `push` / `workflow_dispatch` / `schedule` | Install the `shipper` facade from its local path, then run version/help commands. This is separate from the PR lane's `.crate` package verification. |
-| `crypto-proptests-heavy` | `push` / `workflow_dispatch` / `schedule` | `cargo nextest run -p shipper-encrypt --all-features --profile ci` with `PROPTEST_CASES=256`; only this crate receives the heavier job. |
-| `msrv` | `push` / `workflow_dispatch` / `schedule` | `cargo check --workspace` on Rust 1.95.0. |
-| `security` | `push` / `workflow_dispatch` / `schedule` | `cargo audit` against the advisory database fetched by the run. |
-| `docs` | `push` / `workflow_dispatch` / `schedule` | `cargo doc --workspace --no-deps --document-private-items` with `RUSTDOCFLAGS=-Dwarnings`. |
-| `bdd` | `push` / `workflow_dispatch` / `schedule` | Run the `bdd_publish`, `bdd_resume`, and `e2e_rehearse` CLI integration binaries. |
-| `fuzz-smoke` | `push` / `workflow_dispatch` | Five targets with a 60-second budget each: `load_state`, `resolve_token`, `schema_version`, `release_levels`, and `redact_output`. |
-| `cross-platform` | `push` / `workflow_dispatch` / `schedule` | `cargo check --workspace --target x86_64-unknown-linux-gnu`. The current matrix contains only that Linux target and does not execute tests. |
-| `release-build` | `push` / `workflow_dispatch` | `cargo build --release` for the default members, followed by a Linux CLI artifact upload. This is release-profile compilation, not publication. |
-
-Broad full-CI remains part of the evidence story, but it is not the merge gate
-for ordinary PRs. The required PR signal is the routed result above.
+| `lint` | Weekly or manual | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings`. |
+| `policy` | Trusted ready PR, main, weekly or manual | Run `policy-report` before the seven `--mode blocking-allowlist` checks so the uploaded reports retain the enforced results. Doc contracts stay advisory. See [non-Rust rollout](../policy/NON_RUST_ROLLOUT.md). |
+| `test` (nextest) | Weekly or manual | `cargo nextest run --workspace --all-features --profile ci` with `INSTA_UPDATE=no`, `PROPTEST_CASES=16`, and `PROPTEST_MAX_SHRINK_ITERS=1000`; then `cargo test --workspace --doc`. Execution is on Linux. |
+| `install-smoke` | Weekly or manual | Install the `shipper` facade from its local path, then run version/help commands. This is separate from the PR lane's `.crate` package verification. |
+| `crypto-proptests-heavy` | Weekly or manual | `cargo nextest run -p shipper-encrypt --all-features --profile ci` with `PROPTEST_CASES=256`; only this crate receives the heavier job. |
+| `msrv` | Weekly or manual | Verify the checkout SHA and compiler, log the lockfile digest, then run `cargo +1.95.0 check --workspace --locked`. |
+| `security` | Main, weekly or manual | `cargo audit` against the advisory database fetched by the run. |
+| `docs` | Weekly or manual | `cargo doc --workspace --no-deps --document-private-items` with `RUSTDOCFLAGS=-Dwarnings`. |
+| `bdd` | Weekly or manual | Run the `bdd_publish`, `bdd_resume`, and `e2e_rehearse` CLI integration binaries. |
+| `fuzz-smoke` | Weekly or manual | Five targets with a 60-second budget each: `load_state`, `resolve_token`, `schema_version`, `release_levels`, and `redact_output`. |
+| `cross-platform` | Weekly or manual | `cargo check --workspace --target x86_64-unknown-linux-gnu`. The current matrix contains only that Linux target and does not execute tests. |
+| `release-build` | Weekly or manual | `cargo build --release` for the default members, followed by a Linux CLI artifact upload. This is release-profile compilation, not publication. |
 
 ## Manual Full-CI Proof for a PR
 
-Most PRs should merge on `Shipper Rust Small Result` plus focused local or
-review evidence. Use extra full-CI proof when a PR touches release-critical
-behavior, runner policy, workflow routing, broad state/event/receipt contracts,
-or another surface where post-merge discovery would be too expensive.
-
-For same-repo branches, run the full lane before merge with:
-
-```text
-Actions -> CI -> Run workflow -> branch: <pr-branch>
-```
-
-That manual dispatch runs `ci.yml` on the selected branch. It exercises the
-broad self-hosted evidence set, including nextest, doc tests, policy, BDD,
-fuzz smoke, heavy crypto proptests, native Linux target check, and release
-build. It does not publish crates or move release authority into
-`shipper-swarm`.
-
-When self-hosted allocation is unavailable, `shipper-swarm` maintainers can
-explicitly select the manual hosted route:
+Use a full run for a reviewed change to CI itself, release-critical
+behavior, or broad state, event or receipt contracts. First confirm the
+reviewed branch tip in the repository that owns the PR. Choose **Actions →
+CI → Run workflow** for that branch or run the equivalent command. For a
+PR in `EffortlessMetrics/shipper`, use that repository in `--repo`.
 
 ```bash
-gh workflow run ci.yml --repo EffortlessMetrics/shipper-swarm \
-  --ref <reviewed-branch> -f runner_route=github-hosted
+gh workflow run ci.yml --repo EffortlessMetrics/shipper-swarm --ref "$reviewed_branch"
 ```
 
-The default `runner_route=self-hosted` preserves the existing job groups and
-labels. Hosted selection applies only to `workflow_dispatch` in
-`EffortlessMetrics/shipper-swarm`; push and schedule behavior stays governed by
-the existing route. This option does not apply to the release authority.
+The compatibility input `-f runner_route=github-hosted` is optional.
+A push cannot cancel a manual or weekly run. The release-profile build
+only compiles and uploads the Linux binary. This workflow never publishes.
 
-All twelve hosted jobs reuse the original step sequences through YAML anchors,
-including full-strength crypto, policy, security, MSRV, BDD, fuzz smoke, and
-release-profile compilation. Their dependency edges select the hosted jobs,
-their caches have a separate namespace, and their concurrency group prevents
-a later default main run from cancelling deliberate manual proof. The unused
-self-hosted counterparts are intentionally skipped on that run; every selected
-hosted job must execute and reach a terminal result.
+Confirm the run's SHA matches the reviewed commit. Check all twelve jobs
+and retain the policy reports, both JUnit artifacts and the Linux binary.
+Record failures, skips or cancellations as incomplete evidence. Fix the
+cause before repeating the run. A later change of source requires a fresh
+decision about which evidence still applies. For the source contract and
+negative tests, run `python3 scripts/ci/check-full-ci-hosted.py --test`.
 
-This is an opt-in broad proof run and can exceed the ordinary PR CI cost target.
-Dispatch once after the candidate and route have been reviewed; do not repeatedly
-dispatch an unchanged failure. Retain the run ID, source SHA, per-job results,
-and artifacts. Passing this route does not establish self-hosted availability,
-publication authorization, or the remaining exact-candidate release matrix.
-The [manual route plan](../../plans/swarm/manual-full-ci-hosted.md) and
-`python3 scripts/ci/check-full-ci-hosted.py --test` define the bounded contract.
-
-For PR-time advisory evidence, a maintainer can also apply labels:
+### Opt-in PR checks
 
 The canonical names, descriptions, colors, and lane memberships live in
 `policy/ci-trigger-labels.toml`. Validate source/workflow agreement offline with
@@ -226,9 +155,9 @@ rerun converges the remaining drift.
 | `mutation` | Runs the label-gated `mutants-pr` job on changed production Rust files. |
 | `full-ci` | Selects both advisory lanes asymmetrically: mutation can start immediately when the label is applied, while coverage waits for the next code-changing PR event. For an immediate combined run, apply the label for mutation and separately dispatch coverage; that dispatch is unconditional. `full-ci` never triggers broad `ci.yml`. |
 
-Do not run same-repo self-hosted full-CI proof on untrusted fork code. Move the
-work onto a trusted same-repo branch first, or rely on the fork-safe normalized
-result behavior until a maintainer has reviewed the code.
+Applying an unrelated label cannot start a mutation run or cancel testing
+of a code change. A newer commit supersedes an older code-change run on
+the same PR. Label events use a separate concurrency group.
 
 When manual full-CI proof is used as merge evidence, record the workflow run ID
 in the PR so future queue stewards can audit what was proven.
@@ -301,21 +230,20 @@ The `policy` job runs each check in blocking-allowlist mode and uploads `target/
 | `cargo xtask check-lint-policy` | MSRV agrees across `Cargo.toml`, `clippy.toml`, `policy/clippy-lints.toml`; every `[workspace.lints.clippy]` entry has a ledger entry. | #179 / #191 |
 | `cargo xtask no-panic check --mode blocking` | No new panic-family debt since `policy/no-panic-baseline.json`. Runs in `release.yml` policy-gate today (see Release Proof). | #187 |
 
-## Advisory / Routed (PRs only)
+## Focused and advisory checks
 
 | Job | Workflow | Trigger | What it proves |
 |---|---|---|---|
-| `coverage` | `coverage.yml` | `push` to main, dispatch, or a code-changing PR event while `coverage`/`full-ci` is present | Codecov line/branch coverage. Label-only events deliberately do not start or cancel this lane. |
-| `rust-small` | `em-ci-routed-rust.yml` | PRs, merge groups, pushes to main, dispatch | Required Rust-small PR gate with self-hosted routing and explicit fallback control. Carries `cargo fmt --check` and `cargo clippy -- -D warnings`, because `ci.yml`'s `lint` job never sees a pull request. |
-| `ripr-pilot` or `ripr-pilot-hosted` | `ripr.yml` | PRs touching `crates/**`, `xtask/**`, `Cargo.{toml,lock}`, `ripr.toml`, `policy/ripr-suppressions.toml`, `.github/workflows/ripr.yml`. `continue-on-error: true`. | Static mutation-exposure analysis across the repository. Relate recommendations to the actual patch during review. |
+| [`coverage`](coverage.md) | `coverage.yml` | Path-filtered pushes and same-repository PRs to main. PRs also require `coverage` or `full-ci`. Manual dispatch bypasses both filters. | GitHub retains the coverage reports for 14 days. Check the Codecov upload separately. |
+| `ripr-pilot` | `ripr.yml` | PRs touching `crates/**`, `xtask/**`, `Cargo.{toml,lock}`, `ripr.toml`, `policy/ripr-suppressions.toml`, `.github/workflows/ripr.yml`. `continue-on-error: true`. | Static mutation-exposure analysis across the repository. Relate recommendations to the actual patch during review. |
 | `mutants-pr` | `mutation.yml` | PRs labeled `mutation` or `full-ci` | Runtime mutation backstop scoped to the PR's changed files via `cargo xtask mutants-pr --changed`. Blocking when it runs. |
 
 ## Scheduled
 
 | Job | Schedule | What it proves |
 |---|---|---|
-| `fuzz` matrix (6 targets) | `fuzz.yml` — daily | Extended fuzz energy beyond the PR smoke pass. |
-| `crypto-proptests-heavy` | `ci.yml` — on `push` / `workflow_dispatch` / `schedule` | Full-strength `proptest` for `shipper-encrypt` round-trips (90-minute budget). |
+| `fuzz` matrix (6 targets) | `fuzz.yml` — daily | Up to three targets at a time. Each scheduled target gets a 300-second fuzz budget within a 30-minute job. |
+| `crypto-proptests-heavy` | `ci.yml` — weekly or manual | Full-strength `proptest` for `shipper-encrypt` round-trips (90-minute budget). |
 | `mutants-weekly` | `mutation.yml` — Sunday 04:00 UTC | Mutation score across `shipper-duration` / `shipper-types` / `shipper-config`. Expanding to full trust-critical surface is a future rollout step (60-minute budget today). |
 
 ## Targeted Mutation on a PR (Label-Gated)
@@ -372,24 +300,17 @@ published crates, and duplicate-publish invariants.
 
 ### Runner artifact interruption/resume proof
 
-`live-runner-interruption-rehearsal.yml` exercises a separate boundary from the
-full-CI BDD run: one job uploads interrupted `.shipper` evidence and a second
-job downloads that artifact before resuming. In `EffortlessMetrics/shipper-swarm`,
-same-repository path-triggered PRs and manual dispatches automatically select
-`interrupt-hosted` and `resume-hosted` on ephemeral Ubuntu runners. Other
-repositories retain the existing scoped self-hosted pair. Fork PRs execute
-neither pair. Shared step anchors preserve the same ignored Cargo tests,
-loopback registry, artifact names and hidden-file transfer across routes.
+On relevant same-repository PRs and manual dispatches, `interrupt` and
+`resume` run on two fresh GitHub-hosted Ubuntu runners with separate
+30-minute limits. The first uploads interrupted `.shipper` state, including
+hidden files. The second downloads that run's artifact before executing the
+resume test. Fork PRs cannot run these jobs.
 
-When this workflow is triggered, both selected jobs must succeed on the current
-candidate or its verified synthetic merge subject. Verify the run's source
-identity, nonempty seed and resumed artifacts, and successful download and
-resume test. The unused route is deliberately skipped; a queued, cancelled,
-failed, or missing selected job is not passing evidence. Local ZIP-transfer
-proof and the ordinary `e2e_rehearse` tests do not replace this GitHub artifact
-handoff. The two hosted jobs have separate 30-minute limits and isolated cache
-keys. `python3 scripts/ci/check-live-interruption-routing.py --test` checks the
-route, dependency, and artifact contract with accepting/rejecting fixtures.
+Verify both jobs succeeded on the candidate or its verified synthetic merge
+commit. Check the download, resume test and nonempty seed and resumed
+artifacts. Local tests alone cannot establish a GitHub artifact transfer.
+Run `python3 scripts/ci/check-live-interruption-routing.py --test` to check
+the trigger, job dependency, hidden files and loopback registry constraints.
 
 This uses fake Cargo and a mock registry with read-only workflow permissions.
 It establishes runner-artifact recovery evidence, not crates.io publication or
@@ -402,14 +323,14 @@ A complete evidence picture for a release requires all of the following:
 | Evidence | Source |
 |---|---|
 | Required PR gate | `em-ci-routed-rust.yml` `Shipper Rust Small Result` |
-| Workspace tests pass | `ci.yml` `test` lane on the self-hosted runner pool for main/manual/weekly runs |
-| Native Linux target check compiles | `ci.yml` `cross-platform` lane for x86_64 Linux on main/manual/weekly runs |
-| No known vulnerabilities | `ci.yml` `security` (`cargo audit`) on main/manual/weekly runs |
+| Workspace tests pass | Required Rust workflow, plus `ci.yml` `test` on weekly or manual runs |
+| Native Linux target check compiles | `ci.yml` `cross-platform` lane for x86_64 Linux on weekly or manual runs |
+| No known vulnerabilities | `ci.yml` `security` (`cargo audit`) on main, weekly or manual runs |
 | No architectural drift | `architecture-guard.yml` |
-| Format clean | `ci.yml` `lint` on main/manual/weekly runs |
-| Clippy clean | `ci.yml` `lint` (`cargo clippy -- -D warnings`) on main/manual/weekly runs |
+| Format clean | Required Rust workflow, plus `ci.yml` `lint` on weekly or manual runs |
+| Clippy clean | Required Rust workflow, plus `ci.yml` `lint` on weekly or manual runs |
 | MSRV verified | `ci.yml` `msrv` + `release.yml` `msrv-gate` |
-| BDD scenarios pass | `ci.yml` `bdd` on main/manual/weekly runs |
+| BDD scenarios pass | `ci.yml` `bdd` on weekly or manual runs |
 | No panic-family debt added | `release.yml` `policy-gate` (`no-panic check --mode blocking`) |
 | Policy gates green | `ci.yml` `policy` (every xtask check in blocking-allowlist) |
 | Static exposure signal | [`ripr` repository pilot](ripr.md) (advisory) |
@@ -439,30 +360,16 @@ These crates receive the most rigorous mutation coverage because they handle rea
 
 ## Routing Follow-Ups
 
-The current swarm posture optimizes for a reliable required PR signal first:
-`Shipper Rust Small Result`. Broad full-CI still runs after merge on `main`, on
-manual dispatch, and on the weekly schedule.
-
-Concrete follow-up candidates:
-
-1. Repeat forced route proof and refresh the proof ledger whenever route order,
-   runner labels, fallback policy, or the normalized-result contract changes.
-
-Resolved follow-up:
-
-- `architecture-guard.yml` remains advisory in `shipper-swarm` branch
-  protection. On 2026-05-25, `gh api
-  repos/EffortlessMetrics/shipper-swarm/branches/main/protection/required_status_checks`
-  returned only `Shipper Rust Small Result`. The architecture guard still runs
-  as PR/push evidence, but it is not a separate required status check.
+After changing the hosted workflows, inspect the actual producer and
+`Shipper Rust Small Result` on the reviewed source. Confirm branch
+protection still selects that GitHub Actions check. A `merge_group` trigger
+alone cannot establish that the repository has an active merge queue.
 
 ### Advisory evidence on review branches
 
-The architecture and `ripr` workflows share their analysis steps between
-runner types. In `EffortlessMetrics/shipper-swarm` the selected job runs on
-GitHub-hosted Ubuntu 24.04. Elsewhere the original scoped runner groups
-remain in use. The trust check excludes fork PRs from both routes.
-A skipped alternative supplies no evidence about self-hosted capacity.
+The architecture guard and the `ripr` pilot run their checks once on
+GitHub-hosted Ubuntu 24.04 and exclude fork PRs. The architecture guard
+remains advisory in swarm branch protection.
 
 Run `scripts/ci/no-bare-self-hosted.sh` to check literal runner labels and the
 regression fixtures. Run `python3 scripts/ci/check-source-guards.py plan`
@@ -472,15 +379,10 @@ of files read. See [the pilot guide](ripr.md) for report verification.
 
 ### Review-ready policy proof
 
-On non-draft same-repository PRs to main, including same-SHA
-`ready_for_review` transitions, `CI` executes only its original hosted
-`policy_steps` job. It runs seven blocking allowlist commands, advisory
-document contracts, and the retained policy report. The other eleven
-hosted jobs require deliberate twelve-job manual dispatch, and all normal
-self-hosted full-CI jobs are excluded from PR events. Skipped draft/fork
-policy jobs are **not** successful proof. The exact source checker is
-`python3 scripts/ci/check-full-ci-hosted.py --test`.
-Staged `cargo precommit` requires a real authoring index and is not claimed.
+The trusted `policy` job runs the seven blocking allowlist checks,
+advisory document contracts and report upload. A skipped draft or fork
+job supplies no policy evidence. Run `cargo precommit` separately against
+the author's staged index.
 
 ### Three independent recovery runs
 

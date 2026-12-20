@@ -90,9 +90,9 @@ the repo has enough evidence to freeze the contract.
 
 | Lane | Default stance |
 |---|---|
-| PR | Required routed Rust-small gate, `ripr` advisory/repair signal, targeted mutation only when labels or risk warrant it. |
-| Main | Broader full-CI evidence after merge. |
-| Scheduled | Deeper fuzz, proptest, mutation, supply-chain, and hygiene checks. |
+| PR | Required hosted Rust check, policy, `ripr` advisory/repair signal, targeted mutation only when labels or risk warrant it. |
+| Main | Hosted Rust checks, policy, Cargo Audit and path-specific evidence. |
+| Scheduled | Weekly full CI and mutation testing, plus daily fuzz campaigns. Full CI is also available by manual dispatch. |
 | Release | Readiness, semver, security, mutation/Miri evidence where relevant, and auditable artifacts must be clean enough to ship. |
 
 The bottom line is to standardize upstream engines and repo-facing wrappers, but
