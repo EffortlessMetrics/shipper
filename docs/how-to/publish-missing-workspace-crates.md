@@ -18,30 +18,33 @@ If the directory already contains a release, preserve it and use the
 version-specific inspection steps below. A standalone preflight cannot
 clear a prior run or authorize a fresh publish.
 
-```bash
-cargo install shipper --locked
-shipper --version
+Choose the approved binary first. `cargo install shipper --locked` selects the
+live public version. Running a candidate from a checkout leaves that installed
+binary unchanged. Verify the version and stop on any unexpected result.
 
+```bash
+shipper --version
 shipper doctor
 shipper status
 shipper plan
 shipper preflight --policy safe --preflight-only
 ```
 
-The unversioned install resolves the version exposed by the live public
-registry; this source checkout alone does not prove that a candidate version
-is published.
-
 Check the plan against the approved versions and destination. Read the
 preflight verdict for that plan. In 0.5, a completed assessment can exit
-`0` even for `failed` or `not_proven`. Stop on either result and follow the
-reported next action. The standalone flag keeps this assessment's events
-separate from the publication journal.
+`0` even for `failed` or `not_proven`. Stop on either result and review the
+failures or missing evidence with the release owner. A suggested publish
+or rehearsal still requires separate approval, even for a `proven` result.
+The standalone flag keeps this assessment's events separate from the
+publication journal.
 
-> **Destructive live-registry fence:** `shipper publish` can create permanent
-> registry history. Run the next command only from an approved release commit,
-> with final versions and explicit release authorization. A documentation or
-> pull-request check stops after preflight or uses the safe mock rehearsal.
+## Publish the approved release
+
+`shipper publish` can permanently create registry versions. Only run the
+next command with explicit release authorization for this commit, registry
+and plan. Documentation and pull request checks stop after preflight.
+The [local recovery exercise](run-recover-rehearsal.md#stop-a-real-publisher-after-one-upload-on-linux)
+uses a fake publisher. `shipper rehearse` uploads to a real staging registry.
 
 ```bash
 shipper publish --policy safe

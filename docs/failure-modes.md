@@ -581,10 +581,11 @@ that another attempt is safe.
 
 ## Recover from a lost report
 
-If stdout breaks during `publish` or `resume`, exit 1 can mean that
-delivery of the report failed after the registry accepted packages.
-A JSON diagnostic on stderr with category `report_failed` identifies
-this case. A closed stderr can also hide that diagnostic.
+If stdout breaks during `publish` or `resume`, Shipper can exit 1 after
+saving a receipt. The JSON diagnostic `report_failed` means execution
+returned a receipt and the final report failed. Some uploads may have
+succeeded. A partial receipt can also exist with **zero new upload attempts**.
+A closed stderr can hide the diagnostic.
 
 1. Preserve the state directory and any complete output documents. Use
    the matching checkout, registry configuration and package selection.
@@ -736,12 +737,12 @@ shipper inspect-events --format json   # one JSON object per line
 shipper inspect-receipt                # formatted receipt summary
 shipper inspect-receipt --format json  # machine-readable for scripts
 shipper status                         # compare local versions vs registry
-shipper status --watch                 # watch local persisted progress
 shipper status --durable               # correlate retained recovery evidence
 shipper doctor                         # check environment, auth, tools
 ```
 
-`inspect-events` is authoritative history, not process-liveness proof.
+For a continuous view, run `shipper status --watch` separately.
+The event log records history. It cannot prove a process is still running.
 `inspect-receipt` fails when no finalized receipt exists. Durable status reads
 local evidence. A malformed lock record can leave liveness `unknown`. If
 Shipper cannot load the run evidence, it exits with code `1` before it can
@@ -768,15 +769,17 @@ rejects `--registries` and `--all-registries`.
 
 ### Cleaning up after recovery
 
-Only clean evidence after the run is settled and you have archived any
-records you need. Both commands delete the event journal, preflight logs
-and resumable state in the selected directory and its immediate registry
-directories. Guard files and sparse-index data remain.
+Only clean evidence after the run is settled and you have archived the
+entire state directory. Choose one of these alternatives. Both delete
+the event journal, preflight logs and resumable state in the selected
+directory and its immediate registry directories. If `rehearsal.json`
+exists, cleanup moves it to `rehearsal-*.previous.json` for inspection.
+That archive cannot satisfy a rehearsal requirement. Guard files and
+sparse-index data remain.
 
-```bash
-shipper clean                 # also remove receipt.json and reconciliation.json
-shipper clean --keep-receipt  # retain both of those files
-```
+- `shipper clean --keep-receipt` retains `receipt.json` and `reconciliation.json`.
+- `shipper clean` also removes those files. Adding the keep flag in a
+  later invocation cannot recover deleted evidence.
 
 A kept receipt cannot replace the journal for recovery. Cleanup cannot
 override a held ownership guard or a recorded incomplete process cleanup.

@@ -22,23 +22,23 @@ Three crates define the product interface.
 |---|---|---|
 | **`shipper`** | Install face | Install with `cargo install shipper --locked`. The binary calls `shipper_cli::run_process()` and forwards its exit code. The library re-exports selected `shipper-core` modules. |
 | **`shipper-cli`** | CLI adapter | Clap parsing, dispatch, help and progress. [CLI wrappers](release/0.5.0-migration.md#propagate-the-return-code-in-cli-wrappers) call `run()`, propagate its `ExitCode` and use `report_error()` on failure. |
-| **`shipper-core`** | Engine library | Plan, preflight, publish, resume, reconcile, rehearsal, remediate, state/events/receipts. **No CLI dependencies.** This is the stable embedding surface for IDP plugins, dashboards, and automation. |
+| **`shipper-core`** | Engine library | Plan, preflight, publish, resume, reconcile, rehearsal, remediate, state/events/receipts. For an embedding example with no CLI dependencies, use the [standalone consumer](../fixtures/embedding/README.md). |
 
 The 13 publishable crates share one release version. The workspace also contains the private `xtask` tool. Engine internals (`shipper-types`, `shipper-registry`, `shipper-cargo-failure`, `shipper-retry`, `shipper-sparse-index`, `shipper-output-sanitizer`, `shipper-config`, `shipper-duration`, `shipper-encrypt`, `shipper-webhook`) live as peer library crates. See [structure.md](structure.md) for the full crate map and module layout.
 
 ## What Shipper does today
 
-The nine competencies from [../ROADMAP.md](../ROADMAP.md) are all present in `main`:
+The [roadmap](../ROADMAP.md#nine-competencies-the-implementation-ledger) tracks nine competencies. These examples describe the development source. Check the [support tiers](status/SUPPORT_TIERS.md) for the scope of each claim.
 
-- **Prove** — deterministic plan (`plan_id` = SHA256 of topo-sorted workspace), preflight (git cleanliness, registry reachability, dry-run, version existence, ownership), and a rehearsal registry pass with optional smoke-install before the live dispatch.
-- **Survive** — per-step state persistence, workspace-aware locking, resume that reconciles before re-entering the retry loop, registry-aware backoff.
-- **Reconcile** — ambiguous `cargo publish` outcomes are reconciled against registry truth (sparse index + API), not blind-retried. Cargo stdout is demoted to a fast-path hint.
+- **Prove** — Review the [ordered package versions and registry API base](architecture.md#plan). Check the matching [preflight verdict](preflight.md). Stop on `failed` or `not_proven` and review the gaps with the release owner. Even after a `proven` result, [rehearsal](how-to/rehearse-against-an-alt-registry.md) uploads real packages and requires separate staging approval. Verify the source, archive and publication approval independently.
+- **Survive** — Preserve the event journal, state and receipts together. Use [durable status](how-to/inspect-a-stalled-run.md) to assess an interruption before resuming.
+- **Reconcile** — Check exact versions against the registry after ambiguous Cargo outcomes. An inconclusive observation blocks automatic retry.
 - **Narrate** — structured retry/backoff events and live CLI narration so operators can see what the engine is waiting on and why.
 - **Remediate** — receipt-driven dry-run artifacts, reverse-topological yank planning, fix-forward planning, and guarded fake-Cargo execution of reviewed plans. Live crates.io yank/fix-forward execution remains deliberately unpromoted.
 - **Harden** — Trusted Publishing (OIDC) prerequisites and release auth evidence are first-class; the default remains planned/advisory until release evidence proves the short-lived-token path for the full crate set.
-- **Consistency** — events-as-truth invariant enforced at end-of-run; drift is detected and reported.
-- **Ergonomics** — the `shipper` install facade works end-to-end from a checkout and from public crates.io.
-- **Integrate** — `shipper-core` is consumable as a library without pulling the CLI graph.
+- **Profile** — The crates.io profile estimates pacing and supplies a retry floor for a rate-limited first publication. The estimate cannot reserve capacity or guarantee an upload time.
+- **Ergonomics** — Start with [doctor and plan](tutorials/getting-started-5-minutes.md). Check the installed version before following candidate instructions.
+- **Integrate** — Use the [library without the CLI](../fixtures/embedding/README.md) or consume versioned reports. [Webhook delivery](reference/webhook-delivery.md) is best effort. A missing notification cannot establish whether a package reached the registry.
 
 For per-capability status and sequencing, see [../ROADMAP.md](../ROADMAP.md). For what changed when, see [../CHANGELOG.md](../CHANGELOG.md).
 

@@ -193,9 +193,23 @@ shipper plan
 
 ### Plan
 
-Reads the workspace via `cargo_metadata`, filters publishable crates,
-topologically sorts by intra-workspace dependencies, and computes a stable
-`plan_id` over workspace identity, dependency graph, and versions.
+Shipper reads Cargo metadata, selects the publishable crates for the
+target registry and orders them dependency first. The
+[plan ID calculation](../crates/shipper-core/src/plan/assembly.rs)
+hashes these UTF-8 lines with SHA-256, using an LF after **every** line.
+
+1. The effective registry API base.
+2. One `name@version` line for each selected package, in plan order.
+
+For a single package, the bytes could be
+`https://crates.io\nalpha@0.1.0\n`. The digest is lowercase hexadecimal.
+Changing a dependency can affect selection or order. An extra dependency
+that preserves both can leave the ID unchanged, as can editing source,
+moving the workspace or changing the registry name alone.
+
+Verify the checkout, commit, archive bytes and release approval separately.
+[Retained state](reference/state-files.md) also records the registry
+settings that publish and resume check before reusing evidence.
 
 ### Preflight
 
@@ -207,8 +221,11 @@ estimates. It produces a `Finishability` assessment:
 - `NotProven`
 - `Failed`
 
-For first-publish runs of brand-new crates, `NotProven` can be the correct
-outcome because production registry visibility cannot be proven before publish.
+A completed assessment can exit zero for any of these verdicts.
+Check the [preflight report](preflight.md) for the matching plan. A skipped
+dry run supplies no verification result. A public owners response cannot
+establish that the credential can publish. A first release can still
+have a `NotProven` verdict after a successful dry run.
 
 ### Publish
 
@@ -235,9 +252,9 @@ states before continuing.
 |---|---|---|
 | `StateStore` | `shipper_core::state::store` | Persistence abstraction. Filesystem-backed today; designed for future backends. |
 | `Reporter` | `shipper_core::engine` | Pluggable output handler for publish/preflight progress. |
-| `RegistryClient` | `shipper-registry` | Trait-based registry API access for mock-friendly registry checks. |
+| `RegistryClient` | `shipper-registry` | Concrete client for API and visibility checks under the registry policy. |
 | `ErrorClass` | `shipper-types` | `Retryable`, `Permanent`, and `Ambiguous` cargo failure classification. |
-| `PublishReconciliation` | `shipper-types` | Registry-truth reconciliation evidence for ambiguous publish outcomes. |
+| `ReconciliationOutcome` | `shipper-types` | Registry-truth reconciliation evidence for ambiguous publish outcomes. |
 | `PublishPolicy` / `VerifyMode` / `ReadinessMethod` | `shipper-types` | Configuration enums controlling safety/speed tradeoffs. |
 | `Finishability` | `shipper-types` | Preflight proof outcome. |
 

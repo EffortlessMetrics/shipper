@@ -45,8 +45,10 @@ evidence for each targeted registry.
 Workspace configuration and CLI registry overrides are resolved before package
 eligibility, dependency order, and plan ID are computed. A package restricted by
 `publish = ["private-reg"]` is included only when that registry is the effective
-target. Each selected publish/resume target gets its own plan; changing the API
-base changes the plan ID under the existing API-and-ordered-packages hash contract.
+target. Each publish or resume target gets its own plan. The
+[plan ID](../architecture.md#plan) covers the registry API base and the
+ordered package names and versions. Verify the checkout and the archive
+separately. Source changes can leave the plan ID unchanged.
 
 `plan` and `preflight` inspect one target at a time and each emit one JSON
 document. To inspect an entry from `[[registries.registries]]`, select it with
