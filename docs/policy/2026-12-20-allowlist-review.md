@@ -1,5 +1,10 @@
 # Allowlist review on 20 December 2026
 
+This record covers [the audit in #618](https://github.com/EffortlessMetrics/shipper-swarm/pull/618).
+The [CI guide](../ci/test-evidence-lanes.md) describes the subsequent
+move to GitHub-hosted runners. That change retired the routing script
+and its file entry.
+
 Of 99 entries across seven ledgers, 74 were past their review date.
 We reviewed the matching files, commands and workflow permissions,
 preserved the owners and original creation dates, and left the 25 current
@@ -27,9 +32,9 @@ entries unchanged. Release approval remains separate.
   Changie files and regression inputs have narrower selectors. Check actual
   matches when adding a pattern. In the current matcher `*` can span a
   directory separator.
-- The automatic Rust route looks for an idle CX43, CPX42, then CX53.
-  Trusted hosted fallback includes degraded routing and lack of capacity.
-  The required result checks the selected producer. Both workflow linters,
+- At review time the Rust route looked for an idle CX43, CPX42, then CX53.
+  Trusted hosted fallback included degraded routing and lack of capacity.
+  The required result checked the selected producer. Both workflow linters,
   source guards, normalization tests and the rejection fixtures for manual
   full CI and interruption routing passed.
 - All ten release jobs require `EffortlessMetrics/shipper`. Only the publish,
@@ -59,7 +64,7 @@ only with a report and a configured token. The release workflow uses
 `gh` for reads and a separate action to create the release. This source
 review cannot attest to runtime traffic or production credentials.
 
-## Next reviews
+## Next reviews at the time of the audit
 
 - **20 March 2027** covers 55 entries after 90 days. These include CI and
   release workflows, profiles, dependencies, generated outputs, executable

@@ -1,7 +1,7 @@
-"""Check ci.yml's bounded hosted routes; actionlint owns YAML syntax.
+"""Check ci.yml's hosted workloads; actionlint owns YAML syntax.
 
 This dependency-free checker deliberately accepts the repository's explicit job
-and anchor layout. It checks routing, dependency and shared-command ownership,
+and anchor layout. It checks event selection, dependencies and executable checks,
 not arbitrary YAML. Changes to that layout require updating these predicates.
 """
 
@@ -14,45 +14,34 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-HOSTED = (
-    "github.repository == 'EffortlessMetrics/shipper-swarm' && "
-    "github.event_name == 'workflow_dispatch' && "
-    "inputs.runner_route == 'github-hosted'"
-)
-REVIEW = (
-    "github.repository == 'EffortlessMetrics/shipper-swarm' && "
-    "github.event_name == 'pull_request' && "
+FULL = "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'"
+SECURITY = "github.event_name != 'pull_request'"
+POLICY = (
+    "github.event_name != 'pull_request' || "
+    "(github.repository == 'EffortlessMetrics/shipper-swarm' && "
     "github.event.pull_request.draft == false && "
-    "github.event.pull_request.head.repo.full_name == github.repository"
+    "github.event.pull_request.head.repo.full_name == github.repository)"
 )
-DEFAULT = "${{ github.event_name != 'pull_request' && !(" + HOSTED + ") }}"
-POLICY = "${{ (" + HOSTED + ") || (" + REVIEW + ") }}"
-MANUAL = "${{ " + HOSTED + " }}"
 JOBS = {
-    "lint": ("cx43", 30),
-    "policy": ("cx43", 20),
-    "test": ("cx43", 75),
-    "install-smoke": ("cx43", 30),
-    "crypto-proptests-heavy": ("cx53", 90),
-    "msrv": ("cx43", 30),
-    "security": ("cx43", 10),
-    "docs": ("cx43", 30),
-    "bdd": ("cx43", 45),
-    "fuzz-smoke": ("cx53", 30),
-    "cross-platform": ("cx43", 30),
-    "release-build": ("cx53", 60),
+    "lint": 30,
+    "policy": 20,
+    "test": 75,
+    "install-smoke": 30,
+    "crypto-proptests-heavy": 90,
+    "msrv": 30,
+    "security": 10,
+    "docs": 30,
+    "bdd": 45,
+    "fuzz-smoke": 30,
+    "cross-platform": 30,
+    "release-build": 60,
 }
 DEPENDENCIES = {
     "bdd": ["lint"],
     "fuzz-smoke": ["lint"],
     "release-build": ["lint", "test"],
 }
-PREDICATES = {
-    "crypto-proptests-heavy": "github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
-    "fuzz-smoke": "github.event_name != 'schedule'",
-    "release-build": "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
-}
-CACHE_PREFIX = "${{ runner.environment == 'github-hosted' && 'manual-hosted-' || '' }}"
+CACHE_PREFIX = "hosted-ci-"
 POLICY_CHECKS = (
     "python3 scripts/ci/check-full-ci-hosted.py --test",
     "cargo xtask check-file-policy --mode blocking-allowlist",
@@ -106,55 +95,56 @@ def check(text):
 
     document = sections(text, 0)
     jobs = sections(document.get("jobs", ""), 2)
-    expected = set(JOBS) | {job + "-hosted" for job in JOBS}
-    require(set(jobs) == expected, "full CI must retain exactly twelve job pairs")
-    trigger = document.get("on", "")
-    events = sections(trigger, 2)
+    require(set(jobs) == set(JOBS), "full CI must retain exactly twelve hosted jobs")
+    events = sections(document.get("on", ""), 2)
+    require(set(events) == {"push", "pull_request", "workflow_dispatch", "schedule"},
+            "only main, review, manual and weekly events are allowed")
+    require(sections(events.get("push", ""), 4) == {"branches": "[main]"}, "main checks must run on every push")
+    require(events.get("schedule", "").strip() == "- cron: '17 1 * * 0'", "full suite must run weekly")
     pull_request = sections(events.get("pull_request", ""), 4)
     require(pull_request == {
         "branches": "[main]",
         "types": "[opened, synchronize, reopened, ready_for_review]",
     }, "review-ready policy filters must belong to pull_request without narrowing paths")
-    require("default: self-hosted" in trigger, "manual input must default to self-hosted")
-    require("type: choice" in trigger and "- github-hosted" in trigger, "manual route must be an explicit choice")
+    inputs = sections(sections(events.get("workflow_dispatch", ""), 4).get("inputs", ""), 6)
+    route = sections(inputs.get("runner_route", ""), 8)
+    require(set(inputs) == {"runner_route"} and route.get("type") == "choice"
+            and route.get("default") == "github-hosted" and route.get("options") == "[github-hosted]",
+            "dispatch must default to the only supported hosted route")
     require(document.get("permissions", "").strip() == "contents: read", "CI must retain read-only permissions")
-    expected_group = "ci-${{ github.ref }}${{ " + HOSTED + " && '-manual-hosted' || '' }}"
+    expected_group = ("ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && "
+                      "'-manual-hosted' || github.event_name == 'schedule' && '-weekly' || '' }}")
     concurrency = sections(document.get("concurrency", ""), 2)
-    require(concurrency.get("group") == expected_group, "manual hosted concurrency must be isolated from default runs")
+    require(concurrency.get("group") == expected_group, "keep manual and weekly runs isolated from pushes")
     require(concurrency.get("cancel-in-progress") == "true", "repeated runs must remain cancellable")
     require("continue-on-error:" not in text, "full CI must not waive failed checks")
-    aliases = {"default_runners": DEFAULT, "manual_hosted": MANUAL}
-
-    for job, (capacity, timeout) in JOBS.items():
-        original = sections(jobs.get(job, ""), 4)
-        hosted = sections(jobs.get(job + "-hosted", ""), 4)
-        gate = "${{ github.event_name != 'pull_request' && !(" + HOSTED + ") && (" + PREDICATES[job] + ") }}" if job in PREDICATES else DEFAULT
-        require(scalar(original.get("if", ""), aliases) == gate, f"{job}: default route/predicate changed")
-        require(scalar(hosted.get("if", ""), aliases) == (POLICY if job == "policy" else MANUAL),
-                f"{job}: hosted route must retain explicit manual or trusted ready-PR policy admission")
+    for job, timeout in JOBS.items():
+        fields = sections(jobs.get(job, ""), 4)
+        gate = {"policy": POLICY, "security": SECURITY}.get(job, FULL)
+        condition = fields.get("if", "")
+        require(scalar(condition, {"full_suite": FULL}) == gate, f"{job}: event or trust boundary changed")
         if job == "lint":
-            require(original.get("if", "").startswith("&default_runners "), "default route anchor must exist")
-            require(hosted.get("if", "").startswith("&manual_hosted "), "manual route anchor must exist")
-        tier = "rust-large" if capacity == "cx53" else "rust-medium"
-        expected_runner = f"group: em-ci-small labels: [self-hosted, linux, x64, em-ci, {capacity}, {tier}, trusted-pr]"
-        require(" ".join(original.get("runs-on", "").split()) == expected_runner, f"{job}: original scoped runner changed")
-        require(hosted.get("runs-on") == "ubuntu-24.04", f"{job}: hosted route must allocate an ephemeral Ubuntu runner")
-        require(hosted.get("timeout-minutes") == str(timeout), f"{job}: hosted runtime budget changed")
-        anchor = job.replace("-", "_") + "_steps"
-        require(original.get("steps", "").startswith("&" + anchor + "\n"), f"{job}: shared steps must be defined once")
-        require(hosted.get("steps") == "*" + anchor, f"{job}: hosted steps must alias the complete original proof")
+            require(condition.startswith("&full_suite "), "the shared full-suite condition must exist")
+        require(fields.get("runs-on") == "ubuntu-24.04", f"{job}: expected GitHub-hosted Ubuntu")
+        require(fields.get("timeout-minutes") == str(timeout), f"{job}: runtime budget changed")
+        steps = job_steps(jobs, job)
+        require(steps and steps[0].get("uses") == "actions/checkout@v7.0.1"
+                and steps[0].get("with", "").strip() == "persist-credentials: false"
+                and set(steps[0]) == ({"uses", "with", "id"} if job == "msrv" else {"uses", "with"}),
+                f"{job}: check out the event source without persisting credentials")
         deps = DEPENDENCIES.get(job)
-        require(original.get("needs") == ("[" + ", ".join(deps) + "]" if deps else None), f"{job}: original dependencies changed")
-        require(hosted.get("needs") == ("[" + ", ".join(d + "-hosted" for d in deps) + "]" if deps else None), f"{job}: hosted dependencies must use selected hosted jobs")
+        require(fields.get("needs") == ("[" + ", ".join(deps) + "]" if deps else None),
+                f"{job}: dependencies changed")
         allowed = {"name", "if", "runs-on", "timeout-minutes", "steps"}
         if deps:
             allowed.add("needs")
         if job == "cross-platform":
             allowed.add("strategy")
-            require(original.get("strategy", "").startswith("&target_strategy\n"), "target strategy anchor missing")
-            require(hosted.get("strategy") == "*target_strategy", "hosted target matrix must alias the original")
-        require(set(hosted) == allowed, f"{job}: hosted job cannot override shared proof environment or permissions")
-        for cache in re.findall(r"^\s+(?:key|restore-keys): (.+)$", original.get("steps", ""), re.M):
+            require(" ".join(fields.get("strategy", "").split()) ==
+                    "fail-fast: false matrix: include: - target: x86_64-unknown-linux-gnu",
+                    "target matrix changed")
+        require(set(fields) == allowed, f"{job}: unexpected environment or permission override")
+        for cache in re.findall(r"^\s+(?:key|restore-keys): (.+)$", fields.get("steps", ""), re.M):
             require(cache.startswith(CACHE_PREFIX), f"{job}: hosted cache must have its own namespace")
 
     # Inspect actual step fields, not strings that may occur in a disabled
@@ -190,10 +180,10 @@ def check(text):
         require(all(report < index < upload for index in checks),
                 "policy checks must run after the summary and before upload")
 
-    # The dedicated MSRV job is shared by both routes. Match an ordered, live
-    # checkout/install/proof sequence rather than accepting echoed commands.
+    # Check the ordered MSRV checkout, compiler install and locked build.
     steps = job_steps(jobs, "msrv")
-    checkout = {"uses": "actions/checkout@v7.0.1", "id": "msrv-checkout"}
+    checkout = {"uses": "actions/checkout@v7.0.1", "id": "msrv-checkout",
+                "with": "          persist-credentials: false"}
     install = {
         "name": "Install Rust (MSRV)",
         "uses": "dtolnay/rust-toolchain@v1",
@@ -225,42 +215,79 @@ cargo +1.95.0 -vV
 cargo +1.95.0 check --workspace --locked""".splitlines(),
             "MSRV proof must run unconditionally and bind checkout, compiler and locked check")
 
-    # Pin the high-cost/deep proof that a nominally equivalent fallback might omit.
-    for witness in [
-        "cargo nextest run --workspace --all-features --profile ci",
-        'PROPTEST_CASES: "256"',
-        "cargo test -p shipper-cli --test e2e_rehearse -- --nocapture",
-        "cargo build --release",
-        "cargo test --workspace --doc",
-        "cargo check --workspace --target ${{ matrix.target }}",
+    # An echoed command or a disabled step supplies no proof.
+    for job, command in [
+        ("lint", "cargo fmt --all -- --check"),
+        ("lint", "cargo clippy --workspace --all-targets --all-features -- -D warnings"),
+        ("test", "cargo nextest run --workspace --all-features --profile ci"),
+        ("test", "cargo test --workspace --doc"),
+        ("crypto-proptests-heavy", "cargo nextest run -p shipper-encrypt --all-features --profile ci"),
+        ("security", "cargo audit"),
+        ("docs", "cargo doc --workspace --no-deps --document-private-items"),
+        ("bdd", "cargo test -p shipper-cli --test bdd_publish -- --nocapture"),
+        ("bdd", "cargo test -p shipper-cli --test bdd_resume -- --nocapture"),
+        ("bdd", "cargo test -p shipper-cli --test e2e_rehearse -- --nocapture"),
+        ("release-build", "cargo build --release"),
+        ("cross-platform", "cargo check --workspace --target ${{ matrix.target }}"),
     ]:
-        require(witness in text, f"required full-CI proof missing: {witness}")
+        matching = [step for step in job_steps(jobs, job) if step.get("run") == command]
+        require(len(matching) == 1 and set(matching[0]) <= {"name", "run", "env"},
+                f"{job}: missing unconditional proof: {command}")
+        if job == "crypto-proptests-heavy" and matching:
+            require(sections(matching[0].get("env", ""), 10).get("PROPTEST_CASES") == '"256"',
+                    "deep crypto proof must exercise 256 cases")
+    for job, expected in [
+        ("install-smoke", [
+            ['cargo install --path crates/shipper --locked --root "$RUNNER_TEMP/shipper-install"',
+             'echo "$RUNNER_TEMP/shipper-install/bin" >> "$GITHUB_PATH"'],
+            ["shipper --version", "shipper --help", "shipper doctor --help",
+             "shipper plan --help", "shipper preflight --help"],
+        ]),
+        ("fuzz-smoke", [[
+            f"cargo fuzz run {target} --target x86_64-unknown-linux-gnu -- -max_total_time=60"
+            for target in ("load_state", "resolve_token", "schema_version", "release_levels", "redact_output")
+        ]]),
+    ]:
+        scripts = [step for step in job_steps(jobs, job) if "run" in step]
+        commands = [[line.strip() for line in step["run"].removeprefix("|").strip().splitlines()]
+                    for step in scripts]
+        require(all(set(step) <= {"name", "run", "env"} for step in scripts) and commands == expected,
+                f"{job}: unconditional smoke commands changed")
     return failures
 
 
 def test_mutations(text):
     # These mutations change the actual workflow, not a mock expression.
-    D1_REMOVED = DEFAULT.replace("github.event_name != 'pull_request' && ", "")
     mutants = [
         ("readiness event removed", "ready_for_review", "converted_to_draft"),
-        ("default PR route leaked", DEFAULT, D1_REMOVED),
+        ("full suite on push", FULL, FULL.replace("'schedule'", "'push'")),
+        ("full suite on PRs", "if: *full_suite", "if: always()"),
+        ("no weekly checks", "'17 1 * * 0'", "'17 1 * * *'"),
         ("draft policy allowed", "github.event.pull_request.draft == false", "true"),
         ("fork policy allowed", "github.event.pull_request.head.repo.full_name == github.repository", "true"),
         ("policy check removed", "run: cargo xtask check-process-policy --mode blocking-allowlist", "run: true"),
-        ("review policy disabled", POLICY, MANUAL),
-        ("default route", "default: self-hosted", "default: github-hosted"),
-        ("automatic hosted", MANUAL, MANUAL.replace("'workflow_dispatch'", "'push'")),
+        ("review policy disabled", "github.event_name != 'pull_request' ||", "false &&"),
+        ("security not run on push", "if: " + SECURITY, "if: *full_suite"),
+        ("skipped audit", "run: cargo audit", "if: false\n        run: cargo audit"),
+        ("retired default", "default: github-hosted", "default: self-hosted"),
+        ("retired option", "options: [github-hosted]", "options: [github-hosted, self-hosted]"),
         ("unscoped hosted", "runs-on: ubuntu-24.04", "runs-on: self-hosted"),
-        ("partial commands", "steps: *test_steps", "steps: *lint_steps"),
-        ("skipped dependency", "needs: [lint-hosted, test-hosted]", "needs: [lint, test]"),
-        ("matrix drift", "strategy: *target_strategy", "strategy: *other_matrix"),
-        ("environment override", "steps: *lint_steps", 'env:\n      PROPTEST_CASES: "1"\n    steps: *lint_steps'),
+        ("persisted credentials", "persist-credentials: false", "persist-credentials: true"),
+        ("partial commands", "run: cargo test --workspace --doc", "run: true"),
+        ("disabled fuzz smoke", "name: Run fuzz targets briefly", "name: Run fuzz targets briefly\n        if: false"),
+        ("removed fuzz target", "cargo fuzz run schema_version", "true"),
+        ("disabled install", "name: Install shipper facade crate", "name: Install shipper facade crate\n        if: false"),
+        ("unverified install", "shipper doctor --help", "true"),
+        ("disabled resume BDD", "--test bdd_resume", "--test bdd_publish"),
+        ("skipped dependency", "needs: [lint, test]", "needs: [lint]"),
+        ("matrix drift", "target: x86_64-unknown-linux-gnu", "target: aarch64-unknown-linux-gnu"),
+        ("environment override", "    steps:", '    env:\n      PROPTEST_CASES: "1"\n    steps:'),
         ("permission expansion", "contents: read", "contents: write"),
         ("weakened deep proof", 'PROPTEST_CASES: "256"', 'PROPTEST_CASES: "16"'),
-        ("cache mixing", CACHE_PREFIX, ""),
-        ("missing job", "  release-build-hosted:", "  omitted-release-proof:"),
+        ("cache mixing", "key: " + CACHE_PREFIX, "key: "),
+        ("missing job", "  release-build:", "  omitted-release-proof:"),
         ("unbounded runtime", "timeout-minutes: 75", "timeout-minutes: 360"),
-        ("concurrency collision", " && '-manual-hosted' || ''", " && '' || ''"),
+        ("concurrency collision", "'-manual-hosted'", "''"),
         ("unpinned MSRV installation", "toolchain: 1.95.0", "toolchain: stable"),
         ("unpinned MSRV check", "cargo +1.95.0 check --workspace --locked", "cargo check --workspace --locked"),
         ("unlocked MSRV check", "cargo +1.95.0 check --workspace --locked", "cargo +1.95.0 check --workspace"),
@@ -273,7 +300,7 @@ def test_mutations(text):
         ("MSRV compiler probe drift", 'rustc_version=$("$RUSTC" -vV)', "rustc_version=$(rustc -vV)"),
         ("MSRV wrappers retained", 'export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""',
          "export RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER"),
-        ("waived failure", "steps: *lint_steps", "continue-on-error: true\n    steps: *lint_steps"),
+        ("waived failure", "    steps:", "    continue-on-error: true\n    steps:"),
     ]
     mutants.extend([
         ("wrong PR target", "  pull_request:\n    branches: [main]", "  pull_request:\n    branches: [never-policy-target]"),
@@ -364,7 +391,7 @@ def main():
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
         return 1
-    print("Hosted routes, twelve job pairs, executable policy proof, MSRV receipt and report retention verified.")
+    print("Hosted triggers, twelve jobs, executable policy proof, MSRV receipt and report retention verified.")
     if args.test:
         test_mutations(text)
         test_msrv_invocation(text)

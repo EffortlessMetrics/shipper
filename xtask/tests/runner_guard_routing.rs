@@ -1,9 +1,8 @@
-//! The small swarm guard must run without allocating the pool it validates.
+//! The development guards run on GitHub-hosted runners with read-only access.
 //! Recognize the deliberately bounded workflow shape, not arbitrary Actions YAML.
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/runner-routing-guard.yml");
 const RUNNER_CONFIG: &str = include_str!("../../.github/actionlint.yaml");
-const SWARM: &str = "EffortlessMetrics/shipper-swarm";
 const TRUST: &str = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
 
 fn has_line(text: &str, expected: &str) -> bool {
@@ -28,16 +27,8 @@ fn approved_runner_labels_contract(config: &str) -> bool {
         "windows-2025",
         "em-ci",
         "trusted-pr",
-        "cx23",
-        "cx33",
-        "cx43",
-        "cpx42",
         "cx53",
-        "ci-nano",
-        "rust-tiny",
-        "rust-medium",
         "rust-large",
-        "rust-16gb",
     ]
     .into_iter()
     .collect();
@@ -93,30 +84,17 @@ fn guard_contract(source: &str) -> bool {
     let Some((push, _)) = remaining_events.split_once("\n  workflow_dispatch:") else {
         return false;
     };
-    let Some((nano, hosted)) = jobs.split_once("\n  no-bare-self-hosted-hosted:\n") else {
-        return false;
-    };
-    let nano_if = format!("    if: github.repository != '{SWARM}' && ({TRUST})");
-    let hosted_if = format!("    if: github.repository == '{SWARM}' && ({TRUST})");
     if permission.trim() != "contents: read"
+        || !jobs.starts_with("  hosted-runners:\n")
         || jobs.contains("\n    permissions:")
-        || !has_line(nano, &nano_if)
-        || !has_line(hosted, "    runs-on: ubuntu-24.04")
-        || !has_line(hosted, &hosted_if)
-        || !has_line(nano, "      group: em-ci-nano")
-        || !has_line(nano, "    timeout-minutes: 5")
-        || !has_line(hosted, "    timeout-minutes: 5")
-        || !has_line(nano, "    steps: &routing_guard_steps")
-        || !has_line(hosted, "    steps: *routing_guard_steps")
-        || hosted.matches("steps:").count() != 1
-        // All shared steps are unconditional. A run line alone is not proof
-        // when a step-local condition can prevent its execution.
-        || nano.lines().any(|line| line.starts_with("        if:"))
+        || jobs.contains("continue-on-error:")
+        || !has_line(jobs, "    runs-on: ubuntu-24.04")
+        || !has_line(jobs, &format!("    if: {TRUST}"))
+        || !has_line(jobs, "    timeout-minutes: 5")
+        || !has_line(jobs, "    steps:")
+        || jobs.matches("    steps:").count() != 1
+        || jobs.lines().any(|line| line.starts_with("        if:"))
     {
-        return false;
-    }
-    let labels = "      labels: [self-hosted, linux, x64, em-ci, cx23, ci-nano, trusted-pr]";
-    if !has_line(nano, labels) {
         return false;
     }
     let checks = [
@@ -126,7 +104,6 @@ fn guard_contract(source: &str) -> bool {
         "          echo \"$JACTIONLINT_SHA256  $install_dir/$archive\" | sha256sum --check --status",
         "        run: jactionlint --profile correctness --no-online --shellcheck=\"\"",
         "        run: scripts/ci/no-bare-self-hosted.sh",
-        "        run: python3 scripts/ci/normalize-routed-rust-result.py --test",
     ];
     let paths = [
         ".github/workflows/**",
@@ -138,10 +115,10 @@ fn guard_contract(source: &str) -> bool {
         "**/action.yaml",
         "scripts/ci/no-bare-self-hosted.sh",
         "scripts/ci/check-source-guards.py",
-        "scripts/ci/normalize-routed-rust-result.py",
+        "xtask/tests/routed_draft_admission.rs",
         "xtask/tests/runner_guard_routing.rs",
     ];
-    checks.iter().all(|line| has_line(nano, line))
+    checks.iter().all(|line| has_line(jobs, line))
         && [pull_request, push]
             .iter()
             .all(|event| has_line(event, "    branches: [main]") && has_line(event, "    paths:"))
@@ -154,7 +131,7 @@ fn guard_contract(source: &str) -> bool {
 }
 
 #[test]
-fn swarm_guard_shares_the_governed_checks_without_waiting_for_nano() {
+fn hosted_guard_runs_all_governed_checks() {
     assert!(guard_contract(WORKFLOW));
 }
 
@@ -162,17 +139,9 @@ fn swarm_guard_shares_the_governed_checks_without_waiting_for_nano() {
 fn guard_contract_rejects_lost_checks_or_weakened_routes() {
     let mutations = [
         ("    runs-on: ubuntu-24.04", "    runs-on: self-hosted"),
-        (
-            "github.repository == 'EffortlessMetrics/shipper-swarm'",
-            "true",
-        ),
-        (
-            "github.repository != 'EffortlessMetrics/shipper-swarm'",
-            "true",
-        ),
         (TRUST, "true"),
         ("contents: read", "contents: write"),
-        ("    steps: *routing_guard_steps", "    steps: []"),
+        ("    steps:\n", "    steps: []\n"),
         ("    timeout-minutes: 5", "    timeout-minutes: 360"),
         ("JACTIONLINT_VERSION: 2.5.0", "JACTIONLINT_VERSION: latest"),
         ("sha256sum --check --status", "true"),
@@ -183,11 +152,7 @@ fn guard_contract_rejects_lost_checks_or_weakened_routes() {
         ("--profile correctness", "--profile default"),
         ("--no-online", "--online"),
         ("run: scripts/ci/no-bare-self-hosted.sh", "run: true"),
-        (
-            "normalize-routed-rust-result.py --test",
-            "normalize-routed-rust-result.py",
-        ),
-        ("em-ci, cx23, ci-nano, trusted-pr", "em-ci, cx23, ci-nano"),
+        ("    steps:\n", "    continue-on-error: true\n    steps:\n"),
     ];
     for (from, to) in mutations {
         assert!(WORKFLOW.contains(from), "mutation must change actual input");
@@ -201,7 +166,6 @@ fn guard_contract_rejects_disabled_proof_steps() {
     for run in [
         "        run: jactionlint --profile correctness --no-online --shellcheck=\"\"",
         "        run: scripts/ci/no-bare-self-hosted.sh",
-        "        run: python3 scripts/ci/normalize-routed-rust-result.py --test",
     ] {
         let from = format!("{run}\n");
         assert!(WORKFLOW.contains(from.as_str()));
@@ -218,7 +182,7 @@ fn guard_contract_rejects_paths_moved_between_events() {
     for path in [
         ".github/actionlint.yaml",
         "scripts/ci/check-source-guards.py",
-        "scripts/ci/normalize-routed-rust-result.py",
+        "xtask/tests/routed_draft_admission.rs",
         "xtask/tests/runner_guard_routing.rs",
     ] {
         let entry = format!("      - \"{path}\"");
@@ -257,13 +221,9 @@ fn guard_contract_rejects_changed_event_filters() {
     }
 }
 
-// Keep the original scoped jobs outside the swarm. Both routes must run
-// the same analysis, and only the pilot may tolerate analysis failure.
-fn shared_review_steps(workflow: &str, job: &str, anchor: &str, budget: u32) -> bool {
+// Only the advisory pilot can tolerate an analysis failure.
+fn review_steps(workflow: &str, job: &str, budget: u32) -> bool {
     let Some((header, jobs)) = workflow.split_once("\njobs:\n") else {
-        return false;
-    };
-    let Some((original, hosted)) = jobs.split_once(&format!("\n  {job}-hosted:\n")) else {
         return false;
     };
     let pilot = job == "ripr-pilot";
@@ -272,34 +232,16 @@ fn shared_review_steps(workflow: &str, job: &str, anchor: &str, budget: u32) -> 
     } else {
         "  contents: read"
     };
-    let (group, tier) = if pilot {
-        ("small", "cx43, rust-medium")
-    } else {
-        ("nano", "cx23, ci-nano")
-    };
     header.ends_with(&format!("\npermissions:\n{permissions}\n"))
         && !jobs.contains("\n    permissions:")
-        && original.starts_with(&format!("  {job}:\n"))
-        && has_line(original, &format!("      group: em-ci-{group}"))
-        && has_line(
-            original,
-            &format!("      labels: [self-hosted, linux, x64, em-ci, {tier}, trusted-pr]"),
-        )
-        && has_line(original, &format!("    steps: &{anchor}"))
-        && has_line(hosted, "    runs-on: ubuntu-24.04")
-        && has_line(hosted, &format!("    steps: *{anchor}"))
-        && [(original, "!="), (hosted, "==")]
-            .iter()
-            .all(|(route, op)| {
-                route.matches("    steps:").count() == 1
-                    && has_line(
-                        route,
-                        &format!("    if: github.repository {op} '{SWARM}' && ({TRUST})"),
-                    )
-                    && has_line(route, &format!("    timeout-minutes: {budget}"))
-                    && has_line(route, "    continue-on-error: true") == pilot
-            })
-        && !original
+        && jobs.starts_with(&format!("  {job}:\n"))
+        && has_line(jobs, "    steps:")
+        && jobs.matches("    steps:").count() == 1
+        && has_line(jobs, "    runs-on: ubuntu-24.04")
+        && has_line(jobs, &format!("    if: {TRUST}"))
+        && has_line(jobs, &format!("    timeout-minutes: {budget}"))
+        && has_line(jobs, "    continue-on-error: true") == pilot
+        && !jobs
             .lines()
             .any(|line| line.starts_with("        if:") && line != "        if: always()")
 }
@@ -308,18 +250,15 @@ fn shared_review_steps(workflow: &str, job: &str, anchor: &str, budget: u32) -> 
 fn trusted_review_routes_preserve_analysis_and_runner_scope() {
     let layers = include_str!("../../.github/workflows/architecture-guard.yml");
     let pilot = include_str!("../../.github/workflows/ripr.yml");
-    for (workflow, job, anchor, budget) in [
-        (layers, "layer-imports", "layer_steps", 5),
-        (pilot, "ripr-pilot", "ripr_steps", 30),
-    ] {
-        let valid = |source: &str| shared_review_steps(source, job, anchor, budget);
+    for (workflow, job, budget) in [(layers, "layer-imports", 5), (pilot, "ripr-pilot", 30)] {
+        let valid = |source: &str| review_steps(source, job, budget);
         assert!(valid(workflow));
         for (from, to) in [
             (TRUST, "true"),
             ("contents: read", "contents: write"),
             ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
-            ("steps: *", "steps: &"),
-            ("trusted-pr]", "untrusted]"),
+            ("    steps:\n", "    steps: []\n"),
+            ("timeout-minutes:", "budget:"),
             (
                 "actions/checkout@v7.0.1",
                 "actions/checkout@v7.0.1\n        if: false",

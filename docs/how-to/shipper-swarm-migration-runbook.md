@@ -7,13 +7,15 @@ Status: active-development cutover complete.
 publishing, release evidence, and signing credentials until that authority is
 explicitly moved.
 
-This runbook defines the recommended migration path from `EffortlessMetrics/shipper` to `EffortlessMetrics/shipper-swarm`.
+The repository setup and seed steps below document the completed cutover.
+For routine work, follow [swarm operation](../status/SWARM_OPERATION.md)
+and the [CI guide](../ci/test-evidence-lanes.md).
 
 ## Scope and operating constraints
 
 - **Source of truth during migration:** `EffortlessMetrics/shipper` remains the release authority until explicitly moved.
 - **Swarm repo shape:** create **public** `EffortlessMetrics/shipper-swarm` with default branch `main`.
-- **Trust boundary:** self-hosted runners execute only trusted same-repo PRs (or `workflow_dispatch`); fork PRs are denied by the normalized result unless a future policy PR restores a GitHub-hosted emergency path.
+- Run the required Rust producer only on trusted, ready same-repository PRs, main pushes, merge groups and manual dispatch. The required result refuses drafts and forks.
 - **Gate style:** branch protection should require only a **normalized result check** after proof sequence passes.
 - **Credential boundary:** do not place publish/signing credentials in `shipper-swarm` during initial migration.
 
@@ -28,31 +30,8 @@ This runbook defines the recommended migration path from `EffortlessMetrics/ship
 | Merge model | Squash merge only in swarm; sync back to `shipper` uses merge commits |
 | Required check | `Shipper Rust Small Result` only |
 | Release authority | Keep release/publish/signing in `shipper` initially |
-| CI routing | CPX42 → CX43 → CX53 → self-hosted tiny fallback |
-| Fork PR policy | Never run public fork PRs on self-hosted; deny by normalized result |
-
-## Why start as small/medium lane
-
-`shipper` is a Rust workspace with reliability and publishing logic, but it is not a heavy GPU/model workload. Start on a narrow Rust lane and expand only after measured need.
-
-Primary route:
-
-```text
-shipper rust-small:
-  CPX42 if idle
-  CX43 if idle
-  CX53 if idle
-  self-hosted tiny fallback otherwise
-```
-
-Fallback if CPX42 proves constrained in real runs:
-
-```text
-shipper rust-small:
-  CX43 if idle
-  CX53 if idle
-  self-hosted tiny fallback otherwise
-```
+| Development CI | GitHub-hosted runners. The required Rust producer uses Ubuntu 24.04. |
+| Fork PR policy | Review the changes before moving them to a trusted branch. The required result fails without a trusted build. |
 
 ## Phase 1 — Create and seed `shipper-swarm`
 
@@ -71,12 +50,9 @@ Configure `EffortlessMetrics/shipper-swarm` with:
 
 ### 2) Add minimum shared infrastructure
 
-Grant:
-
-- Runner group: `em-ci-small` (selected repositories includes `shipper-swarm`)
-- Secret: `EM_RUNNER_READ_TOKEN` (selected repositories includes `shipper-swarm`)
-
-Do **not** add yet:
+Enable GitHub Actions with read-only defaults. Development uses hosted
+runners and needs no runner group or inventory secret. Keep these credentials
+out of `shipper-swarm` throughout the cutover.
 
 - `CARGO_REGISTRY_TOKEN`
 - crates.io tokens
@@ -135,165 +111,42 @@ normal swarm PR merges and fast-forward `shipper-swarm/main` to `shipper/main`
 before continuing development. That restores the `0 N` ancestry shape without
 using orphan snapshots or squashing the sync commit.
 
-## Phase 2 — Add initial routed Rust lane
+## Phase 2 — Verify the required Rust check
 
-Add workflow:
+The [Rust workflow](../../.github/workflows/em-ci-routed-rust.yml) runs
+a single hosted producer. Confirm it verifies the active Rust and Cargo
+versions, then runs the [complete command list](../ci/test-evidence-lanes.md#required-pr-gate),
+including package verification in a fresh directory. The only required
+check is `Shipper Rust Small Result` from GitHub Actions. Leave the
+producer and other checks out of branch protection.
 
-- `.github/workflows/em-ci-routed-rust.yml`
+## Phase 3 — Check runner selection and evidence
 
-First normalized required check:
-
-- `Shipper Rust Small Result`
-
-Do **not** directly require conditional implementation jobs:
-
-- `Route Shipper Rust Small`
-- `Shipper Rust Small on CPX42`
-- `Shipper Rust Small on CX43`
-- `Shipper Rust Small on CX53`
-- `Shipper Rust Tiny Fallback`
-
-Current `shipper-swarm` policy runs the fallback lane on self-hosted capacity.
-Do not sync that 100% self-hosted policy into `EffortlessMetrics/shipper`
-without a separate release-authority decision.
-
-### Initial lane commands
+Run the source checks from the repository root.
 
 ```bash
-cargo check --workspace --locked --all-targets
-cargo nextest run --workspace --locked --all-targets --all-features --profile ci
-cargo test --workspace --locked --doc
-cargo run -p shipper -- --help
-cargo run -p shipper -- plan --help
-cargo run -p shipper -- preflight --help
+scripts/ci/no-bare-self-hosted.sh
+python3 scripts/ci/check-full-ci-hosted.py --test
+python3 scripts/ci/check-live-interruption-routing.py --test
+cargo test --locked -p xtask --test routed_draft_admission --test runner_guard_routing
 ```
 
-Avoid for first gate:
+Record the source commit, workflow run ID, selected jobs, conclusions and
+artifact names. The required result runs without a checkout and refuses
+any producer status other than success. The separate release workflow
+remains restricted to `EffortlessMetrics/shipper`.
 
-- real `cargo publish`
-- live crates.io credentialed actions
-- release packaging/signing
-- large matrix/fuzz/full coverage
-- network-dependent registry integration
+## Phase 4 — Verify branch protection
 
-## Phase 3 — Runner routing and observability
-
-### Router targets
-
-Emit one of:
-
-- `cpx42`
-- `cx43`
-- `cx53`
-- `github`
-
-### Per-run routing log fields
-
-```text
-repo=shipper-swarm
-workflow=em-ci-routed-rust
-run_id=${{ github.run_id }}
-router_target=cpx42|cx43|cx53|github
-router_reason=cpx42_idle|cx43_idle|cx53_idle|no_idle_runner|bot_pr_github_fallback|runner_token_missing|runner_token_unauthorized|runner_token_forbidden|runner_api_failed|parse_failed|fork_pr
-```
-
-### Routing policy
-
-- Trusted same-repo PR or `workflow_dispatch`:
-  - CPX42 if idle
-  - CX43 if idle
-  - CX53 if idle
-  - self-hosted tiny fallback
-- Fork PR:
-  - denied by normalized result; do not run fork code on self-hosted runners
-- Release/publish/signing:
-  - stays on source repo initially
-
-### CX53 execution shape
-
-```text
---cpus=14
---memory=28g
-CARGO_BUILD_JOBS=12
-
-CARGO_HOME=/mnt/ci-cache/cargo-home
-SCCACHE_DIR=/mnt/ci-cache/sccache
-SCCACHE_CACHE_SIZE=60G
-RUSTC_WRAPPER=/usr/local/cargo/bin/sccache
-CARGO_INCREMENTAL=0
-
-TMPDIR=/mnt/ci-scratch/tmp/${JOB_ID}
-CARGO_TARGET_DIR=/mnt/ci-scratch/target/${JOB_ID}
-```
-
-Disk guard checks:
-
-```text
-ci-disk-guard /mnt/ci-scratch 100
-ci-disk-guard /mnt/docker 20
-ci-disk-guard /mnt/ci-cache 20
-```
-
-## Phase 4 — Proof sequence before branch protection
-
-Run this sequence:
-
-1. PR that adds routed workflow passes.
-2. `workflow_dispatch` on `shipper-swarm/main` passes.
-3. Tiny same-repo PR passes.
-4. Force CPX42 route once.
-5. Force CX43 route once.
-6. Force CX53 overflow once.
-7. Saturate primary self-hosted routes and verify the self-hosted tiny fallback.
-8. Verify cleanup + disk reports healthy.
-
-Expected result behavior:
-
-- Exactly one implementation lane runs per attempt.
-- Normalized `Shipper Rust Small Result` succeeds in all routing paths.
-
-Then enable branch protection for `main` requiring only:
-
-- `Shipper Rust Small Result`
+1. Confirm a trusted ready PR runs both Rust jobs and the policy job.
+2. Verify the exact source and selected commands, including the nonzero
+   outcome on a skipped, failed or cancelled producer in the regression tests.
+3. Check the protected context and its GitHub Actions provider on `main`.
+   A manual workflow run alone cannot establish a PR result.
+4. Verify the post-merge Rust, policy and audit jobs. For a reviewed runner
+   change, use the [manual full suite](../ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr).
 
 ## Phase 5 — Cut over active development
-
-Recommended cutover order:
-
-1. Announce source freeze for new `shipper` dev.
-2. Final fetch `shipper/main`.
-3. Re-seed/fast-sync `shipper-swarm/main`.
-4. Run routed Rust workflow on `main`.
-5. Open tiny same-repo PR to `shipper-swarm`.
-6. Confirm normalized result check success.
-7. Enable branch protection.
-8. Cut over runner access to `shipper-swarm`.
-9. Keep source repo as release authority until deliberate migration.
-
-Runner cutover depends on how the current machines are registered:
-
-- If runners are organization-scoped and controlled by a runner group, do not
-  reinstall them. Add `EffortlessMetrics/shipper-swarm` to the selected
-  repositories for the runner group and verify a routed job is picked up.
-- If runners are repository-scoped to `EffortlessMetrics/shipper`, stop the
-  runner service, deregister it from the source repo, register it against
-  `EffortlessMetrics/shipper-swarm`, and restart the service.
-
-For each self-hosted runner that should serve the swarm repo, keep the routing
-labels stable:
-
-```text
-self-hosted
-Linux
-X64
-em-ci
-rust-small
-trusted-pr
-cpx42 | cx43 | cx53
-```
-
-After cutover, confirm each runner appears online and idle for
-`EffortlessMetrics/shipper-swarm` before enabling branch protection.
 
 Operator instruction to contributors:
 
@@ -305,11 +158,8 @@ Operator instruction to contributors:
 - Do not add publish/signing credentials.
 - Do not run real publish flows in swarm PR CI.
 
-Dependabot maintenance PRs stay in the swarm queue like any other PR. Because
-bot-authored runs do not receive the runner-read secret, the router
-automatically selects the secret-free GitHub-hosted Rust-small lane with
-`router_reason=bot_pr_github_fallback` and `fallback_allowed=true`. Do not
-broaden secret access or move release credentials into `shipper-swarm`.
+Dependabot uses the same trusted PR checks as human-authored changes.
+It needs no additional access to secrets.
 
 Use a maintainer refresh only when the normalized gate actually fails or the
 candidate requires a repair:
@@ -328,53 +178,15 @@ If the same bump also opens in `EffortlessMetrics/shipper`, close the source
 repo PR as duplicate maintenance work. Accepted dependency updates flow back to
 the release-authority repo through the normal non-squash swarm sync.
 
-## Phase 6 — Add additional lanes after burn-in
+## Additional checks after cutover
 
-After 3–5 clean PRs:
+Use the [workflow inventory](../ci/test-evidence-lanes.md#workflow-inventory)
+for path filters, label selection and full CI schedules. Only the release
+repository performs real publication.
 
-| Lane | Route | Purpose |
-|---|---|---|
-| `Shipper Rust Small Result` | CPX42 → CX43 → CX53 → self-hosted tiny fallback | Required base gate |
-| `Shipper Integration Result` | CX53 → CX43 → self-hosted tiny fallback | Fake registry, receipts, resume/reconcile |
-| `Shipper Coverage Lite` | Self-hosted/manual | Non-required initially |
-| `Shipper Fuzz Smoke` | Self-hosted/manual | Non-required initially |
-| `Shipper Release Dry Run` | Source repo/manual only | No publish credentials in swarm |
-| Real release/publish | Keep on `shipper` initially | Deliberate later migration |
+## Historical cutover evidence
 
-## Immediate checklist
-
-- [x] Create `EffortlessMetrics/shipper-swarm` as public.
-- [x] Enable squash merge + auto-merge + delete branch on merge.
-- [x] Add repo to `em-ci-small` selected repositories.
-- [x] Add repo to `EM_RUNNER_READ_TOKEN` selected repositories.
-- [x] Do **not** add crates.io/release/signing secrets.
-- [x] Seed `shipper-swarm/main` from `shipper/main`.
-- [x] Add `.github/workflows/em-ci-routed-rust.yml`.
-- [x] Route small lane CPX42 → CX43 → CX53 → self-hosted tiny fallback.
-- [x] Guard self-hosted jobs to trusted same-repo work only.
-- [x] Include a tiny fallback lane. Current policy routes it to self-hosted capacity.
-- [x] Add normalized `Shipper Rust Small Result` job.
-- [x] Run `workflow_dispatch` on `main`.
-- [x] Open tiny same-repo PR.
-- [x] Force fallback-path proof cases.
-- [x] Enable branch protection requiring only normalized result.
-- [x] Cut runner access over to `shipper-swarm` and verify routed job pickup.
-- [x] Move active development to side-by-side `shipper-swarm` clones.
-
-Proof notes:
-
-- PR #2 added the routed Rust small lane.
-- PR #3 proved same-repo PR flow through the normalized result check.
-- Earlier forced `workflow_dispatch` proof runs covered `cx43`, `cpx42`, `cx53`, and
-  the pre-100%-self-hosted GitHub-hosted fallback.
-- PR #31 moved the route to CPX42-first and proved the selected CPX42 lane with
-  `Routed Rust Small` run `26244152934`; `Shipper Rust Small on CPX42` and the
-  normalized `Shipper Rust Small Result` both passed.
-- PR #22 and PR #17 repeated CPX42 proof on normal same-repo refactor PRs with
-  `Routed Rust Small` runs `26252949412` and `26256205458`.
-- PR #24 proved the pre-100%-self-hosted GitHub-hosted fallback implementation
-  lane with `Routed Rust Small` run `26247605774`.
-- Earlier saturation proof occupied all self-hosted routes and verified
-  auto-routing to GitHub-hosted with `router_reason=no_idle_runner`. Current
-  policy no longer treats that as a swarm fallback target.
-- Branch protection for `main` requires only `Shipper Rust Small Result`.
+PRs #2 and #3 established the required result and the same-repository PR
+flow. PRs #17, #22, #24 and #31 exercised an older system that chose from
+private runner groups and a fallback. Those runs document the migration.
+Current development uses GitHub-hosted runners directly.

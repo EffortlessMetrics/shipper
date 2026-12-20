@@ -242,10 +242,10 @@ Feature files in `features/`:
 - `preflight_checks.feature` — preflight verification scenarios
 - `parallel_levels.feature` — parallel level grouping
 
-The routed workspace nextest command includes the BDD integration binaries.
+The required workspace nextest command includes the BDD integration binaries.
 The broader [CI workflow](../.github/workflows/ci.yml) also has a dedicated `bdd`
-job for `bdd_publish`, `bdd_resume`, and `e2e_rehearse`. Its explicit manual
-hosted route reuses those steps. Earlier RCs ran a feature-flag matrix toggling
+job for `bdd_publish`, `bdd_resume`, and `e2e_rehearse`. It runs weekly and on manual
+dispatch. Earlier RCs ran a feature-flag matrix toggling
 `micro-*` backends; both the flags and that matrix were removed during decrating.
 
 On Linux, `e2e_rehearse` includes a [process interruption and recovery
@@ -270,7 +270,7 @@ PROPTEST_CASES=1000 cargo test -p shipper-core --lib property_tests
 
 This filter does not select property tests in other modules or crates; the
 workspace commands above include them. The
-[routed PR workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
+[required PR workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
 nextest step in [broad CI](../.github/workflows/ci.yml) set `PROPTEST_CASES=16`
 and `PROPTEST_MAX_SHRINK_ITERS=1000`. Broad CI's separate
 `crypto-proptests-heavy` job sets `PROPTEST_CASES=256` only for
@@ -565,25 +565,21 @@ map and manual dispatch procedure.
 
 | Lane and source | Trigger and runner | Configured proof |
 |---|---|---|
-| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Same-repository PRs, main pushes, merge groups, and manual dispatch; selected Linux self-hosted route or Ubuntu hosted fallback | Format, workspace check/Clippy, `cargo nextest run --workspace --locked --all-targets --all-features --profile ci`, workspace doc tests, `cargo package --workspace --locked --exclude xtask`, and CLI help smoke. The normalized result is `Shipper Rust Small Result`. |
-| [Broad CI](../.github/workflows/ci.yml) | Main pushes, manual dispatch, and Sunday 03:00 UTC; Linux self-hosted by default | Workspace nextest and doc tests, lint, policy, MSRV, security, docs, install smoke, BDD/recovery scenarios, and the target check. Ordinary nextest sets `PROPTEST_CASES=16`. |
-| Broad CI manual hosted route | Explicit `workflow_dispatch` with `runner_route=github-hosted` in `shipper-swarm`; Ubuntu 24.04 | Reuses all twelve broad-CI job step sets, including heavy crypto, fuzz smoke, and release-profile compilation. It is separate from the routed PR fallback. |
-| Broad CI heavy crypto | Main pushes, manual dispatch, and the weekly schedule | `shipper-encrypt` only, with `PROPTEST_CASES=256`. |
+| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Trusted ready PRs, main pushes, merge groups and manual dispatch | GitHub-hosted Ubuntu 24.04 with Rust 1.95.0. Runs fmt, workspace check, Clippy, locked workspace nextest with all targets and features, doc tests, package verification and CLI help. `Shipper Rust Small Result` requires a successful producer. |
+| [CI](../.github/workflows/ci.yml) on PRs and main | Trusted ready PRs to main and main pushes | Seven blocking policy checks and advisory doc contracts. Main also runs `cargo audit`. |
+| [Full CI](ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr) | Sunday 01:17 UTC or manual dispatch | Twelve hosted jobs cover lint, nextest and doc tests, MSRV, policy, audit, documentation, install smoke, BDD, the Linux target, fuzz smoke, a release-profile build and 256-case crypto tests for `shipper-encrypt`. |
 
-The hosted broad route was added by merged
-[PR #373](https://github.com/EffortlessMetrics/shipper-swarm/pull/373).
-[Issue #370](https://github.com/EffortlessMetrics/shipper-swarm/issues/370)
-tracks self-hosted execution availability. Neither route configuration nor a
-past successful dispatch proves that a new candidate has completed broad CI.
+Check the run's source SHA, individual jobs and artifacts before attributing
+full CI to a candidate. The ordinary push jobs cover a smaller scope.
 
 ### Fuzz and mutation scope
 
 | Source | Trigger | Configured proof |
 |---|---|---|
-| `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Main pushes and manual dispatch; skipped by the weekly schedule | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. `ci.yml` has no PR trigger. |
+| `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Weekly or manual dispatch | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. |
 | `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Path-filtered PRs/main pushes, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
-| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly at 03:00 UTC and manual dispatch only | Default 300-second budget for each of six targets: `load_state`, `resolve_token`, `encrypt_decrypt`, `retry_strategy`, `types_serialization`, and `redact_output`. Manual `targets=all` selects this six-target set; explicit target names select a different set. |
-| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC or manual dispatch; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files. |
+| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly at 03:00 UTC and manual dispatch only | Up to three targets run concurrently. The six default targets each get 300 seconds and include `load_state`, `resolve_token`, `encrypt_decrypt`, `retry_strategy`, `types_serialization`, and `redact_output`. Manual `targets=all` selects this six-target set; explicit target names select a different set. |
+| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC or manual dispatch; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files and ignores unrelated label applications. |
 
 ### Platform and release-build limits
 
@@ -594,8 +590,7 @@ tests or supply a Windows/macOS compile matrix. A cross-target compile check,
 when configured, would still be distinct from runtime tests on that platform.
 
 Broad CI's `release-build` runs `cargo build --release` for the default members
-on main pushes and manual dispatch, and uploads the Linux CLI artifact. It is
-skipped on the weekly schedule. The release authority's separate
+on weekly and manual runs, then uploads the Linux CLI artifact. The release authority's separate
 [`release.yml`](../.github/workflows/release.yml) configures native Linux,
 macOS (x86_64 and aarch64), and Windows binary builds plus packaged-executable
 smoke proof. Those jobs do not run a workspace test matrix on all those systems.

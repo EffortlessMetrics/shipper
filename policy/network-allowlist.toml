@@ -34,7 +34,7 @@ allowed_endpoints = [
   "cli.codecov.io",
 ]
 owner = "release/ci"
-reason = "GitHub hosts actions, runner metadata and build tools. Rust and crates.io hosts supply toolchains and dependencies. Coverage can upload to Codecov when the report and token are available. Review indirect action traffic separately."
+reason = "GitHub hosts actions, artifacts and build tools. Rust and crates.io hosts supply toolchains and dependencies. Coverage can upload to Codecov when the report and token are available. Review indirect action traffic separately."
 created = "2026-05-11"
 review_after = "2027-03-20"
 

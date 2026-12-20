@@ -15,7 +15,7 @@ status = "active"
 
 # ─── ci ─────────────────────────────────────────────────────────────────────
 #
-# Includes runner maintenance, lint, test, install and evidence jobs.
+# Includes hosted lint, test, install and evidence jobs.
 
 [[profile]]
 name = "ci"
@@ -32,14 +32,10 @@ allowed_processes = [
   "python3",
   "curl",
   "sha256sum",
-  "ci-disk-guard",
-  "df",
-  "sccache",
-  "rm",
   "tar",
 ]
 owner = "release/ci"
-reason = "Cargo builds, verifies packages, runs tests and invokes nextest, audit, coverage, mutation and fuzz tools. The install smoke runs the local Shipper binary. Python checks routing, source rules and reports. Runner tasks handle cache cleanup, disk checks and the verified jactionlint download."
+reason = "Cargo builds, verifies packages, runs tests and invokes nextest, audit, coverage, mutation and fuzz tools. The install smoke runs the local Shipper binary. Python checks routing, source rules and reports. The workflow guard downloads jactionlint and verifies its checksum before use."
 created = "2026-05-11"
 review_after = "2027-03-20"
 

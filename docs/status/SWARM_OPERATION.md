@@ -197,55 +197,31 @@ bump opens in `EffortlessMetrics/shipper`, close the source-repo PR as duplicate
 maintenance work and let the accepted swarm commit flow back through the normal
 non-squash source sync.
 
-Factory Droid is retired, so bot-authored and human-authored PRs use the same
-current substantive-review requirement, satisfied through Codex, Claude, or a
-human reviewer. The required Rust gate evaluates bot diffs through its explicit
-GitHub-hosted fallback. When a
-maintainer-authored refresh is needed, use the procedure in
-[`docs/ci/test-evidence-lanes.md`](../ci/test-evidence-lanes.md) and
-[`docs/how-to/shipper-swarm-migration-runbook.md`](../how-to/shipper-swarm-migration-runbook.md):
-inspect the diff, run focused validation, push a maintainer-authored refresh or
-trusted same-repo branch, and require the normal `Shipper Rust Small Result`
-before merge.
-
-For human PRs, GitHub-hosted fallback is an explicit manual proof action, not a
-label-triggered refresh. Use the `workflow_dispatch` input `force_route=github`
-when self-hosted capacity is unavailable or a cancelled self-hosted lane needs
-to be replayed. The required workflow remains restricted to code-changing pull
-request events so a label update cannot cancel the synchronize run whose result
-branch-protection check is authoritative.
+Human and bot PRs need a current substantive review through Codex, Claude
+or a human reviewer. Both use the same GitHub-hosted Rust checks.
+For a failed dependency bump, inspect the change, run focused validation
+and push a repair only when needed. Keep release credentials out of swarm.
 
 ## CI and Branch Protection
 
-`shipper-swarm/main` requires only the normalized result check:
+`shipper-swarm/main` requires **Shipper Rust Small Result** from GitHub
+Actions. The [Rust workflow](../../.github/workflows/em-ci-routed-rust.yml)
+runs one producer on GitHub-hosted Ubuntu 24.04. The result job always
+runs, has no checkout and accepts only a successful producer. Drafts and
+forks cannot qualify. Mark a same-repository PR ready for review to start
+a fresh run on the same commit.
 
-```text
-Shipper Rust Small Result
-```
+The [CI guide](../ci/test-evidence-lanes.md) lists triggers, local checks
+and evidence requirements. A trusted ready PR runs policy checks. A main
+push runs policy and Cargo Audit alongside the Rust workflow. Full CI runs
+weekly and on demand. For a reviewed source, run
+`gh workflow run ci.yml --repo EffortlessMetrics/shipper-swarm --ref "$reviewed_branch"`
+and verify all twelve jobs on the expected SHA.
 
-Do not require route-specific implementation jobs directly. Only one of those
-jobs is expected to run on each attempt.
-
-Current routed Rust-small proof:
-
-- Branch protection requires only `Shipper Rust Small Result`; do not require
-  route-specific implementation jobs because exactly one route should run per
-  attempt.
-- Current same-repo `CPX42` routing proof passed on PR #117 with
-  `Routed Rust Small` run `26413038913`; the `CPX42` implementation job and
-  normalized `Shipper Rust Small Result` both succeeded.
-- Forced route proof before the 100% self-hosted sweep passed for `CX43` with
-  `workflow_dispatch` run `26355258014` and for `CX53` with
-  `workflow_dispatch` run `26356173639`.
-- Current self-hosted fallback proof passed on post-merge `main` run
-  `26413498807`; `Shipper Rust Tiny Fallback (routed to self-hosted)` and the
-  normalized `Shipper Rust Small Result` both succeeded.
-- The router and normalized-result bootstrap jobs run on GitHub-hosted
-  infrastructure so an empty self-hosted pool can be detected. Selected Rust
-  execution lanes remain self-hosted when available; the explicit fallback
-  lane is GitHub-hosted and runs the full Rust-small command list. Do not sync
-  this swarm routing policy to `EffortlessMetrics/shipper` until the
-  release-authority runner and credential boundaries are explicitly decided.
+The old dispatch arguments `force_route=github` for Rust and
+`runner_route=github-hosted` for CI remain optional. No organization runner
+token, pool query or runner group is needed. Release workflows and
+credentials remain under the separate release authority.
 
 ## Credential Boundary
 
