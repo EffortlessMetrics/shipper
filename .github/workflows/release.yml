@@ -89,9 +89,7 @@ jobs:
     if: >-
       github.repository == 'EffortlessMetrics/shipper' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: read
@@ -417,9 +415,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -522,9 +518,7 @@ jobs:
       github.repository == 'EffortlessMetrics/shipper' &&
       github.event_name == 'push' &&
       needs.release-identity-gate.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     needs: [release-identity-gate]
     permissions:
       contents: read
@@ -563,9 +557,7 @@ jobs:
       github.repository == 'EffortlessMetrics/shipper' &&
       github.event_name == 'push' &&
       needs.release-identity-gate.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     needs: [release-identity-gate]
     permissions:
       contents: read
@@ -609,9 +601,7 @@ jobs:
       needs.release-identity-gate.result == 'success' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'binaries'))
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     needs: [release-identity-gate]
     permissions:
       contents: read
@@ -736,9 +726,7 @@ jobs:
       needs.release-proof-gate.result == 'success' &&
       needs.msrv-gate.result == 'success' &&
       needs.policy-gate.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     needs: [release-identity-gate, build-binaries, verify-binaries, release-proof-gate, msrv-gate, policy-gate]
     concurrency:
       group: shipper-crates-io-publication
@@ -1158,9 +1146,7 @@ jobs:
       needs.verify-binaries.result == 'success' &&
       needs.verify-binaries.outputs.reviewed_artifact_id != '' &&
       needs.publish-crates-io.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     needs: [release-identity-gate, build-binaries, verify-binaries, publish-crates-io]
     env: *binary_approval
     permissions:
@@ -1239,9 +1225,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.mode == 'rehearse' &&
       needs.release-identity-gate.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     # Bind to the `release` environment so the OIDC token minted here is
     # scoped identically to the production `publish-crates-io` job's.
     # Without this, rehearsal would validate only the mint *mechanism*
@@ -1483,9 +1467,7 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.event.inputs.mode == 'resume' &&
       needs.release-identity-gate.result == 'success'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     concurrency:
       group: shipper-crates-io-publication
       cancel-in-progress: false
