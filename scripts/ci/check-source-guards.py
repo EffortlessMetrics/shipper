@@ -34,13 +34,9 @@ def declaration_line(line):
 
 
 def runner_problems(name, text):
-    """Keep development off private pools, including scoped and matrix routes.
-
-    Release jobs belong to the separate release authority. Retain the scoped
-    group requirement there and check the repository guard on each job.
-    """
+    """Require hosted runners everywhere and the authority guard on release jobs."""
     release = name == "release.yml"
-    native = name == "native-candidate.yml"
+    native = release or name == "native-candidate.yml"
     lines = [declaration_line(line) for line in text.splitlines()]
     job_start = 0
     runners = set()
@@ -62,13 +58,6 @@ def runner_problems(name, text):
             guard = "    if: >-\n      github.repository == 'EffortlessMetrics/shipper' &&\n"
             if guard not in "\n".join(lines[job_start:index]):
                 yield index + 1, "release job missing release-authority guard"
-            if line == "    runs-on:":
-                if lines[index + 1:index + 3] != [
-                    "      group: em-ci-small",
-                    "      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]",
-                ]:
-                    yield index + 1, "unscoped release runner"
-                continue
 
         # Only the two native build matrices may select a runner indirectly.
         if FLOW_MAP.match(line) and FLOW_RUNS_ON.search(line):
@@ -78,16 +67,16 @@ def runner_problems(name, text):
         if key and key[1] == "runs-on":
             if line == "    runs-on: ubuntu-24.04":
                 continue
-            if (native or release) and line == "    runs-on: ${{ matrix.runner }}":
+            if native and line == "    runs-on: ${{ matrix.runner }}":
                 continue
             yield index + 1, "expected a GitHub-hosted runner"
         elif key and matrix_indent is not None:
             value = line.removeprefix("            runner: ")
-            if (native or release) and value in NATIVE_RUNNERS:
+            if native and value in NATIVE_RUNNERS:
                 runners.add(value)
             else:
                 yield index + 1, "unapproved matrix runner"
-        elif matrix_indent is not None and not release:
+        elif matrix_indent is not None:
             # Also catch literal matrix label lists before a job consumes them.
             labels = re.match(r"""^\s*(?:-\s+)?["']?labels["']?\s*:\s*(.*)""", line)
             if labels:
@@ -98,7 +87,7 @@ def runner_problems(name, text):
             else:
                 continue
             if re.search(r"(?<![\w-])self-hosted(?![\w-])", value, re.I):
-                yield index + 1, "self-hosted capacity is not a development route"
+                yield index + 1, "matrix labels must use GitHub-hosted runners"
     if native and runners != NATIVE_RUNNERS:
         yield 1, "incomplete native runner matrix"
 
@@ -181,15 +170,21 @@ def test():
         guard = "    if: >-\n      github.repository == 'EffortlessMetrics/shipper' &&\n      true\n"
         scoped = ("    runs-on:\n      group: em-ci-small\n"
                   "      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]\n")
-        valid = "jobs:\n  release:\n" + guard + scoped
+        linux = "    runs-on: ubuntu-24.04\n"
+        valid = ("jobs:\n  release:\n" + guard + linux + "  build-binaries:\n" + guard
+                 + "    runs-on: ${{ matrix.runner }}\n    strategy:\n      matrix:\n        include:\n"
+                 + "".join(f"          - target: {image}\n            runner: {image}\n"
+                           for image in sorted(NATIVE_RUNNERS)))
         if list(runner_problems("release.yml", valid)):
-            raise AssertionError("release-only scoped route")
+            raise AssertionError("guarded hosted release jobs")
         for name, changed in [
             ("ci.yml", valid),
-            ("release.yml", valid + "  other:\n" + scoped),
-            ("release.yml", valid.replace("em-ci-small", "other")),
+            ("release.yml", valid + "  other:\n" + linux),
+            ("release.yml", valid.replace(linux, scoped)),
+            ("release.yml", valid.replace(linux, "    runs-on: self-hosted\n")),
             ("release.yml", valid.replace("EffortlessMetrics/shipper", "EffortlessMetrics/shipper-swarm")),
-            ("release.yml", valid.replace(scoped, "    runs-on: self-hosted\n")),
+            ("release.yml", valid.replace("runner: macos-15-intel", "runner: macos-15")),
+            ("release.yml", valid + "        labels: [self-hosted, linux, x64]\n"),
             ("native-candidate.yml", "      matrix:\n            runner: ${{ inputs.host }}"),
         ]:
             if not list(runner_problems(name, changed)):
