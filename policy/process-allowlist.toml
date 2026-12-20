@@ -4,9 +4,9 @@
 # under that policy. Workflows in policy/workflow-allowlist.toml reference one
 # of these profiles via `process_policy = "..."`.
 #
-# These lists are intentionally honest first-pass receipts: they cover what is
-# actually invoked today. PR 8 (#207) adds the checker that scans workflows
-# for command usage and reconciles against these profiles.
+# The static scan recognizes selected commands in run blocks. Review
+# invoked scripts, Cargo subcommands and action implementations separately.
+# See docs/policy/2026-12-20-allowlist-review.md.
 
 schema_version = "1.0"
 policy = "process-allowlist"
@@ -15,9 +15,7 @@ status = "active"
 
 # ─── ci ─────────────────────────────────────────────────────────────────────
 #
-# Default CI profile: build, lint, test the Rust workspace. Also covers
-# coverage, architecture-guard, fuzz (nightly variant of cargo), and mutation
-# (cargo-mutants installs via taiki-e/install-action).
+# Includes runner maintenance, lint, test, install and evidence jobs.
 
 [[profile]]
 name = "ci"
@@ -41,16 +39,14 @@ allowed_processes = [
   "tar",
 ]
 owner = "release/ci"
-reason = "CI compiles, lints, tests, fuzzes, and measures coverage, and smoke-tests the supported `cargo install --path crates/shipper --locked` facade path. Tools (cargo-fuzz, cargo-mutants, cargo-llvm-cov, cargo-nextest) are installed via taiki-e/install-action. `shipper` is the locally installed facade binary used only by the install-smoke job. `curl`, `sha256sum`, `tar`, `mkdir`, `rm`, `df`, `ci-disk-guard`, and `sccache` support self-hosted runner scratch/cache cleanup and diagnostics; `python3` is used for small helper scripts."
+reason = "Cargo builds, verifies packages, runs tests and invokes nextest, audit, coverage, mutation and fuzz tools. The install smoke runs the local Shipper binary. Python checks routing, source rules and reports. Runner tasks handle cache cleanup, disk checks and the verified jactionlint download."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── release ────────────────────────────────────────────────────────────────
 #
-# Release workflow: builds shipper, runs it as a CLI, attempts Trusted
-# Publishing, records auth evidence, uses the configured fallback secret until
-# Trusted Publishing default proof exists, produces signed/checksummed binary
-# artifacts, and creates the GitHub release.
+# The release profile describes command families in the guarded workflow.
+# The workflow and protected environment control whether it may run.
 
 [[profile]]
 name = "release"
@@ -70,9 +66,9 @@ allowed_processes = [
   "python",
 ]
 owner = "release/ci"
-reason = "Release workflow validates approved tag/source/tree identity with git and gh, dogfoods shipper itself, installs the supported facade path with `cargo install --path crates/shipper --locked`, verifies exact public versions through the crates.io API or sparse index with curl and jq, packages and independently verifies release binaries with tar, sha256sum or shasum, and jq, uses Python to extract and execute each native archive and validate its retained proof, creates the GitHub release with gh, attempts Trusted Publishing via OIDC, records auth evidence, and uses the configured fallback secret only when that posture is approved."
+reason = "Git and gh read source and artifact identity. Cargo builds, tests and installs the facade. Shipper handles publishing and recovery. Curl and jq check registry visibility. Archive, checksum and Python tools verify binaries. The release action creates the GitHub release."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 
 [[profile]]

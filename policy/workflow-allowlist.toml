@@ -1,6 +1,6 @@
 # Workflow allowlist.
 #
-# Every `.github/workflows/*.yml` file must appear here explicitly. No
+# Every `.yml` or `.yaml` workflow must appear here explicitly. No
 # `.github/**` wildcard. Each workflow declares the process and network
 # policies it operates under (see policy/process-allowlist.toml and
 # policy/network-allowlist.toml).
@@ -16,91 +16,91 @@ status = "active"
 path = ".github/workflows/ci.yml"
 kind = "ci"
 owner = "release/ci"
-reason = "Broad full-CI workflow for pushes to main, manual dispatch, and weekly scheduled evidence: fmt, clippy, build matrix, nextest matrix, MSRV check, security audit, docs, BDD, fuzz smoke, heavy crypto proptests, and push/dispatch release build. Explicit manual github-hosted selection in shipper-swarm runs the same twelve proof jobs through shared step anchors on ephemeral Ubuntu runners; default push, schedule, and dispatch retain scoped self-hosted routing. Not the default PR gate."
+reason = "Broad build, lint, policy, test, install, MSRV, audit, documentation, fuzz and platform checks on main, weekly and manual runs. The swarm manual hosted option mirrors twelve jobs. The required PR result comes from the routed Rust workflow."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/coverage.yml"
 kind = "ci"
 owner = "release/ci"
-reason = "Advisory cargo-llvm-cov evidence on main, independent dispatch, or same-repository code-changing PR events carrying coverage/full-ci; label-only events do not launch coverage."
+reason = "Collect Rust coverage on relevant main pushes, manual dispatch or eligible code-changing PR events with coverage or full-ci. Label changes alone do not start a run. Codecov upload needs the report and token."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/architecture-guard.yml"
 kind = "ci"
 owner = "rust/architecture"
-reason = "Enforces the plan/state/runtime/ops/engine layering rules documented in crate CLAUDE.md files."
+reason = "Checks for bare self-hosted runner routes and forbidden imports in ops, runtime, state and plan using the source guard fixtures and tracked Rust sources."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/runner-routing-guard.yml"
 kind = "ci"
 owner = "release/ci"
-reason = "Blocks bare or unscoped self-hosted runner declarations in workflow changes and keeps runner routing inside the approved label policy."
+reason = "Verifies the jactionlint download, checks workflow syntax and runner labels, runs the bare-runner guard and tests routed-result normalization. Swarm uses the hosted variant."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-07-12"
-review_after = "2026-10-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/fuzz.yml"
 kind = "ci_scheduled"
 owner = "fuzz/tests"
-reason = "Compiles every declared fuzz target on relevant pull requests and main pushes using GitHub-hosted infrastructure, then runs the bounded nightly or manually selected cargo-fuzz campaign on approved self-hosted runners. Extended fuzzing remains out of the default pull-request critical path."
+reason = "Check every fuzz binary on hosted infrastructure for relevant changes. Scheduled and manual campaigns run bounded targets on scoped self-hosted infrastructure and retain crash artifacts."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/mutation.yml"
 kind = "ci_scheduled"
 owner = "rust/tests"
-reason = "Scheduled mutation evidence plus a same-repository maintainer-label opt-in PR job scoped to changed files; mutation/full-ci label application can launch the advisory PR job."
+reason = "Scheduled and manual mutation runs plus an advisory same-repository PR lane scoped to changed files. Applying the mutation or full-ci label can start the PR job."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/ripr.yml"
 kind = "ci_advisory"
 owner = "rust/tests"
-reason = "Advisory PR lane: external EffortlessMetrics/ripr CLI for static mutation-exposure analysis. Never required; continue-on-error. See #182 and docs/ci/ripr.md."
+reason = "Advisory repository analysis on eligible pull requests or manual dispatch. The pinned ripr pilot checks both projections against the native report and uploads evidence. Swarm uses the hosted variant."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-12"
-review_after = "2026-08-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/live-runner-interruption-rehearsal.yml"
 kind = "release_rehearsal"
 owner = "release/ci"
-reason = "Dedicated live-runner interruption proof: creates an interrupted .shipper artifact in one GitHub job, downloads it in a second job, resumes with fake Cargo and a mock registry, and uploads the resumed evidence packet. Swarm automatically runs the same shared steps on ephemeral Ubuntu jobs with isolated caches and bounded runtime; other repositories retain the scoped self-hosted route. Same-repository PR guards remain mandatory."
+reason = "Exercise interruption and resume across jobs with fake Cargo and a mock registry. The second job consumes the interrupted state artifact. Swarm uses hosted jobs with isolated caches. Fork PRs are excluded."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-18"
-review_after = "2026-12-08"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/em-ci-routed-rust.yml"
 kind = "required_ci"
 owner = "release/ci"
-reason = "shipper-swarm required PR gate. Routes trusted same-repo swarm work across CPX42, CX43, then CX53; fork/untrusted PRs and router failures are denied by the normalized result unless an operator explicitly allows the self-hosted tiny fallback lane. Do not infer EffortlessMetrics/shipper release-authority behavior from this swarm routing policy. Branch protection requires only the normalized Shipper Rust Small Result job."
+reason = "Required Shipper Rust Small Result in shipper-swarm. Automatic routing looks for an idle CX43, CPX42, then CX53. The hosted producer covers eligible bot, no-capacity and degraded routing cases. The normalizer checks the selected result and rejects untrusted PRs."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-20"
-review_after = "2026-08-20"
+review_after = "2027-03-20"
 
 # ─── Release workflow (high risk: secrets, Trusted Publishing, registry) ────
 
@@ -108,12 +108,12 @@ review_after = "2026-08-20"
 path = ".github/workflows/release.yml"
 kind = "release"
 owner = "release/ci"
-reason = "Primary release workflow. The release-identity gate consumes the protected approved version/SHA/tree/record handoff, validates tag/version/changelog/reviewed notes/package graph, and emits sanitized evidence before any release job. The workflow defaults to contents: read; job-local OIDC is limited to publish/rehearse/resume, contents: write is limited to GitHub Release creation, publication requires the exact-source gate plus all four binaries, exact public versions, and install smoke. Jobs are repository-guarded so the synced workflow is inert in EffortlessMetrics/shipper-swarm; release authority remains EffortlessMetrics/shipper."
+reason = "Runs only in EffortlessMetrics/shipper. Validate the approved identity, package graph, policy and native artifacts before publication. OIDC is scoped to publish, rehearse and resume. Only create-release can write repository contents. Review each guard and environment independently."
 process_policy = "release"
 network_policy = "release"
 required_repository_guard = "EffortlessMetrics/shipper"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── Dependabot configuration (not a workflow, but governs the bot itself) ──
 
@@ -121,11 +121,11 @@ review_after = "2026-11-12"
 path = ".github/dependabot.yml"
 kind = "dependabot_config"
 owner = "release/ci"
-reason = "Dependabot configuration for cargo and github-actions ecosystems."
+reason = "Schedules Cargo and GitHub Actions dependency updates. This configuration is catalogued separately from executable workflows."
 process_policy = "ci"
 network_policy = "ci"
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[workflow]]
 path = ".github/workflows/cross-run-recovery-rehearsal.yml"

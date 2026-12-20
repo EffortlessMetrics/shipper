@@ -64,6 +64,47 @@ workflow definitions and leaves GitHub labels unchanged.
   orphan profiles where applicable. Use `--mode blocking-strict` on an
   individual allowlist check to investigate these locally.
 
+## Review due entries
+
+Start with `cargo xtask policy-report`. Inspect the individual JSON or
+Markdown reports for `stale` entries. A review becomes overdue on the UTC
+day **after** `review_after`. An expiry has separate enforcement rules.
+
+Check each selector against `git ls-files --stage` and the current
+implementation. Verify the owner, reason and reproduction command.
+For workflows, compare triggers, job permissions, runner routes, scripts
+and destinations with the declared profiles. Narrow or retire obsolete
+entries. Set the next date only after that review and record the decision.
+The [December 2026 review](policy/2026-12-20-allowlist-review.md) includes
+the evidence and scheduling choices for that pass.
+
+Run these checks from the workspace root. The block stops at the first
+failure. Use the advisory report to see all areas at once.
+
+```sh
+(
+  set -e
+  cargo xtask check-file-policy --mode blocking-strict
+  cargo xtask check-generated --mode blocking-strict
+  cargo xtask check-executable-files --mode blocking-strict
+  cargo xtask check-dependency-surfaces --mode blocking-strict
+  cargo xtask check-workflow-surfaces --mode blocking-strict
+  cargo xtask check-process-policy --mode blocking-strict
+  cargo xtask check-network-policy --mode blocking-strict
+)
+```
+
+For dependency reviews, also check the standalone consumer and the fuzz
+project. Cargo metadata resolves the ignored fuzz lockfile if it is missing.
+The audit commands require [cargo-audit](https://crates.io/crates/cargo-audit).
+
+```sh
+cargo metadata --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+cargo audit --deny warnings
+cargo audit --file fixtures/embedding/Cargo.lock --deny warnings
+cargo audit --file fuzz/Cargo.lock --deny warnings
+```
+
 ## Allowlist Schema Conventions
 
 Use the corresponding file in [policy/](../policy/) as the schema example.

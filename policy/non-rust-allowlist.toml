@@ -23,10 +23,10 @@ kind = "documentation"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Top-level project README."
+reason = "Operator entry point with installation, first-run checks, support boundaries and links to the guides."
 covered_by = ["manual review", "cargo xtask check-file-policy"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[file]]
 path = "CHANGELOG.md"
@@ -34,10 +34,10 @@ kind = "release_documentation"
 surface = "release"
 classification = "documentation"
 owner = "release/ci"
-reason = "Release history and user-facing change log."
-covered_by = ["manual review", "cargo xtask check-file-policy"]
+reason = "Reviewed release history, including the retained pre-Changie baseline. Only release preparation may batch it."
+covered_by = ["cargo changelog-roundtrip", "manual release review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[file]]
 path = "CONTRIBUTING.md"
@@ -48,7 +48,7 @@ owner = "docs"
 reason = "Contributor onboarding and conventions."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[file]]
 path = "SECURITY.md"
@@ -59,7 +59,7 @@ owner = "security"
 reason = "Security disclosure and vulnerability reporting policy."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "MISSION.md"
@@ -70,7 +70,7 @@ owner = "product"
 reason = "Project north star: mission, vision, audience, beliefs."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[file]]
 path = "ROADMAP.md"
@@ -78,10 +78,10 @@ kind = "product_documentation"
 surface = "docs"
 classification = "documentation"
 owner = "product"
-reason = "Five-pillar roadmap and nine-competency thesis."
+reason = "Maintainer roadmap for product priorities, evidence and follow-up work."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[file]]
 path = "GAPS_CLOSEOUT.md"
@@ -92,7 +92,7 @@ owner = "release/ci"
 reason = "Historical gap-closeout record for prior release work."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 # ─── Agent instructions ─────────────────────────────────────────────────────
 
@@ -102,10 +102,10 @@ kind = "agent_instructions"
 surface = "tooling"
 classification = "documentation"
 owner = "agent-maintainers"
-reason = "Repository instructions for agentic maintainers."
-covered_by = ["manual review"]
+reason = "Repository instructions for Codex, including the current development and release repositories and PR review procedure."
+covered_by = ["cargo test -p xtask --locked --test agent_review_flow", "manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "CLAUDE.md"
@@ -113,10 +113,10 @@ kind = "agent_instructions"
 surface = "tooling"
 classification = "documentation"
 owner = "agent-maintainers"
-reason = "Claude-specific repository instructions."
-covered_by = ["manual review"]
+reason = "Repository conventions and delivery procedure for Claude Code."
+covered_by = ["cargo test -p xtask --locked --test agent_review_flow", "manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "GEMINI.md"
@@ -127,7 +127,7 @@ owner = "agent-maintainers"
 reason = "Gemini-specific repository instructions."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── Licensing ──────────────────────────────────────────────────────────────
 
@@ -175,7 +175,7 @@ owner = "release/ci"
 reason = "Historical release checklist for v0.2.0."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 [[file]]
 path = "RELEASE_CHECKLIST_v0.3.0.md"
@@ -186,7 +186,7 @@ owner = "release/ci"
 reason = "Historical release checklist for v0.3.0."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 [[file]]
 path = "RELEASE_NOTES_v0.2.0.md"
@@ -197,7 +197,7 @@ owner = "release/ci"
 reason = "Historical release notes for v0.2.0."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 [[file]]
 path = "RELEASE_NOTES_v0.3.0.md"
@@ -208,7 +208,7 @@ owner = "release/ci"
 reason = "Historical release notes for v0.3.0."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 [[file]]
 path = "RELEASE_NOTES_v0.5.0.md"
@@ -216,10 +216,10 @@ kind = "release_artifact"
 surface = "release"
 classification = "documentation"
 owner = "release/ci"
-reason = "Reviewed pre-release operator notes for the v0.5.0 release train."
-covered_by = ["issue #269", "manual review"]
+reason = "Candidate operator notes for the 0.5.0 train. Release approval is a separate decision."
+covered_by = ["cargo test -p xtask --locked --test release_finalization", "manual release review"]
 created = "2026-08-20"
-review_after = "2026-11-20"
+review_after = "2027-03-20"
 
 [[file]]
 path = "plans/swarm/build-readiness.md"
@@ -230,7 +230,7 @@ owner = "agent-maintainers"
 reason = "Dated source and issue audit linking the release queue to bounded builder handoffs without replacing release authority."
 covered_by = ["issue #374", "cargo xtask check-doc-contracts --mode advisory", "cargo xtask check-file-policy --mode blocking-allowlist", "manual review"]
 created = "2026-09-08"
-review_after = "2026-12-08"
+review_after = "2027-06-20"
 
 # ─── Build / toolchain config ───────────────────────────────────────────────
 
@@ -240,10 +240,10 @@ kind = "toolchain_config"
 surface = "build"
 classification = "config"
 owner = "rust/build"
-reason = "Pins the Rust toolchain used by local development and CI."
-covered_by = ["cargo check --workspace --locked"]
+reason = "Pins the local Rust toolchain, rustfmt and Clippy. Compare the version with workspace rust-version and CI."
+covered_by = ["cargo check --workspace --locked", "cargo fmt --all --check", "manual CI toolchain review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-03-20"
 
 [[file]]
 path = "clippy.toml"
@@ -251,10 +251,10 @@ kind = "lint_config"
 surface = "build"
 classification = "config"
 owner = "rust/lints"
-reason = "Clippy configuration: MSRV and complexity thresholds."
-covered_by = ["cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"]
+reason = "Clippy MSRV and complexity thresholds for the workspace."
+covered_by = ["cargo xtask check-lint-policy", "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-03-20"
 
 [[file]]
 path = "codecov.yml"
@@ -262,12 +262,12 @@ kind = "coverage_config"
 surface = "ci"
 classification = "config"
 owner = "release/ci"
-reason = "Codecov status and reporting configuration."
-covered_by = ["codecov upload step in coverage.yml"]
+reason = "Informational project and patch targets for the rust-core flag. Coverage uploads depend on a token and a report."
+covered_by = [".github/workflows/coverage.yml", "manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
-# ─── Subtrees: documentation, BDD features, templates, fuzz harness ─────────
+# ─── Documentation, artwork, BDD features and templates ─────────
 
 [[glob]]
 pattern = "docs/**/*.md"
@@ -275,21 +275,21 @@ kind = "documentation"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Project documentation and policy explanations."
-covered_by = ["manual review"]
+reason = "User and contributor guides, policy references, operational contracts and historical records. The contract checker covers a subset."
+covered_by = ["cargo xtask check-doc-contracts --mode advisory", "manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[glob]]
-pattern = "assets/logo/**"
+pattern = "assets/logo/*.{md,png,svg}"
 kind = "brand_asset"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Shipper logo assets used by README and project presentation surfaces."
+reason = "README artwork, previews and usage guidance for the Shipper logo."
 covered_by = ["manual review", "cargo xtask check-file-policy"]
 created = "2026-05-19"
-review_after = "2026-11-19"
+review_after = "2027-06-20"
 
 [[glob]]
 pattern = "features/**/*.feature"
@@ -297,78 +297,78 @@ kind = "bdd_spec"
 surface = "tests"
 classification = "test"
 owner = "bdd/tests"
-reason = "Cucumber BDD feature specifications for release and publishing behavior."
+reason = "Cucumber scenarios for CLI and publishing behavior exercised by the workspace test suite."
 covered_by = ["cargo test --workspace --locked"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[glob]]
-pattern = "templates/**"
+pattern = "templates/*.yml"
 kind = "template_fixture"
 surface = "fixtures"
 classification = "test"
 owner = "release/templates"
-reason = "CI template fixtures (azure-pipelines, circleci, github-trusted-publishing) used to validate generated/release surfaces."
+reason = "Azure Pipelines, CircleCI, GitHub Trusted Publishing and GitLab example workflows. These are distribution templates, separate from repository workflows."
 covered_by = ["cargo test --workspace --locked"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── Repo-level dotfiles / agent / GH config ────────────────────────────────
 
 [[glob]]
-pattern = "plans/*.md"
+pattern = "plans/{README,TEMPLATE,0.5.0-*}.md"
 kind = "implementation_plan_documentation"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Top-level implementation plan documentation for source-of-truth sequencing and proof commands."
+reason = "Plan index, template and current 0.5.0 implementation plans."
 covered_by = ["manual review", "cargo xtask check-file-policy"]
 created = "2026-05-13"
-review_after = "2026-08-13"
+review_after = "2027-06-20"
 
 [[glob]]
-pattern = "plans/**/*.md"
+pattern = "plans/{0.4.0/*,reconcile/*,swarm/development-control-plane,swarm/manual-full-ci-hosted,swarm/per-error-refusal}.md"
 kind = "implementation_plan_documentation"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Lane-specific implementation plans for source-of-truth sequencing and proof commands."
+reason = "Historical 0.4.0 plans, reconciliation work and reviewed swarm plans. The build-readiness audit has a separate owner."
 covered_by = ["manual review", "cargo xtask check-file-policy"]
 created = "2026-05-13"
-review_after = "2026-08-13"
+review_after = "2027-06-20"
 
 [[glob]]
-pattern = ".cargo/**"
+pattern = ".cargo/{config,mutants}.toml"
 kind = "cargo_workspace_config"
 surface = "build"
 classification = "config"
 owner = "rust/build"
-reason = "Cargo workspace-level config (config.toml aliases, mutants.toml for cargo-mutants)."
-covered_by = ["cargo check --workspace --locked"]
+reason = "Workspace aliases for locked xtask and Changie commands, plus cargo-mutants settings."
+covered_by = ["cargo precommit", "cargo changelog-roundtrip", "manual mutation configuration review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
-[[glob]]
-pattern = ".config/**"
+[[file]]
+path = ".config/nextest.toml"
 kind = "tool_config"
 surface = "build"
 classification = "config"
 owner = "rust/build"
-reason = "Per-tool configuration (nextest config, etc.)."
-covered_by = ["cargo test --workspace --locked", "cargo xtask check-file-policy"]
+reason = "Nextest CI, stress and nightly profiles. Review retry counts, parallelism and skipped cases when interpreting results."
+covered_by = ["cargo nextest run --workspace --locked --all-features --profile ci --retries 0"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[glob]]
-pattern = ".factory/**"
+pattern = ".factory/**/*.md"
 kind = "historical_agent_record"
 surface = "docs"
 classification = "documentation"
 owner = "agent-maintainers"
-reason = "Inactive Factory Droid review and security records retained as historical context after the Droid workflows were retired."
+reason = "Historical Factory Droid guidance, threat model and reports retained after the workflows retired."
 covered_by = ["manual review", "PR #287 workflow-retirement record"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[glob]]
 pattern = ".agents/skills/**/*.md"
@@ -376,10 +376,10 @@ kind = "codex_agent_skill"
 surface = "tooling"
 classification = "documentation"
 owner = "agent-maintainers"
-reason = "Codex-native executable PR convergence and review skills. Shared semantics do not replace these provider entry points."
-covered_by = ["xtask/tests/agent_review_flow.rs", "manual review"]
+reason = "Codex instructions for delivery, challenge, review, CI verification and merge reconciliation."
+covered_by = ["cargo test -p xtask --locked --test agent_review_flow", "manual review"]
 created = "2026-08-07"
-review_after = "2026-11-07"
+review_after = "2027-03-20"
 
 [[glob]]
 pattern = ".claude/skills/**/*.md"
@@ -387,10 +387,10 @@ kind = "claude_agent_skill"
 surface = "tooling"
 classification = "documentation"
 owner = "agent-maintainers"
-reason = "Claude Code-native executable PR convergence and review skills. Shared semantics do not replace these provider entry points."
-covered_by = ["xtask/tests/agent_review_flow.rs", "manual review"]
+reason = "Claude Code instructions for delivery, challenge, review, CI verification and merge reconciliation."
+covered_by = ["cargo test -p xtask --locked --test agent_review_flow", "manual review"]
 created = "2026-08-07"
-review_after = "2026-11-07"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".changie.yaml"
@@ -399,20 +399,20 @@ surface = "release"
 classification = "config"
 owner = "release/docs"
 reason = "Changie schema, editorial metadata, and render configuration for local change-fragment authoring."
-covered_by = ["cargo precommit", "manual release review"]
+covered_by = ["cargo precommit", "cargo changelog-roundtrip", "manual release review"]
 created = "2026-08-03"
-review_after = "2026-11-03"
+review_after = "2027-03-20"
 
 [[glob]]
-pattern = ".changes/**"
+pattern = ".changes/{*.md,unreleased/*.yaml,unreleased/.gitkeep}"
 kind = "changelog_fragment_ledger"
 surface = "release"
 classification = "documentation"
 owner = "release/docs"
-reason = "Changie header, workflow guidance, unreleased fragments, and version files used to curate release documentation."
-covered_by = ["cargo precommit", "manual release review"]
+reason = "Changie Markdown history and guidance, YAML change fragments and the tracked unreleased directory marker."
+covered_by = ["cargo precommit", "cargo changelog-roundtrip", "manual release review"]
 created = "2026-08-03"
-review_after = "2026-11-03"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".github/actionlint.yaml"
@@ -420,10 +420,10 @@ kind = "workflow_lint_config"
 surface = "ci"
 classification = "config"
 owner = "release/ci"
-reason = "Compatible actionlint configuration used by jactionlint to constrain approved self-hosted runner labels and workflow policy variables."
-covered_by = ["runner-routing-guard.yml", "jactionlint --profile correctness --no-online --shellcheck=\"\""]
+reason = "Declares the approved self-hosted runner labels for jactionlint and names the supported hosted images."
+covered_by = [".github/workflows/runner-routing-guard.yml", "jactionlint --profile correctness --no-online --shellcheck=\"\""]
 created = "2026-07-12"
-review_after = "2026-10-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".github/PULL_REQUEST_TEMPLATE.md"
@@ -432,9 +432,9 @@ surface = "tooling"
 classification = "documentation"
 owner = "agent-maintainers"
 reason = "Captures controlling authority, exact review identity, semantic risk, proof provenance, substantive result, and live integration posture for each PR."
-covered_by = ["xtask/tests/agent_review_flow.rs", "manual review"]
+covered_by = ["manual review against .agents/skills/review-pr/SKILL.md"]
 created = "2026-08-07"
-review_after = "2026-11-07"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".shipper-meta/goals/README.md"
@@ -445,7 +445,7 @@ owner = "agent-maintainers"
 reason = "Documents the repo-management goal manifest namespace. Kept outside `.shipper/` so Shipper runtime state remains separate from agent execution state."
 covered_by = ["manual review", "cargo xtask check-file-policy"]
 created = "2026-05-13"
-review_after = "2026-08-13"
+review_after = "2027-03-20"
 
 [[glob]]
 pattern = ".shipper-meta/goals/**/*.toml"
@@ -453,10 +453,10 @@ kind = "agent_goal_manifest"
 surface = "tooling"
 classification = "config"
 owner = "agent-maintainers"
-reason = "Machine-readable active goal manifests, templates, and archived goal manifests for Codex/Droid execution state. Kept outside `.shipper/` so runtime state remains separate from repo-management state."
-covered_by = ["manual review", "future: cargo xtask check-doc-contracts"]
+reason = "Active goal, template and archived maintainer goals. Keep these separate from operator state in .shipper/."
+covered_by = ["cargo xtask check-doc-contracts --mode advisory", "manual template and archive review"]
 created = "2026-05-13"
-review_after = "2026-08-13"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/normalize-routed-rust-result.py"
@@ -464,10 +464,10 @@ kind = "ci_policy_script"
 surface = "ci"
 classification = "script"
 owner = "release/ci"
-reason = "Normalize routed Rust workflow results into one deterministic blocking signal."
-covered_by = [".github/workflows/em-ci-routed-rust.yml", ".github/workflows/runner-routing-guard.yml"]
+reason = "Accept a single successful Rust producer on its selected route and reject contradictory, absent or unauthorized results."
+covered_by = ["python3 scripts/ci/normalize-routed-rust-result.py --test", ".github/workflows/em-ci-routed-rust.yml", ".github/workflows/runner-routing-guard.yml"]
 created = "2026-07-18"
-review_after = "2026-10-18"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/check-source-guards.py"
@@ -489,7 +489,7 @@ owner = "release/ci"
 reason = "Validate explicit manual full-CI route exclusivity, all twelve paired jobs, shared proof steps, hosted dependency selection, cache isolation, and runtime budgets with rejecting fixtures. Actionlint remains the YAML syntax authority."
 covered_by = [".github/workflows/ci.yml", "python3 scripts/ci/check-full-ci-hosted.py --test"]
 created = "2026-09-07"
-review_after = "2026-12-07"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/check-live-interruption-routing.py"
@@ -500,7 +500,7 @@ owner = "release/ci"
 reason = "Validate the swarm-only hosted interruption/resume route, fork refusal, shared command ownership, artifact handoff, selected dependency, read-only permissions, cache isolation, and runtime bounds with rejecting fixtures. Actionlint owns YAML syntax."
 covered_by = [".github/workflows/live-runner-interruption-rehearsal.yml", "python3 scripts/ci/check-live-interruption-routing.py --test"]
 created = "2026-09-08"
-review_after = "2026-12-08"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/ci/check-windows-publish-interruption.py"
@@ -552,10 +552,10 @@ kind = "github_codeowners"
 surface = "tooling"
 classification = "config"
 owner = "release/ci"
-reason = "GitHub CODEOWNERS for review routing."
+reason = "Routes changes to repository settings, review guidance, agent skills and their contract test to the named maintainer."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".github/copilot-instructions.md"
@@ -566,7 +566,7 @@ owner = "agent-maintainers"
 reason = "Copilot-specific repository instructions."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".github/settings.yml"
@@ -574,10 +574,10 @@ kind = "github_repo_settings"
 surface = "tooling"
 classification = "config"
 owner = "release/ci"
-reason = "Probot-style declarative repository settings."
+reason = "Declares the repository description, homepage and topics. Review changes as public metadata."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".gitignore"
@@ -585,10 +585,10 @@ kind = "git_config"
 surface = "tooling"
 classification = "config"
 owner = "release/ci"
-reason = "Top-level git ignore rules."
+reason = "Keeps build outputs, scratch data and local state out of the normal Git inventory. Review changes for unintentionally hidden source or evidence."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-03-20"
 
 [[file]]
 path = ".gitattributes"
@@ -596,10 +596,10 @@ kind = "git_config"
 surface = "tooling"
 classification = "config"
 owner = "release/ci"
-reason = "Top-level git attributes (linguist-generated markers for machine-maintained policy artifacts)."
-covered_by = ["manual review"]
+reason = "Normalizes line endings and marks generated policy and badge JSON for GitHub presentation."
+covered_by = ["git check-attr text eol linguist-generated -- policy/no-panic-baseline.json badges/*.json", "manual review"]
 created = "2026-05-12"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "ripr.toml"
@@ -610,7 +610,7 @@ owner = "rust/tests"
 reason = "Configuration for the external EffortlessMetrics/ripr CLI. Schema generated by `ripr init --root . --dry-run` against ripr 0.5.0; Shipper carries one deliberate override (suppressions.path -> policy/ripr-suppressions.toml). See docs/ci/ripr.md and #182."
 covered_by = ["manual review", ".github/workflows/ripr.yml"]
 created = "2026-05-12"
-review_after = "2026-08-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/release/verify_crate.py"
@@ -700,7 +700,7 @@ owner = "agent-maintainers"
 reason = "Per-crate agent-context AGENTS.md files (root and nested directories under crates/*/src/)."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[glob]]
 pattern = "crates/**/CLAUDE.md"
@@ -711,7 +711,7 @@ owner = "agent-maintainers"
 reason = "Per-crate Claude-specific instructions (root and nested directories under crates/*/src/)."
 covered_by = ["manual review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[glob]]
 pattern = "crates/*/README.md"
@@ -719,34 +719,34 @@ kind = "crate_readme"
 surface = "docs"
 classification = "documentation"
 owner = "docs"
-reason = "Per-crate README displayed on crates.io and on the crate's docs.rs page."
-covered_by = ["manual review", "cargo publish --dry-run"]
+reason = "Package documentation and examples distributed with each public crate."
+covered_by = ["cargo test --doc --workspace --locked --all-features", "manual package review"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-06-20"
 
 [[glob]]
-pattern = "crates/*/proptest-regressions/**"
+pattern = "crates/*/proptest-regressions/*.txt"
 kind = "proptest_regression_seed"
 surface = "tests"
 classification = "test"
 owner = "tests/proptest"
-reason = "Proptest regression seed files capturing inputs that previously failed; kept under git to ensure those cases keep running."
+reason = "Saved proptest inputs for reproducing prior failures in workspace tests."
 covered_by = ["cargo test --workspace --locked"]
 created = "2026-05-11"
-review_after = "2026-11-11"
+review_after = "2027-06-20"
 
 # ─── Policy ledgers themselves ──────────────────────────────────────────────
 
 [[glob]]
-pattern = "policy/**"
+pattern = "policy/*.toml"
 kind = "policy_ledger"
 surface = "build"
 classification = "config"
 owner = "rust/build"
-reason = "Authoritative TOML ledgers consumed by the cargo xtask check-* family."
+reason = "TOML policies and ledgers consumed by xtask and repository checks. The generated no-panic JSON has its own receipt."
 covered_by = ["cargo xtask check-file-policy", "cargo xtask policy-report"]
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 [[file]]
 path = "scripts/release/recovery.py"

@@ -4,9 +4,9 @@
 # policy. Workflows in policy/workflow-allowlist.toml reference one of these
 # profiles via `network_policy = "..."`.
 #
-# Entries are honest first-pass receipts based on what each workflow profile
-# actually contacts today. PR 8 (#207) adds the checker that scans workflows
-# for endpoint references and reconciles against these profiles.
+# Literal HTTP(S) hosts match exactly or as subdomains of an entry.
+# An allowed child does not grant access to its parent. This scan cannot
+# inventory traffic inside actions, scripts or tools.
 
 schema_version = "1.0"
 policy = "network-allowlist"
@@ -34,9 +34,9 @@ allowed_endpoints = [
   "cli.codecov.io",
 ]
 owner = "release/ci"
-reason = "CI fetches actions, toolchains (rustup), crates (crates.io + sparse index), and uploads coverage reports to Codecov. dtolnay/rust-toolchain and taiki-e/install-action add the rustup and ghcr endpoints."
+reason = "GitHub hosts actions, runner metadata and build tools. Rust and crates.io hosts supply toolchains and dependencies. Coverage can upload to Codecov when the report and token are available. Review indirect action traffic separately."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── release ────────────────────────────────────────────────────────────────
 
@@ -56,6 +56,6 @@ allowed_endpoints = [
   "win.rustup.rs",
 ]
 owner = "release/ci"
-reason = "Release workflow contacts token.actions.githubusercontent.com for the Trusted Publishing OIDC attempt, crates.io / index.crates.io / static.crates.io for publish and visibility verification, GitHub for artifact uploads and release creation, and the standard rustup/toolchain endpoints. Trusted Publishing default remains unpromoted until release evidence proves the short-lived-token path."
+reason = "GitHub supplies source, Actions artifacts, release uploads and the OIDC endpoint. Rust hosts supply toolchains. Registry operations use crates.io, its sparse index and static downloads. Verify authentication and publication separately in the release repository."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
