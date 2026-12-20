@@ -1,0 +1,6 @@
+kind: maintenance
+body: Read both encrypted state layouts with checked slices and mask passphrases without collecting a character vector. Existing v1 and v2 files remain compatible.
+time: 2026-12-20T02:55:36.932851188Z
+custom:
+    Audience: Embedders
+    Importance: Maintenance

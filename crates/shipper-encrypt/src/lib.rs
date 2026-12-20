@@ -70,7 +70,7 @@ use aes_gcm::{
     Aes256Gcm,
     aead::{Aead, KeyInit, Payload},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use pbkdf2::pbkdf2_hmac_array;
 use serde::{Deserialize, Serialize};
@@ -188,13 +188,15 @@ impl fmt::Display for EncryptionConfig {
 /// characters with asterisks in between. Passphrases with fewer than 3
 /// characters are fully masked.
 pub fn mask_passphrase(passphrase: &str) -> String {
-    let chars: Vec<char> = passphrase.chars().collect();
-    if chars.len() < 3 {
-        return "*".repeat(chars.len().max(1));
+    let mut chars = passphrase.chars();
+    let (Some(first), Some(last)) = (chars.next(), chars.next_back()) else {
+        return "*".to_owned();
+    };
+    let middle = chars.count();
+    if middle == 0 {
+        return "**".to_owned();
     }
-    let first = chars[0];
-    let last = chars[chars.len() - 1];
-    format!("{first}{}{last}", "*".repeat(chars.len() - 2))
+    format!("{first}{}{last}", "*".repeat(middle))
 }
 
 impl fmt::Display for StateEncryption {
@@ -262,7 +264,7 @@ fn encrypt_with_iterations(data: &[u8], passphrase: &str, iterations: u32) -> Re
         .map_err(|e| anyhow::anyhow!("encryption failed: {:?}", e))?;
 
     // Format: header || salt || nonce || ciphertext
-    let mut result = Vec::with_capacity(HEADER_SIZE + SALT_SIZE + NONCE_SIZE + ciphertext.len());
+    let mut result = Vec::with_capacity(V2_BODY_OFFSET + ciphertext.len());
     result.extend_from_slice(&header);
     result.extend_from_slice(&salt);
     result.extend_from_slice(&nonce_bytes);
@@ -275,10 +277,11 @@ fn encrypt_with_iterations(data: &[u8], passphrase: &str, iterations: u32) -> Re
 /// Build the 13-byte v2 header for the given iteration count.
 fn build_header(iterations: u32) -> [u8; HEADER_SIZE] {
     let mut header = [0u8; HEADER_SIZE];
-    header[..FORMAT_MAGIC.len()].copy_from_slice(&FORMAT_MAGIC);
-    header[FORMAT_MAGIC.len()] = FORMAT_VERSION;
-    header[FORMAT_MAGIC.len() + 1] = KDF_PBKDF2_HMAC_SHA256;
-    header[FORMAT_MAGIC.len() + 2..].copy_from_slice(&iterations.to_be_bytes());
+    let [magic @ .., version, kdf, a, b, c, d] = &mut header;
+    *magic = FORMAT_MAGIC;
+    *version = FORMAT_VERSION;
+    *kdf = KDF_PBKDF2_HMAC_SHA256;
+    [*a, *b, *c, *d] = iterations.to_be_bytes();
     header
 }
 
@@ -326,47 +329,63 @@ pub fn decrypt(encrypted_data: impl AsRef<str>, passphrase: &str) -> Result<Vec<
     decrypt_v1(&data, passphrase)
 }
 
+// Both layouts place the tag at the end of the ciphertext. Check every
+// field before deriving a key and leave the original bytes in place.
+struct EncryptedBody<'a> {
+    salt: &'a [u8],
+    nonce: &'a [u8],
+    ciphertext: &'a [u8],
+}
+
+fn split_body(data: &[u8]) -> Option<EncryptedBody<'_>> {
+    let (salt, rest) = data.split_at_checked(SALT_SIZE)?;
+    let (nonce, ciphertext) = rest.split_at_checked(NONCE_SIZE)?;
+    if ciphertext.len() < TAG_SIZE {
+        return None;
+    }
+    Some(EncryptedBody {
+        salt,
+        nonce,
+        ciphertext,
+    })
+}
+
 /// Attempt to decrypt `data` as a versioned (v2) payload.
 ///
 /// Returns `None` when the payload is not v2 or does not authenticate, so the
 /// caller can fall back to the legacy layout. AES-GCM authentication means a
 /// `Some` result is the genuine plaintext, never a misparse.
 fn try_decrypt_v2(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
-    if data.len() < V2_BODY_OFFSET + TAG_SIZE {
+    let (header, rest) = data.split_first_chunk::<HEADER_SIZE>()?;
+    let [
+        magic @ ..,
+        FORMAT_VERSION,
+        KDF_PBKDF2_HMAC_SHA256,
+        a,
+        b,
+        c,
+        d,
+    ] = *header
+    else {
+        return None;
+    };
+    if magic != FORMAT_MAGIC {
         return None;
     }
-    let header = &data[..HEADER_SIZE];
-    if header[..FORMAT_MAGIC.len()] != FORMAT_MAGIC {
-        return None;
-    }
-    if header[FORMAT_MAGIC.len()] != FORMAT_VERSION {
-        return None;
-    }
-    if header[FORMAT_MAGIC.len() + 1] != KDF_PBKDF2_HMAC_SHA256 {
-        return None;
-    }
-    let iterations = u32::from_be_bytes([
-        header[FORMAT_MAGIC.len() + 2],
-        header[FORMAT_MAGIC.len() + 3],
-        header[FORMAT_MAGIC.len() + 4],
-        header[FORMAT_MAGIC.len() + 5],
-    ]);
+    let iterations = u32::from_be_bytes([a, b, c, d]);
     if iterations == 0 || iterations > MAX_ACCEPTED_ITERATIONS {
         return None;
     }
 
-    let salt = &data[V2_SALT_OFFSET..V2_NONCE_OFFSET];
-    let nonce_bytes = &data[V2_NONCE_OFFSET..V2_BODY_OFFSET];
-    let ciphertext = &data[V2_BODY_OFFSET..];
-
-    let key = derive_key(passphrase, salt, iterations);
+    let body = split_body(rest)?;
+    let key = derive_key(passphrase, body.salt, iterations);
     let cipher = Aes256Gcm::new_from_slice(key.as_slice()).ok()?;
-    let nonce = nonce_bytes.try_into().ok()?;
+    let nonce = body.nonce.try_into().ok()?;
     cipher
         .decrypt(
             nonce,
             Payload {
-                msg: ciphertext,
+                msg: body.ciphertext,
                 aad: header,
             },
         )
@@ -376,24 +395,16 @@ fn try_decrypt_v2(data: &[u8], passphrase: &str) -> Option<Vec<u8>> {
 /// Decrypt an unversioned (v1) payload: `salt || nonce || ciphertext || tag`,
 /// keyed at the legacy 100,000-iteration PBKDF2 cost.
 fn decrypt_v1(data: &[u8], passphrase: &str) -> Result<Vec<u8>> {
-    // Check minimum length
-    if data.len() < SALT_SIZE + NONCE_SIZE + TAG_SIZE {
-        bail!("encrypted data too short");
-    }
-
-    // Extract salt, nonce, and ciphertext
-    let salt = &data[..SALT_SIZE];
-    let nonce_bytes = &data[SALT_SIZE..SALT_SIZE + NONCE_SIZE];
-    let ciphertext = &data[SALT_SIZE + NONCE_SIZE..];
+    let body = split_body(data).context("encrypted data too short")?;
 
     // Derive key from passphrase using PBKDF2
-    let key = derive_key(passphrase, salt, PBKDF2_ITERATIONS_V1);
+    let key = derive_key(passphrase, body.salt, PBKDF2_ITERATIONS_V1);
 
     // Create cipher and decrypt
     let cipher =
         Aes256Gcm::new_from_slice(key.as_slice()).context("failed to create AES-256-GCM cipher")?;
-    let nonce = nonce_bytes.try_into().context("invalid encryption nonce")?;
-    let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|e| {
+    let nonce = body.nonce.try_into().context("invalid encryption nonce")?;
+    let plaintext = cipher.decrypt(nonce, body.ciphertext).map_err(|e| {
         anyhow::anyhow!(
             "decryption failed - wrong passphrase or corrupted data: {:?}",
             e
@@ -2489,6 +2500,28 @@ mod tests {
         let decrypted = decrypt(&encoded, passphrase)
             .expect("magic-prefixed v1 payload must fall back to the v1 reader");
         assert_eq!(decrypted, plaintext);
+    }
+
+    #[test]
+    fn body_requires_every_field_even_for_an_empty_message() {
+        let mut data = vec![1; SALT_SIZE];
+        data.extend([2; NONCE_SIZE]);
+        data.extend([3; TAG_SIZE]);
+        for end in 0..data.len() {
+            assert!(split_body(&data[..end]).is_none(), "accepted {end} bytes");
+        }
+        let body = split_body(&data).expect("complete body");
+        assert_eq!(body.salt, [1; SALT_SIZE]);
+        assert_eq!(body.nonce, [2; NONCE_SIZE]);
+        assert_eq!(body.ciphertext, [3; TAG_SIZE]);
+    }
+
+    #[test]
+    fn header_encodes_each_count_byte_in_network_order() {
+        assert_eq!(
+            build_header(0x01020304),
+            *b"SHPRENC\x02\x01\x01\x02\x03\x04"
+        );
     }
 
     /// Invariant pin: derived key size is 256 bits (32 bytes), as required by
