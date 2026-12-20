@@ -1,0 +1,6 @@
+kind: security
+body: Keep Unicode intact after malformed terminal escapes in Cargo output. Redact colored authorization fields, complete quoted token values and registry token suffixes before saving diagnostics.
+time: 2026-12-20T02:16:16.005827352Z
+custom:
+    Audience: Mixed
+    Importance: Detailed

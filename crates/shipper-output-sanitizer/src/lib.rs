@@ -7,11 +7,9 @@
 /// Cargo colorizes its output with SGR codes like `\x1b[1m` (bold) and
 /// `\x1b[92m` (bright green). Those bytes are noise in anything that will
 /// be parsed or rendered outside a terminal — events, receipts, sidecar
-/// files, dashboards. This function removes every `\x1b[...]` CSI sequence
-/// plus `\x1b]...\x07` OSC sequences and bare `\x1b` characters, leaving
-/// the underlying text intact.
-///
-/// Dependency-free and allocation-frugal — processes one byte at a time.
+/// files, dashboards. This removes CSI sequences, OSC sequences ending in
+/// BEL or ST, and two-byte ASCII escapes. An escape before a non-ASCII
+/// character leaves that character intact. A lone final escape is preserved.
 ///
 /// # Examples
 ///
@@ -25,47 +23,39 @@
 /// assert_eq!(strip_ansi("hello"), "hello");
 /// ```
 pub fn strip_ansi(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = String::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                // CSI: \x1b[ ... <final byte 0x40..=0x7e>
-                b'[' => {
-                    i += 2;
-                    while i < bytes.len() {
-                        let b = bytes[i];
-                        i += 1;
-                        if (0x40..=0x7e).contains(&b) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: \x1b] ... BEL (0x07) or ST (\x1b\\)
-                b']' => {
-                    i += 2;
-                    while i < bytes.len() {
-                        if bytes[i] == 0x07 {
-                            i += 1;
-                            break;
-                        }
-                        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
-                // Two-byte escape (e.g. \x1b(B, \x1b=, …) — skip next byte.
-                _ => i += 2,
-            }
-        } else {
-            // Non-ESC byte — append as UTF-8-safe codepoint.
-            let ch = s[i..].chars().next().unwrap_or('\0');
-            let len = ch.len_utf8();
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
             out.push(ch);
-            i += len;
+            continue;
+        }
+
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                // CSI ends at the first ASCII final byte.
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                // OSC ends at BEL or the two-character string terminator.
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            Some(c) if c.is_ascii() => {
+                chars.next();
+            }
+            // A malformed escape cannot consume part of a UTF-8 character.
+            Some(_) => {}
+            None => out.push(ch),
         }
     }
     out
@@ -84,18 +74,21 @@ pub fn strip_ansi(s: &str) -> String {
 pub fn tail_lines(s: &str, n: usize) -> String {
     // Normalize line endings before splitting to ensure consistent line counts.
     let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<&str> = normalized.lines().collect();
-    let tail = if lines.len() <= n {
-        normalized
-    } else {
-        lines[lines.len() - n..].join("\n")
-    };
-    redact_sensitive(&tail)
+    let mut lines = normalized.lines().rev();
+    let mut tail: Vec<_> = lines.by_ref().take(n).collect();
+    if lines.next().is_none() {
+        // Nothing was omitted. Keep the original trailing newline, if any.
+        return redact_sensitive(&normalized);
+    }
+    tail.reverse();
+    redact_sensitive(&tail.join("\n"))
 }
 
 /// Redact sensitive token-like patterns from output lines.
 ///
-/// Applied to stdout/stderr tails before they are persisted.
+/// Applied to stdout/stderr tails before they are persisted. For colored
+/// output, check both raw and visible fields. If their redactions disagree,
+/// the entire line may be masked.
 ///
 /// # Examples
 ///
@@ -176,6 +169,19 @@ mod strip_ansi_tests {
     }
 
     #[test]
+    fn escape_before_multibyte_text_preserves_complete_characters() {
+        for next in ["λ", "界", "🦀"] {
+            let input = format!("cargo: \x1b{next} \x1b[32mok\x1b[0m");
+            assert_eq!(strip_ansi(&input), format!("cargo: {next} ok"));
+        }
+    }
+
+    #[test]
+    fn strips_osc_through_string_terminator_and_keeps_unicode() {
+        assert_eq!(strip_ansi("原\x1b]title λ\x1b\\文"), "原文");
+    }
+
+    #[test]
     fn strips_osc_sequences() {
         let input = "\x1b]0;title\x07done";
         assert_eq!(strip_ansi(input), "done");
@@ -224,8 +230,7 @@ mod strip_ansi_tests {
         let _ = strip_ansi(input);
     }
 
-    // A bare ESC at end-of-input fails the `i + 1 < bytes.len()` guard and
-    // passes through as a literal byte.
+    // Preserve a literal trailing escape for compatibility.
     #[test]
     fn bare_esc_at_eof_passes_through() {
         let input = "text\x1b";
@@ -233,10 +238,50 @@ mod strip_ansi_tests {
     }
 }
 
+const REDACTED: &str = "[REDACTED]";
+
 fn redact_line(line: &str) -> String {
-    let out = redact_authorization_headers(line);
-    let out = redact_token_assignments(&out);
-    redact_cargo_token_env(&out)
+    let raw = redact_fields(line);
+    if !line.contains('\x1b') {
+        return raw;
+    }
+
+    // Color can split a field name. Malformed escapes can also hide a
+    // field that was recognizable in the raw input. Check both readings.
+    let plain = strip_ansi(line);
+    let visible = redact_fields(&plain);
+    if plain == visible {
+        raw
+    } else if raw == line || strip_ansi(&raw) == visible {
+        visible
+    } else {
+        // Conflicting boundaries could expose a suffix in either reading.
+        REDACTED.to_owned()
+    }
+}
+
+fn redact_fields(line: &str) -> String {
+    redact_authorization_headers(line)
+        .and_then(|out| redact_token_assignments(&out))
+        .and_then(|out| redact_cargo_token_env(&out))
+        .unwrap_or_else(|| REDACTED.to_owned())
+}
+
+// Apply masks to the original line, without moving any later offsets.
+// If a range is invalid, redact_fields suppresses the entire line.
+fn mask_ranges(line: &str, ranges: Vec<std::ops::Range<usize>>) -> Option<String> {
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0;
+    for range in ranges {
+        if range.start > range.end {
+            return None;
+        }
+        out.push_str(line.get(cursor..range.start)?);
+        out.push_str(REDACTED);
+        cursor = range.end;
+    }
+    out.push_str(line.get(cursor..)?);
+    Some(out)
 }
 
 /// Redact values attached to authorization fields, independent of the scheme.
@@ -247,290 +292,192 @@ fn redact_line(line: &str) -> String {
 /// enumerate schemes, so a newly introduced scheme cannot bypass redaction.
 /// Ordinary prose mentioning `Basic` or `Bearer` is untouched because it does
 /// not contain one of these field forms.
-fn redact_authorization_headers(line: &str) -> String {
+fn redact_authorization_headers(line: &str) -> Option<String> {
     let mut ranges = Vec::new();
     let mut search_from = 0;
+    let bytes = line.as_bytes();
+    while let Some(pos) = find_ascii_case_insensitive(line, "authorization", search_from) {
+        let after_name = pos + "authorization".len();
+        search_from = after_name;
 
-    while let Some((_, colon_pos)) = find_next_authorization_field(line, search_from) {
-        let value_start = colon_pos + 1 + leading_whitespace_len(&line[colon_pos + 1..]);
-        if value_start >= line.len() {
+        // Both header names end in "authorization". Check the whole name
+        // before accepting the field, so x-authorization remains ordinary text.
+        let start = pos
+            .checked_sub(b"proxy-".len())
+            .filter(|&start| {
+                bytes
+                    .get(start..pos)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(b"proxy-"))
+            })
+            .unwrap_or(pos);
+        let before = bytes.get(..start)?.last();
+        if before.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+            continue;
+        }
+        let suffix = line.get(after_name..)?;
+        let quoted_key = before == Some(&b'"') && suffix.starts_with('"');
+        let suffix = suffix
+            .strip_prefix('"')
+            .unwrap_or(suffix)
+            .trim_start_matches([' ', '\t']);
+        let Some(value) = suffix.strip_prefix(':') else {
+            continue;
+        };
+        let value = value.trim_start_matches([' ', '\t']);
+        if value.is_empty() {
             break;
         }
-
-        if line.as_bytes().get(value_start) == Some(&b'"') {
-            // If malformed JSON has no closing quote, redact to the end of
-            // the line rather than allowing an escape-terminated value to
-            // pass through unchanged.
-            let value_end = quoted_value_end(line, value_start).unwrap_or(line.len());
+        let value_start = line.len() - value.len();
+        if quoted_key && value.starts_with('"') {
+            let value_end = quoted_value_end(line, value_start)?;
             if value_end > value_start + 1 {
-                ranges.push((value_start + 1, value_end));
+                ranges.push(value_start + 1..value_end);
             }
             search_from = value_end + 1;
         } else {
-            // Header/log values are line-scoped. Redacting through the end is
-            // safer than trying to infer where an arbitrary scheme ends.
-            ranges.push((value_start, line.len()));
+            // Header values extend through the end of the line even when
+            // the first part happens to be quoted.
+            ranges.push(value_start..line.len());
             break;
         }
     }
-
-    if ranges.is_empty() {
-        return line.to_string();
-    }
-
-    let mut out = String::with_capacity(line.len());
-    let mut cursor = 0;
-    for (start, end) in ranges {
-        out.push_str(&line[cursor..start]);
-        out.push_str("[REDACTED]");
-        cursor = end;
-    }
-    out.push_str(&line[cursor..]);
-    out
+    mask_ranges(line, ranges)
 }
 
-fn find_next_authorization_field(line: &str, search_from: usize) -> Option<(usize, usize)> {
-    ["authorization", "proxy-authorization"]
-        .iter()
-        .filter_map(|field| {
-            let mut candidate_from = search_from;
-            while let Some(field_pos) = find_ascii_case_insensitive(line, field, candidate_from) {
-                let after_field = field_pos + field.len();
-                if is_field_name_start_boundary(line.as_bytes(), field_pos)
-                    && is_field_name_end_boundary(line.as_bytes(), after_field)
-                {
-                    let name_end = if line.as_bytes().get(after_field) == Some(&b'"') {
-                        after_field + 1
-                    } else {
-                        after_field
-                    };
-                    let whitespace = leading_whitespace_len(&line[name_end..]);
-                    let colon_pos = name_end + whitespace;
-                    if line.as_bytes().get(colon_pos) == Some(&b':') {
-                        return Some((field_pos, colon_pos));
-                    }
-                }
-                candidate_from = after_field;
-            }
-            None
-        })
-        .min_by_key(|(field_pos, _)| *field_pos)
-}
-
-fn is_field_name_start_boundary(bytes: &[u8], pos: usize) -> bool {
-    pos == 0
-        || !matches!(
-            bytes[pos - 1],
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'
-        )
-}
-
-fn is_field_name_end_boundary(bytes: &[u8], pos: usize) -> bool {
-    pos == bytes.len()
-        || !matches!(bytes[pos], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_')
-}
-
+// JSON and TOML basic strings both allow escaped double quotes.
+// Missing closing quotes consume the remainder of the line.
 fn quoted_value_end(s: &str, quote_start: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
+    let start = quote_start + 1;
     let mut escaped = false;
-    for (offset, byte) in bytes[quote_start + 1..].iter().enumerate() {
+    for (offset, byte) in s.get(start..)?.bytes().enumerate() {
         if escaped {
             escaped = false;
-        } else if *byte == b'\\' {
+        } else if byte == b'\\' {
             escaped = true;
-        } else if *byte == b'"' {
-            return Some(quote_start + 1 + offset);
+        } else if byte == b'"' {
+            return Some(start + offset);
         }
     }
-    Some(bytes.len())
+    Some(s.len())
 }
 
-fn redact_token_assignments(line: &str) -> String {
-    let mut out = line.to_string();
+fn redact_token_assignments(line: &str) -> Option<String> {
+    let mut ranges = Vec::new();
     let mut search_from = 0;
-
-    while let Some(token_pos) = find_ascii_case_insensitive(&out, "token", search_from) {
-        let after_token = token_pos + "token".len();
-
-        if !is_token_key_boundary(out.as_bytes(), token_pos) {
-            search_from = after_token;
+    while let Some(pos) = find_ascii_case_insensitive(line, "token", search_from) {
+        search_from = pos + "token".len();
+        if line
+            .get(..pos)?
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        {
             continue;
         }
-
-        let after_key = &out[after_token..];
-        let whitespace_after_key = leading_whitespace_len(after_key);
-        let eq_pos = after_token + whitespace_after_key;
-        if out.as_bytes().get(eq_pos) != Some(&b'=') {
-            search_from = after_token;
+        let after_key = line.get(search_from..)?.trim_start_matches([' ', '\t']);
+        let Some(after_eq) = after_key.strip_prefix('=') else {
             continue;
+        };
+        let value = after_eq.trim_start_matches([' ', '\t']);
+        if value.is_empty() {
+            break;
         }
 
-        let after_eq = eq_pos + 1;
-        let whitespace_after_eq = leading_whitespace_len(&out[after_eq..]);
-        let value_start = after_eq + whitespace_after_eq;
-        if value_start >= out.len() {
-            search_from = after_eq;
-            continue;
-        }
-
-        let value_range = token_value_range(&out, value_start);
-        let redacted_end = value_range.start + "[REDACTED]".len();
-        out.replace_range(value_range, "[REDACTED]");
-        search_from = redacted_end;
+        let start = line.len() - value.len();
+        let range = if value.starts_with('"') {
+            start + 1..quoted_value_end(line, start)?
+        } else if let Some(literal) = value.strip_prefix('\'') {
+            // TOML literal strings have no backslash escapes.
+            start + 1..start + 1 + literal.find('\'').unwrap_or(literal.len())
+        } else {
+            let len = value
+                .find(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '&' | '#'))
+                .unwrap_or(value.len());
+            start..start + len
+        };
+        search_from = range.end;
+        ranges.push(range);
     }
-
-    out
-}
-
-fn is_token_key_boundary(bytes: &[u8], token_pos: usize) -> bool {
-    token_pos == 0
-        || !matches!(
-            bytes[token_pos - 1],
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
-        )
-}
-
-fn leading_whitespace_len(s: &str) -> usize {
-    s.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
+    mask_ranges(line, ranges)
 }
 
 fn find_ascii_case_insensitive(s: &str, needle: &str, search_from: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let needle = needle.as_bytes();
-    if needle.is_empty() || search_from > bytes.len() {
+    if needle.is_empty() {
         return None;
     }
 
-    bytes[search_from..]
+    s.as_bytes()
+        .get(search_from..)?
         .windows(needle.len())
-        .position(|window| {
-            window
-                .iter()
-                .zip(needle)
-                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
-        })
+        .position(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
         .map(|relative_pos| search_from + relative_pos)
 }
 
-fn token_value_range(s: &str, value_start: usize) -> std::ops::Range<usize> {
-    let bytes = s.as_bytes();
-    match bytes[value_start] {
-        quote @ (b'"' | b'\'') => {
-            let redaction_start = value_start + 1;
-            let mut pos = redaction_start;
-            while pos < bytes.len() {
-                if bytes[pos] == quote {
-                    return redaction_start..pos;
-                }
-                pos += 1;
-            }
-            redaction_start..bytes.len()
-        }
-        _ => {
-            let mut pos = value_start;
-            while pos < bytes.len() {
-                match bytes[pos] {
-                    b'&' | b'#' => break,
-                    b if b.is_ascii_whitespace() => break,
-                    _ => pos += 1,
-                }
-            }
-            value_start..pos
-        }
-    }
-}
-
-fn redact_cargo_token_env(line: &str) -> String {
-    let mut out = line.to_string();
+fn redact_cargo_token_env(line: &str) -> Option<String> {
+    let mut ranges = Vec::new();
     let mut search_from = 0;
-
-    while let Some((_var_start, eq_pos)) = find_cargo_token_env_assignment(&out, search_from) {
-        let value_start = eq_pos + 1;
-        let value_end = env_value_end(&out, value_start);
-        out.replace_range(value_start..value_end, "[REDACTED]");
-        search_from = value_start + "[REDACTED]".len();
-    }
-
-    out
-}
-
-fn find_cargo_token_env_assignment(s: &str, search_from: usize) -> Option<(usize, usize)> {
-    let exact = find_exact_env_assignment(s, search_from, "CARGO_REGISTRY_TOKEN");
-    let named = find_named_registry_token_env_assignment(s, search_from);
-
-    match (exact, named) {
-        (Some(exact), Some(named)) => Some(if exact.0 <= named.0 { exact } else { named }),
-        (Some(exact), None) => Some(exact),
-        (None, Some(named)) => Some(named),
-        (None, None) => None,
-    }
-}
-
-fn find_exact_env_assignment(s: &str, search_from: usize, name: &str) -> Option<(usize, usize)> {
-    let mut cursor = search_from;
-    while let Some(relative_pos) = s[cursor..].find(name) {
-        let pos = cursor + relative_pos;
-        let after_name = pos + name.len();
-        if env_name_has_boundary(s.as_bytes(), pos, after_name)
-            && s.as_bytes().get(after_name) == Some(&b'=')
+    for (pos, _) in line.match_indices("CARGO_") {
+        if pos < search_from
+            || line
+                .as_bytes()
+                .get(..pos)?
+                .last()
+                .is_some_and(|&b| is_env_name_byte(b))
         {
-            return Some((pos, after_name));
-        }
-        cursor = after_name;
-    }
-    None
-}
-
-fn find_named_registry_token_env_assignment(s: &str, search_from: usize) -> Option<(usize, usize)> {
-    const PREFIX: &str = "CARGO_REGISTRIES_";
-    let mut cursor = search_from;
-
-    while let Some(relative_pos) = s[cursor..].find(PREFIX) {
-        let pos = cursor + relative_pos;
-        let eq_relative_pos = s[pos..].find('=')?;
-        let eq_pos = pos + eq_relative_pos;
-        let name = &s[pos..eq_pos];
-
-        if env_name_has_boundary(s.as_bytes(), pos, eq_pos)
-            && name
-                .strip_prefix(PREFIX)
-                .is_some_and(is_named_registry_token_name)
-        {
-            return Some((pos, eq_pos));
+            continue;
         }
 
-        cursor = eq_pos + 1;
+        let suffix = line.get(pos..)?;
+        let name_len = suffix.bytes().take_while(|&b| is_env_name_byte(b)).count();
+        let (name, rest) = suffix.split_at_checked(name_len)?;
+        let Some(value) = rest.strip_prefix('=') else {
+            continue;
+        };
+        if name != "CARGO_REGISTRY_TOKEN"
+            && !name
+                .strip_prefix("CARGO_REGISTRIES_")
+                .is_some_and(|s| s.ends_with("_TOKEN"))
+        {
+            continue;
+        }
+
+        // An environment value can itself contain query delimiters.
+        let start = line.len() - value.len();
+        let len = value
+            .find(|ch: char| ch.is_ascii_whitespace())
+            .unwrap_or(value.len());
+        search_from = start + len;
+        ranges.push(start..search_from);
     }
-
-    None
-}
-
-fn env_name_has_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
-    let has_start_boundary = start == 0 || !is_env_name_byte(bytes[start - 1]);
-    let has_end_boundary = end < bytes.len() && bytes[end] == b'=';
-    has_start_boundary && has_end_boundary
-}
-
-fn is_named_registry_token_name(name_after_prefix: &str) -> bool {
-    let Some(registry_name) = name_after_prefix.strip_suffix("_TOKEN") else {
-        return false;
-    };
-    registry_name.bytes().all(is_env_name_byte)
+    mask_ranges(line, ranges)
 }
 
 fn is_env_name_byte(b: u8) -> bool {
     matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'_')
 }
 
-fn env_value_end(s: &str, value_start: usize) -> usize {
-    s[value_start..]
-        .find(|ch: char| ch.is_ascii_whitespace())
-        .map_or(s.len(), |relative_pos| value_start + relative_pos)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_mask_boundaries_do_not_return_partial_text() {
+        for (start, end) in [(0, 1), (1, 2), (3, 2), (0, 10)] {
+            let range = start..end;
+            assert!(mask_ranges("λsecret", vec![range]).is_none());
+        }
+    }
+
+    #[test]
+    fn redact_the_whole_header_even_if_it_starts_with_a_quote() {
+        let line = "Authorization: \"part\" rest\nProxy-Authorization: \"\" tail";
+        assert_eq!(
+            redact_sensitive(line),
+            "Authorization: [REDACTED]\nProxy-Authorization: [REDACTED]"
+        );
+        let prose = "our-proxy-authorization: example\nx-Authorization: test";
+        assert_eq!(redact_sensitive(prose), prose);
+    }
 
     #[test]
     fn redact_authorization_bearer_header() {
@@ -541,6 +488,70 @@ mod tests {
         );
         let out = redact_sensitive(&input);
         assert_eq!(out, "Authorization: [REDACTED]");
+    }
+
+    #[test]
+    fn redact_escaped_quotes_in_double_quoted_tokens() {
+        for (line, expected) in [
+            (
+                r#"token = "begin\"secret尾" done"#,
+                r#"token = "[REDACTED]" done"#,
+            ),
+            (r#"token="abc\"truncated"#, r#"token="[REDACTED]"#),
+            (r#"token="abc\\" after"#, r#"token="[REDACTED]" after"#),
+            (r#"token='abc\' after"#, r#"token='[REDACTED]' after"#),
+        ] {
+            assert_eq!(redact_sensitive(line), expected);
+            assert_eq!(redact_sensitive(expected), expected);
+        }
+    }
+
+    #[test]
+    fn redact_colored_fields_before_saving_the_tail() {
+        for (line, expected) in [
+            (
+                "\x1b[33mAuthorization\x1b[0m: Basic example",
+                "Authorization: [REDACTED]",
+            ),
+            (
+                "λ \x1b[32mtoken\x1b[0m = \"示例 値\" done",
+                "λ token = \"[REDACTED]\" done",
+            ),
+            (
+                "CARGO_REGISTRIES_EX_\x1b[1mTOKEN\x1b[0m=demo#value",
+                "CARGO_REGISTRIES_EX_TOKEN=[REDACTED]",
+            ),
+            ("token=\x1b[32m\"two words\"\x1b[0m after", "[REDACTED]"),
+        ] {
+            let out = tail_lines(line, 1);
+            assert_eq!(out, expected);
+            assert_eq!(redact_sensitive(&out), out);
+        }
+
+        let ordinary = "\x1b[32mCompiling\x1b[0m demo";
+        assert_eq!(redact_sensitive(ordinary), ordinary);
+    }
+
+    #[test]
+    fn redact_fields_that_are_visible_only_before_stripping() {
+        for line in [
+            "\x1btoken=hidden",
+            "\x1btoken=hidden \x1b[32mtoken\x1b[0m=other",
+        ] {
+            let out = redact_sensitive(line);
+            assert!(!out.contains("hidden"));
+            assert!(!out.contains("other"));
+            assert_eq!(redact_sensitive(&out), out);
+        }
+    }
+
+    #[test]
+    fn redact_named_env_after_an_incomplete_name() {
+        let input = "CARGO_REGISTRIES_ … CARGO_REGISTRIES_DEMO_TOKEN=sample&tail after";
+        assert_eq!(
+            redact_sensitive(input),
+            "CARGO_REGISTRIES_ … CARGO_REGISTRIES_DEMO_TOKEN=[REDACTED] after"
+        );
     }
 
     #[test]
