@@ -1,0 +1,6 @@
+kind: maintenance
+body: Run all nine Linux release jobs on GitHub-hosted Ubuntu 24.04. Keep the native Linux, macOS and Windows binary builders on their existing images.
+time: 2026-12-20T22:34:45.70550655Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

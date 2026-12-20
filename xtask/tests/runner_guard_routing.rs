@@ -12,26 +12,9 @@ fn has_line(text: &str, expected: &str) -> bool {
 fn approved_runner_labels_contract(config: &str) -> bool {
     use std::collections::BTreeSet;
 
-    let expected: BTreeSet<_> = [
-        "self-hosted",
-        "linux",
-        "macos",
-        "windows",
-        "x64",
-        "arm",
-        "arm64",
-        "ubuntu-latest",
-        "ubuntu-24.04",
-        "macos-15-intel",
-        "macos-15",
-        "windows-2025",
-        "em-ci",
-        "trusted-pr",
-        "cx53",
-        "rust-large",
-    ]
-    .into_iter()
-    .collect();
+    let expected: BTreeSet<_> = ["ubuntu-24.04", "macos-15-intel", "macos-15", "windows-2025"]
+        .into_iter()
+        .collect();
     let actual: BTreeSet<_> = config
         .lines()
         .filter_map(|line| line.strip_prefix("    - "))
@@ -46,15 +29,15 @@ fn approved_runner_labels_contract(config: &str) -> bool {
 }
 
 #[test]
-fn approved_runner_labels_remain_strict_with_current_hosted_and_preset_labels() {
+fn approved_runner_labels_are_limited_to_the_hosted_images() {
     assert!(approved_runner_labels_contract(RUNNER_CONFIG));
     for (from, to) in [
         ("strict-labels: true", "strict-labels: false"),
         ("  strict-labels: true\n", ""),
         ("    - ubuntu-24.04\n", ""),
-        ("    - self-hosted\n", ""),
-        ("    - em-ci", "    - unapproved-label"),
-        ("    - em-ci", "    - em-ci\n    - '*'"),
+        ("    - macos-15-intel", "    - self-hosted"),
+        ("    - windows-2025", "    - windows-2025\n    - em-ci"),
+        ("    - windows-2025", "    - windows-2025\n    - '*'"),
     ] {
         assert!(
             RUNNER_CONFIG.contains(from),

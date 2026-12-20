@@ -1,24 +1,11 @@
 self-hosted-runner:
   # jactionlint otherwise accepts arbitrary labels beside `self-hosted`.
-  # The release-authority workflow still declares its scoped group labels.
-  # check-source-guards.py separately requires hosted development runners.
+  # check-source-guards.py also verifies the native matrices and release guard.
   strict-labels: true
   labels:
-    - self-hosted
-    - linux
-    - macos
-    - windows
-    - x64
-    - arm
-    - arm64
-    - ubuntu-latest
     - ubuntu-24.04
     - macos-15-intel
     - macos-15
     - windows-2025
-    - em-ci
-    - trusted-pr
-    - cx53
-    - rust-large
 
 config-variables: null
