@@ -36,6 +36,30 @@ TARGETS = {
     "aarch64-apple-darwin": ("tar.gz", "Darwin", "aarch64", "shipper"),
     "x86_64-pc-windows-msvc": ("zip", "Windows", "x86_64", "shipper.exe"),
 }
+RUNNERS = {
+    "x86_64-unknown-linux-gnu": "ubuntu-24.04",
+    "x86_64-apple-darwin": "macos-15-intel",
+    "aarch64-apple-darwin": "macos-15",
+    "x86_64-pc-windows-msvc": "windows-2025",
+}
+
+
+class ReleaseRunners(unittest.TestCase):
+    def test_release_uses_hosted_runners_for_every_job(self):
+        jobs = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
+        blocks = re.findall(r"(?ms)^  ([\w-]+):(.*?)(?=^  [\w-]+:|\Z)", jobs)
+        self.assertCountEqual([name for name, _ in blocks], [
+            "release-identity-gate", "build-binaries", "verify-binaries",
+            "msrv-gate", "policy-gate", "release-proof-gate", "publish-crates-io",
+            "create-release", "release-rehearse", "release-resume",
+        ])
+        for name, block in blocks:
+            with self.subTest(job=name):
+                runner = "${{ matrix.runner }}" if name == "build-binaries" else "ubuntu-24.04"
+                self.assertEqual(re.findall(r"^    runs-on:(.*)$", block, re.M), [" " + runner])
+                if name == "build-binaries":
+                    pairs = re.findall(r"^          - target: (.+)\n            runner: (.+)$", block, re.M)
+                    self.assertCountEqual(pairs, RUNNERS.items())
 
 
 def sha256(data):
@@ -779,11 +803,9 @@ sys.stdout.buffer.write((Path(os.environ["RESPONSE_DIR"]) / path).read_bytes())
                {"release-identity.json": json.dumps(identity)})
         bundle("release-binary-smoke", "Verify release binaries", "Retain packaged executable verification",
                {summary.name: summary.read_bytes()})
-        runners = {"x86_64-unknown-linux-gnu": "ubuntu-24.04", "x86_64-apple-darwin": "macos-15-intel",
-                   "aarch64-apple-darwin": "macos-15", "x86_64-pc-windows-msvc": "windows-2025"}
         for target, (archive, _) in fixtures.items():
             metadata = archive.with_name(archive.name + ".metadata.json")
-            metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "runner": runners[target]}))
+            metadata.write_text(json.dumps({**json.loads(metadata.read_text()), "runner": RUNNERS[target]}))
             bundle("shipper-" + target, "Build " + target, "Upload artifact",
                    {path.name: path.read_bytes() for path in archive.parent.iterdir()})
 
