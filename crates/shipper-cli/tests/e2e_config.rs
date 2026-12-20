@@ -299,6 +299,9 @@ fn config_init_partial_write_failure_is_reported_without_success() {
     // Limit only this child process. Ignoring SIGXFSZ makes the second write
     // return a real filesystem error after creating a partial regular file.
     let output = Command::new("/bin/sh")
+        // The limit also truncates LLVM's profile at exit. Discard only this
+        // child's counters so the rest of the coverage run can still merge.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .args([
             "-c",
             "set -eu; trap '' XFSZ; ulimit -f 1; exec \"$@\"",

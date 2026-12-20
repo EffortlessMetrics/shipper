@@ -289,7 +289,15 @@ impl Registry {
         let bin = self.root.join("bin");
         let path = env::var_os("PATH").context("PATH")?;
         let path = env::join_paths(std::iter::once(bin.clone()).chain(env::split_paths(&path)))?;
-        cmd.env("PATH", path)
+        // Without an explicit destination, instrumented children leave default
+        // profiles in the checkout and preflight correctly reports a dirty tree.
+        let profile = env::var_os("LLVM_PROFILE_FILE")
+            .filter(|path| !path.is_empty())
+            .map(std::path::absolute)
+            .transpose()?
+            .unwrap_or_else(|| self.root.join("journey-%m-%p.profraw"));
+        cmd.env("LLVM_PROFILE_FILE", profile)
+            .env("PATH", path)
             .env("CARGO", bin.join("cargo"))
             .env("SHIPPER_CARGO_BIN", bin.join("cargo"))
             .env("REAL_CARGO", env!("CARGO"))
