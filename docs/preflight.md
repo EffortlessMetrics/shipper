@@ -112,6 +112,14 @@ their new versions reach the registry. In package mode, Cargo checks each
 planned crate separately. A dependent crate can then fail to resolve a
 sibling version that exists only in the checkout.
 
+For each workspace check, Shipper gives Cargo a new temporary directory
+for both build and target files. Otherwise Cargo can verify a dependent
+crate against a cached copy of a sibling you edited without changing its
+version. Deleting files and reusing the same path can still hit that cache.
+Shipper keeps your Cargo home and registry settings. Allow space for a
+clean build and choose a temporary location where build scripts can run.
+On Unix, set `TMPDIR` before starting Shipper to select that location.
+
 **Controlled by:** `--no-verify` flag, `--verify-mode` flag, `--policy` flag, or `[verify] mode` / `[policy] mode` in config.
 
 **Skipped when:**
@@ -517,12 +525,19 @@ selected workspace root. For example, for a clean checkout targeting
 crates.io in workspace mode, run
 
 ```bash
-cargo publish --workspace --dry-run --registry crates-io
+(
+  check_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$check_dir"' EXIT
+  CARGO_TARGET_DIR="$check_dir" CARGO_BUILD_BUILD_DIR="$check_dir" \
+    cargo publish --workspace --dry-run --registry crates-io
+)
 ```
 
-For package mode, replace `--workspace` with `-p <package-name>`. Use the
-same Cargo registry name as the plan. Check index access, version
-requirements and the packaged manifest. If a sibling version is missing,
+For package mode, use your usual build directories and run
+`cargo publish -p "$package" --dry-run --registry crates-io` with `package`
+set to the failing crate. Use the same Cargo registry name as the plan.
+Check index access, version requirements and the packaged manifest.
+If a sibling version is missing,
 compare it with the planned versions. A pass in another mode does not clear
 the failed assessment. Resolve the cause and run preflight again.
 

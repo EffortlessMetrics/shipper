@@ -133,8 +133,10 @@ iterations. A timed-out child can have no exit code and empty output.
   set -eu
   export RUSTUP_TOOLCHAIN=1.95.0
   stage=$(mktemp -d)
+  stage=$(cd "$stage" && pwd -P)
   echo "Package and test builds are in $stage"
-  cargo package --workspace --locked --exclude xtask --target-dir "$stage"
+  CARGO_TARGET_DIR="$stage" CARGO_BUILD_BUILD_DIR="$stage" \
+    cargo package --workspace --locked --exclude xtask
   cd "$stage/package"
   mkdir .cargo
   {
@@ -151,21 +153,28 @@ iterations. A timed-out child can have no exit code and empty output.
     echo 'opt-level = 3'
   } > .cargo/config.toml
   export CARGO_NET_OFFLINE=true
-  cargo test --manifest-path shipper-core-*/Cargo.toml \
-    --target-dir ../tests --lib workspace_metadata_
+  export CARGO_TARGET_DIR="$stage/tests"
+  export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+  cargo test --manifest-path shipper-core-*/Cargo.toml --lib workspace_metadata_
   mv .cargo/config.toml .cargo/siblings.toml
   cargo --config .cargo/siblings.toml test \
-    --manifest-path shipper-cli-*/Cargo.toml --target-dir ../tests \
+    --manifest-path shipper-cli-*/Cargo.toml \
     --test e2e_doctor_summary --test e2e_status_durable
   cargo --config .cargo/siblings.toml test \
-    --manifest-path shipper-cli-*/Cargo.toml --target-dir ../tests --no-run
+    --manifest-path shipper-cli-*/Cargo.toml --no-run
 )
 ```
 
 Drop `--no-run` to run the packaged suite. Start with a new directory for
 each candidate, even at the same version. Cargo normalizes archive timestamps
-and a reused build directory can supply stale build scripts. Remove the
-printed temporary directory once you finish inspecting the results.
+and a reused build directory can supply stale build scripts. Cargo also
+caches sibling sources by temporary registry path in your Cargo home.
+Recreating an old path can select those sources again.
+
+Keep both variables set to the same absolute path. If Cargo 1.95 sees a
+relative path and an absolute path for the same directory, it can wait
+on its own artifact lock. Remove the printed temporary directory once
+you finish inspecting the results.
 
 To check just the recovery examples from a checkout, run
 `cargo test --locked -p shipper-cli --test e2e_publish recovery_guide`.

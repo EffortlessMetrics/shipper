@@ -160,7 +160,7 @@ cargo xtask check-doc-contracts --mode advisory
 
 PACKAGE_TARGET_DIR=$(mktemp -d)
 trap 'rm -rf "$PACKAGE_TARGET_DIR"' EXIT
-CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" \
+CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" CARGO_BUILD_BUILD_DIR="$PACKAGE_TARGET_DIR" \
   cargo package --workspace --locked --exclude xtask
 
 cargo changelog-roundtrip
@@ -186,11 +186,18 @@ git diff --check
 Keep the isolated archive proof above. For the
 [workspace dry run](../release-runbook.md#check-cargos-publish-dry-runs),
 Cargo 1.95 can verify the 13 packages together before their new versions
-are available on crates.io. Record the exit status and package versions.
+are available on crates.io. Use a fresh path for both directories on each
+run to prevent reuse of cached siblings. Record the exit status and package
+versions.
 Investigate any workspace failure, even if the archive check passed.
 
 ```bash
-cargo publish --workspace --dry-run --locked --registry crates-io
+(
+  check_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$check_dir"' EXIT
+  CARGO_TARGET_DIR="$check_dir" CARGO_BUILD_BUILD_DIR="$check_dir" \
+    cargo publish --workspace --dry-run --locked --registry crates-io
+)
 ```
 
 Check the five crates with no build or runtime dependencies on other

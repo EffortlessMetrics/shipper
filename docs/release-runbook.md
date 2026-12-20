@@ -155,7 +155,7 @@ cargo xtask check-doc-contracts --mode advisory
 
 PACKAGE_TARGET_DIR=$(mktemp -d)
 trap 'rm -rf "$PACKAGE_TARGET_DIR"' EXIT
-CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" \
+CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" CARGO_BUILD_BUILD_DIR="$PACKAGE_TARGET_DIR" \
   cargo package --workspace --locked --exclude xtask
 
 cargo changelog-roundtrip
@@ -167,10 +167,18 @@ The isolated package gate is the complete 13-crate archive proof. It makes Cargo
 ### Check Cargo's publish dry runs
 
 Keep the isolated archive proof above. To check the whole release together
-with the pinned Cargo 1.95 toolchain, run this from the clean workspace root.
+with Cargo 1.95, run this from the clean workspace root. Use a new path for
+each check. Cargo can reuse a cached sibling at the same version even if you
+delete the old target directory. A separate `build.build-dir` can also
+control where Cargo creates its temporary registry, so set both paths.
 
 ```bash
-cargo publish --workspace --dry-run --locked --registry crates-io
+(
+  check_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$check_dir"' EXIT
+  CARGO_TARGET_DIR="$check_dir" CARGO_BUILD_BUILD_DIR="$check_dir" \
+    cargo publish --workspace --dry-run --locked --registry crates-io
+)
 ```
 
 Cargo can verify dependent crates against the other packages selected in

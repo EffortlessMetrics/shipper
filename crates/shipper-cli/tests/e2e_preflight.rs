@@ -31,6 +31,9 @@ fn shipper_cmd() -> Command {
 #[path = "support/dry_run.rs"]
 mod dry_run;
 
+#[path = "e2e_preflight/workspace_cache.rs"]
+mod workspace_cache;
+
 fn loopback_shipper_cmd() -> Command {
     let mut command = shipper_cmd();
     command.arg("--allow-loopback");

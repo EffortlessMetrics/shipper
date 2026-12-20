@@ -28,10 +28,20 @@ pub(crate) fn run_command_in_dir(
     args: &[&str],
     dir: &std::path::Path,
 ) -> Result<CommandResult> {
+    run_command_in_dir_with_env(program, args, dir, &[])
+}
+
+/// Apply overrides to this child only. Directory paths need not be UTF-8.
+pub(crate) fn run_command_in_dir_with_env(
+    program: &str,
+    args: &[&str],
+    dir: &std::path::Path,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<CommandResult> {
     let start = std::time::Instant::now();
 
     let mut command = command_builder::base_command(program, args);
-    command.current_dir(dir);
+    command.current_dir(dir).envs(env.iter().copied());
 
     execution::run_and_capture(
         command,
