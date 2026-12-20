@@ -1,0 +1,6 @@
+kind: maintenance
+body: Use checked address layouts for registry policy and pin the boundaries of private, link-local and IPv4 transition ranges in tests. Registry access rules stay the same.
+time: 2026-12-20T02:29:24.741657196Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

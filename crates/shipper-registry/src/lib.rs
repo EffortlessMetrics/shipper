@@ -39,6 +39,7 @@ pub mod http;
 pub mod policy;
 
 #[cfg(test)]
+#[path = "tests/test_server.rs"]
 mod test_server;
 
 // Primary public API: the canonical, Registry-aware client.
