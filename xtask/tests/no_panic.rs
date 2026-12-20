@@ -7,30 +7,12 @@ use serde_json::Value;
 use serial_test::serial;
 use tempfile::TempDir;
 
+mod support;
+use support::command;
+
 const BASELINE: &str = "policy/no-panic-baseline.json";
 const REPORT: &str = "target/policy/no-panic-report.json";
 const CLEAN: &str = r#"{"schema_version":"1.0","entries":[]}"#;
-
-fn command(program: &str, root: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    cmd.current_dir(root);
-    // Keep both fixture writes and xtask's Git reads local. A hook can
-    // redirect the index, object store or configuration independently.
-    for (name, _) in std::env::vars_os() {
-        if name
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            cmd.env_remove(name);
-        }
-    }
-    cmd.env("GIT_CONFIG_NOSYSTEM", "1").env(
-        "GIT_CONFIG_GLOBAL",
-        if cfg!(windows) { "NUL" } else { "/dev/null" },
-    );
-    cmd
-}
 
 fn fixture(files: &[(&str, &str)]) -> TempDir {
     let dir = tempfile::tempdir().expect("temporary workspace");

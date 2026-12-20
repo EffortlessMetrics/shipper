@@ -13,7 +13,7 @@ This document describes the policy for non-Rust files in the `shipper` repositor
 
 | Surface | Location | Policy file |
 |---|---|---|
-| GitHub Actions workflows | `.github/workflows/*.yml` | `policy/workflow-allowlist.toml` |
+| GitHub Actions workflows | `.yml` and `.yaml` files under `.github/workflows/` | `policy/workflow-allowlist.toml` |
 | Dependabot config | `.github/dependabot.yml` | `policy/workflow-allowlist.toml` |
 | Codecov config | `codecov.yml` | `policy/non-rust-allowlist.toml` |
 | Cargo manifests and tracked lockfiles | Workspace, crates, `xtask`, `fuzz` and `fixtures/embedding` | `policy/dependency-surface-allowlist.toml` |
@@ -47,6 +47,8 @@ The `policy/process-allowlist.toml` receipts which shell commands and subprocess
 
 The `policy/network-allowlist.toml` applies the same lifecycle metadata to the external endpoints each workflow may contact. The release workflow's permitted endpoints include: `crates.io`, `static.crates.io`, GitHub Actions OIDC endpoint, GitHub API.
 
+These checks inspect recognized command names in `run:` blocks and literal HTTP(S) hostnames. An allowed hostname also covers its subdomains. Allowing `api.example.org` does not allow `example.org` or `other.example.org`. Review action internals, scripts and computed destinations separately. The workflow, process and network checks stop if a workflow they need to read is missing or invalid UTF-8.
+
 Process and network checkers fail closed on duplicate profile names and invalid lifecycle metadata. They reconcile orphan profiles only against tracked workflow files, excluding Dependabot configuration and removed workflow receipts. Their mode behavior is:
 
 | Finding | `advisory` | `blocking-allowlist` | `blocking-strict` |
@@ -57,7 +59,7 @@ Process and network checkers fail closed on duplicate profile names and invalid 
 
 ## Generated Files
 
-[The generated file ledger](../policy/generated-allowlist.toml) records the generator and regeneration command for snapshots, the no-panic baseline and badge JSON. Review regenerated changes before committing them. GitHub's [generated file attributes](../.gitattributes) cover the baseline and badges.
+[The generated file ledger](../policy/generated-allowlist.toml) records the generator and regeneration command for snapshots, the no-panic baseline and badge JSON. The count in `check-generated` is the number of distinct tracked files matching at least one entry. New kinds of generated files need an explicit entry. Review regenerated changes before committing them. GitHub's [generated file attributes](../.gitattributes) cover the baseline and badges.
 
 ## Executable Files
 
@@ -78,11 +80,13 @@ cargo xtask non-rust propose
 ```
 
 Inspect `target/policy/non-rust-proposal.md` and
-`target/policy/non-rust-proposed-allowlist.toml`. The proposal compares
-tracked files with the general allowlist. Dedicated ledgers can already
-cover some of the proposed files. Review the matching ledger and replace
-any placeholder fields before copying an entry. The proposal writes only
-under `target/policy/`.
+`target/policy/non-rust-proposed-allowlist.toml`. The proposal lists the same unreceipted
+paths as `check-file-policy`. Files covered by a dedicated ledger are
+excluded. For a new workflow, generated artifact, executable or dependency
+file, edit the corresponding ledger. For other files, replace each
+placeholder before copying the entry into the general allowlist.
+The proposal writes only under `target/policy/` and preserves the last
+file-policy report.
 
 ```sh
 cargo xtask check-file-policy --mode blocking-allowlist

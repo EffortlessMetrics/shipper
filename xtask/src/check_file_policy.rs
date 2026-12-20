@@ -16,20 +16,18 @@
 //! - **blocking-allowlist**: fail on unreceipted files, malformed entries
 //!   (missing required fields), and expired entries.
 //! - **blocking-strict**: also fail on unused entries (no tracked match) and
-//!   stale review dates (`review_after` in the past). Out of scope until a
-//!   dedicated cleanup pass — see `docs/policy/NON_RUST_ROLLOUT.md`.
+//!   stale review dates (`review_after` in the past).
 //!
 //! Outputs are written to `target/policy/file-policy-report.{md,json}` and
 //! consumed by `cargo xtask policy-report` (rollout PR 9).
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use globset::Glob;
 use serde::{Deserialize, Serialize};
+
+use crate::file_policy::{Selector, match_paths, tracked_non_rust};
 
 const ALLOWLIST_REL: &str = "policy/non-rust-allowlist.toml";
 const OUTPUT_DIR_REL: &str = "target/policy";
@@ -84,21 +82,6 @@ struct RawEntry {
 struct Entry {
     selector: Selector,
     raw: RawEntry,
-}
-
-#[derive(Debug, Clone)]
-enum Selector {
-    Path(String),
-    Pattern(String),
-}
-
-impl Entry {
-    fn label(&self) -> String {
-        match &self.selector {
-            Selector::Path(p) => format!("file: {p}"),
-            Selector::Pattern(p) => format!("glob: {p}"),
-        }
-    }
 }
 
 // ─── Findings ───────────────────────────────────────────────────────────────
@@ -156,45 +139,11 @@ struct Summary {
 
 pub fn check(mode: Mode) -> Result<()> {
     let workspace_root = workspace_root()?;
-    let tracked_all = enumerate_non_rust(&workspace_root)?;
-    let entries = load_allowlist(&workspace_root)?;
-    let companion_selectors = load_companion_selectors(&workspace_root)?;
-    let today = crate::dates::today_iso();
-
-    // Pre-filter: drop files already receipted in any companion ledger.
-    let tracked_non_rust: Vec<String> = tracked_all
-        .iter()
-        .filter(|path| !covered_by_companions(path, &companion_selectors))
-        .cloned()
-        .collect();
-    let deferred_count = tracked_all.len() - tracked_non_rust.len();
-
-    let findings = reconcile(&tracked_non_rust, &entries, &today);
-
-    let summary = Summary {
-        tracked_non_rust: tracked_non_rust.len(),
-        allowlist_entries: entries.len(),
-        unreceipted: findings.unreceipted.len(),
-        missing_fields: findings.missing_fields.len(),
-        expired: findings.expired.len(),
-        stale: findings.stale.len(),
-        unused: findings.unused.len(),
-    };
-    let _ = deferred_count; // surfaced via stdout summary below.
-
-    let report = Report {
-        tool: "cargo xtask check-file-policy",
-        mode: mode_str(mode),
-        today: today.clone(),
-        summary,
-        findings: findings.clone(),
-    };
-
+    let report = build_report(&workspace_root, mode)?;
     write_report(&workspace_root, &report)?;
     print_stdout_summary(&report);
 
-    let fail_required = mode_fails(mode, &report.findings);
-    if fail_required {
+    if mode_fails(mode, &report.findings) {
         bail!(
             "check-file-policy: {} mode found {} blocking issue(s); see {}/{}",
             report.mode,
@@ -206,26 +155,49 @@ pub fn check(mode: Mode) -> Result<()> {
     Ok(())
 }
 
+/// Share the exact path scope with the proposal command without overwriting
+/// a previous strict report or turning lifecycle findings into proposals.
+pub(super) fn unreceipted_paths(workspace_root: &Path) -> Result<Vec<String>> {
+    Ok(build_report(workspace_root, Mode::Advisory)?
+        .findings
+        .unreceipted)
+}
+
+fn build_report(workspace_root: &Path, mode: Mode) -> Result<Report> {
+    let mut tracked = tracked_non_rust(workspace_root)?;
+    let entries = load_allowlist(workspace_root)?;
+    let companion_selectors = load_companion_selectors(workspace_root)?;
+    let today = crate::dates::today_iso();
+
+    tracked.retain(|path| {
+        !companion_selectors
+            .iter()
+            .any(|selector| selector.matches(path))
+    });
+    let findings = reconcile(&tracked, &entries, &today);
+
+    let summary = Summary {
+        tracked_non_rust: tracked.len(),
+        allowlist_entries: entries.len(),
+        unreceipted: findings.unreceipted.len(),
+        missing_fields: findings.missing_fields.len(),
+        expired: findings.expired.len(),
+        stale: findings.stale.len(),
+        unused: findings.unused.len(),
+    };
+    Ok(Report {
+        tool: "cargo xtask check-file-policy",
+        mode: mode_str(mode),
+        today,
+        summary,
+        findings,
+    })
+}
+
 // ─── Reconciliation ─────────────────────────────────────────────────────────
 
 fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
-    // Build matchers and track which entries matched anything.
-    let mut entry_matched: Vec<bool> = vec![false; entries.len()];
-    let mut covered: BTreeSet<&str> = BTreeSet::new();
-
-    for path in tracked {
-        for (idx, entry) in entries.iter().enumerate() {
-            let matched = match &entry.selector {
-                Selector::Path(p) => p == path,
-                Selector::Pattern(pat) => glob_matches(pat, path),
-            };
-            if matched {
-                entry_matched[idx] = true;
-                covered.insert(path.as_str());
-            }
-        }
-    }
-
+    let (covered, unused) = match_paths(tracked, entries.iter().map(|entry| &entry.selector));
     let unreceipted: Vec<String> = tracked
         .iter()
         .filter(|p| !covered.contains(p.as_str()))
@@ -240,7 +212,7 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
                 None
             } else {
                 Some(MissingFields {
-                    entry: e.label(),
+                    entry: e.selector.label(),
                     missing,
                 })
             }
@@ -253,7 +225,7 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
             e.raw.expires.as_ref().and_then(|exp| {
                 if crate::dates::date_is_past(exp, today) {
                     Some(ExpiredEntry {
-                        entry: e.label(),
+                        entry: e.selector.label(),
                         expires: exp.clone(),
                         today: today.to_string(),
                     })
@@ -270,7 +242,7 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
             e.raw.review_after.as_ref().and_then(|rev| {
                 if crate::dates::date_is_past(rev, today) {
                     Some(StaleEntry {
-                        entry: e.label(),
+                        entry: e.selector.label(),
                         review_after: rev.clone(),
                         today: today.to_string(),
                     })
@@ -279,12 +251,6 @@ fn reconcile(tracked: &[String], entries: &[Entry], today: &str) -> Findings {
                 }
             })
         })
-        .collect();
-
-    let unused: Vec<String> = entries
-        .iter()
-        .zip(entry_matched.iter())
-        .filter_map(|(e, &m)| if m { None } else { Some(e.label()) })
         .collect();
 
     Findings {
@@ -328,13 +294,6 @@ fn missing_required_fields(raw: &RawEntry) -> Vec<String> {
     missing
 }
 
-fn glob_matches(pattern: &str, path: &str) -> bool {
-    match Glob::new(pattern) {
-        Ok(g) => g.compile_matcher().is_match(path),
-        Err(_) => false,
-    }
-}
-
 // ─── Mode semantics ─────────────────────────────────────────────────────────
 
 fn mode_str(mode: Mode) -> &'static str {
@@ -371,48 +330,6 @@ fn blocking_count(mode: Mode, f: &Findings) -> usize {
 
 // ─── IO helpers ─────────────────────────────────────────────────────────────
 
-fn enumerate_non_rust(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
-        .arg("ls-files")
-        .arg("-z")
-        .output()
-        .context("running `git ls-files -z`")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "`git ls-files -z` exited {}: {}",
-            output.status,
-            stderr.trim()
-        );
-    }
-    let mut paths: Vec<String> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        .filter(|p| {
-            !Path::new(p)
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-        })
-        .collect();
-    paths.sort();
-    Ok(paths)
-}
-
-/// Selector loaded from a *companion* ledger (generated / executable /
-/// dependency-surface / workflow). Used only for pre-filtering: if any
-/// companion selector matches a tracked file, that file is the other
-/// checker's job and is excluded from this checker's universe.
-#[derive(Debug, Clone)]
-enum CompanionSelector {
-    Path(String),
-    Pattern(String),
-}
-
 #[derive(Debug, Deserialize)]
 struct CompanionDoc {
     #[serde(default)]
@@ -429,35 +346,31 @@ struct CompanionRow {
     pattern: Option<String>,
 }
 
-fn load_companion_selectors(workspace_root: &Path) -> Result<Vec<CompanionSelector>> {
+fn load_companion_selectors(workspace_root: &Path) -> Result<Vec<Selector>> {
     let mut out = Vec::new();
     for rel in COMPANION_LEDGERS {
         let path = workspace_root.join(rel);
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
-            Err(_) => continue, // ledger absent ⇒ no selectors to add.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
         };
         let doc: CompanionDoc = toml::from_str(&raw)
             .with_context(|| format!("parsing companion TOML in {}", path.display()))?;
         for row in doc.file.into_iter().chain(doc.workflow) {
             if let Some(p) = row.path {
-                out.push(CompanionSelector::Path(p));
+                out.push(Selector::Path(p));
             }
         }
         for row in doc.glob {
             if let Some(p) = row.pattern {
-                out.push(CompanionSelector::Pattern(p));
+                out.push(
+                    Selector::pattern(&p).with_context(|| format!("invalid pattern in {rel}"))?,
+                );
             }
         }
     }
     Ok(out)
-}
-
-fn covered_by_companions(path: &str, selectors: &[CompanionSelector]) -> bool {
-    selectors.iter().any(|sel| match sel {
-        CompanionSelector::Path(p) => p == path,
-        CompanionSelector::Pattern(pat) => glob_matches(pat, path),
-    })
 }
 
 fn load_allowlist(workspace_root: &Path) -> Result<Vec<Entry>> {
@@ -477,7 +390,8 @@ fn load_allowlist(workspace_root: &Path) -> Result<Vec<Entry>> {
     for raw in doc.glob {
         let pattern = raw.pattern.clone().unwrap_or_default();
         entries.push(Entry {
-            selector: Selector::Pattern(pattern),
+            selector: Selector::pattern(&pattern)
+                .context("invalid pattern in non-Rust allowlist")?,
             raw,
         });
     }

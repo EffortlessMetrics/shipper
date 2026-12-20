@@ -1,7 +1,7 @@
 //! `cargo xtask non-rust propose`
 //!
-//! Finds tracked non-Rust files that are not yet receipted in
-//! `policy/non-rust-allowlist.toml` and writes a draft TOML allowlist
+//! Uses the same unreceipted paths as `check-file-policy`, excluding files
+//! covered by dedicated ledgers. Writes a draft TOML allowlist
 //! plus a human-readable proposal document to `target/policy/`.
 //!
 //! **This command never mutates `policy/non-rust-allowlist.toml`.** The output
@@ -16,23 +16,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use globset::Glob;
-use serde::Deserialize;
+use anyhow::{Context, Result};
 
-const ALLOWLIST_REL: &str = "policy/non-rust-allowlist.toml";
 const OUTPUT_DIR_REL: &str = "target/policy";
 const PROPOSED_TOML: &str = "non-rust-proposed-allowlist.toml";
 const PROPOSAL_MD: &str = "non-rust-proposal.md";
 
 pub fn propose() -> Result<()> {
     let workspace_root = workspace_root()?;
-    let tracked = enumerate_non_rust(&workspace_root)?;
-    let entries = load_allowlist(&workspace_root)?;
-    let unreceipted = find_unreceipted(&tracked, &entries);
+    let unreceipted = crate::check_file_policy::unreceipted_paths(&workspace_root)?;
 
     let today = crate::dates::today_iso();
     let review_after = review_after_iso(&today);
@@ -59,99 +53,6 @@ pub fn propose() -> Result<()> {
         PROPOSAL_MD,
     );
     Ok(())
-}
-
-// ─── Allowlist deserialization (intentionally duplicated from
-// check_file_policy until a follow-up DRY pass) ──────────────────────────────
-
-#[derive(Debug, Deserialize)]
-struct AllowlistDoc {
-    #[serde(default)]
-    file: Vec<RawEntry>,
-    #[serde(default)]
-    glob: Vec<RawEntry>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct RawEntry {
-    path: Option<String>,
-    pattern: Option<String>,
-}
-
-enum Selector {
-    Path(String),
-    Pattern(String),
-}
-
-fn load_allowlist(workspace_root: &Path) -> Result<Vec<Selector>> {
-    let path = workspace_root.join(ALLOWLIST_REL);
-    let raw = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let doc: AllowlistDoc =
-        toml::from_str(&raw).with_context(|| format!("parsing TOML in {}", path.display()))?;
-
-    let mut entries = Vec::with_capacity(doc.file.len() + doc.glob.len());
-    for raw in doc.file {
-        if let Some(p) = raw.path {
-            entries.push(Selector::Path(p));
-        }
-    }
-    for raw in doc.glob {
-        if let Some(p) = raw.pattern {
-            entries.push(Selector::Pattern(p));
-        }
-    }
-    Ok(entries)
-}
-
-fn find_unreceipted(tracked: &[String], entries: &[Selector]) -> Vec<String> {
-    tracked
-        .iter()
-        .filter(|path| !any_match(entries, path))
-        .cloned()
-        .collect()
-}
-
-fn any_match(entries: &[Selector], path: &str) -> bool {
-    entries.iter().any(|sel| match sel {
-        Selector::Path(p) => p == path,
-        Selector::Pattern(pat) => Glob::new(pat)
-            .map(|g| g.compile_matcher().is_match(path))
-            .unwrap_or(false),
-    })
-}
-
-// ─── Tracked-file enumeration ───────────────────────────────────────────────
-
-fn enumerate_non_rust(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
-        .arg("ls-files")
-        .arg("-z")
-        .output()
-        .context("running `git ls-files -z`")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "`git ls-files -z` exited {}: {}",
-            output.status,
-            stderr.trim()
-        );
-    }
-    let mut paths: Vec<String> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        .filter(|p| {
-            !Path::new(p)
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-        })
-        .collect();
-    paths.sort();
-    Ok(paths)
 }
 
 fn workspace_root() -> Result<PathBuf> {
@@ -227,7 +128,7 @@ fn render_markdown(unreceipted: &[String], today: &str, review_after: &str) -> S
     ));
     out.push_str("2. Replace every `TODO` field with a real value. The minimum: a durable `reason`, a real `owner`, and a real `kind`/`surface`/`classification`.\n");
     out.push_str("3. If the entry's true disposition is \"this file will be removed or converted\", set `reason = \"Scheduled to be converted to Rust/xtask\"` and add an `expires` date.\n");
-    out.push_str("4. Copy the edited entry into `policy/non-rust-allowlist.toml`.\n");
+    out.push_str("4. Use the dedicated ledger for workflows, dependencies, executables or generated files. Otherwise copy the edited entry into `policy/non-rust-allowlist.toml`.\n");
     out.push_str(
         "5. Re-run `cargo xtask check-file-policy --mode advisory` to verify coverage.\n\n",
     );

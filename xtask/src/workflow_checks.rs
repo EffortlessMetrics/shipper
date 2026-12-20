@@ -2,22 +2,18 @@
 //!
 //! Three subcommands:
 //!
-//! - `cargo xtask check-workflow-surfaces`  — every `.github/workflows/*.yml`
+//! - `cargo xtask check-workflow-surfaces`  — each `.yml` or `.yaml` workflow
 //!   (and `.github/dependabot.yml`) must be receipted in
 //!   `policy/workflow-allowlist.toml`. Each entry must name a
 //!   `process_policy` and `network_policy` that exist in their respective
 //!   ledgers.
-//! - `cargo xtask check-process-policy`     — for each receipted workflow,
-//!   scan its file content for command names; flag commands present in any
-//!   other process profile but NOT in this workflow's declared profile.
-//! - `cargo xtask check-network-policy`     — for each receipted workflow,
-//!   scan its file content for `https?://<host>` URLs; flag hostnames not in
-//!   the declared network profile.
+//! - `cargo xtask check-process-policy` compares recognized command names
+//!   in workflow run blocks with each workflow's process profile.
+//! - `cargo xtask check-network-policy` checks literal HTTP(S) hostnames
+//!   against the workflow's allowed endpoints and their subdomains.
 //!
-//! All three accept `--mode advisory|blocking-allowlist|blocking-strict`.
-//! The user's spec for PR 8 says explicitly "start simple": these checks are
-//! grep-style heuristics, not full YAML/AST parsers. Advisory mode is the
-//! default and what CI runs (PR 10).
+//! These checks are static heuristics. CI runs them in blocking-allowlist
+//! mode. All modes require readable input, including advisory reports.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -266,7 +262,9 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
 
     // unreceipted / unused
     let entry_paths: BTreeSet<String> = entries.iter().filter_map(|e| e.path.clone()).collect();
-    let workflow_set: BTreeSet<&str> = workflows.iter().map(String::as_str).collect();
+    // Both guard checks must analyze the same bytes. Only read paths from
+    // the Git inventory, never arbitrary paths supplied by ledger entries.
+    let contents = workflow_contents(&workspace_root, &workflows)?;
 
     let unreceipted: Vec<String> = workflows
         .iter()
@@ -278,7 +276,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .filter_map(|e| {
             e.path
                 .as_ref()
-                .filter(|p| !workflow_set.contains(p.as_str()))
+                .filter(|p| !contents.contains_key(p.as_str()))
                 .cloned()
         })
         .collect();
@@ -361,8 +359,8 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         }
     }
 
-    let repository_guard_violations = repository_guard_violations(&workspace_root, &entries);
-    let authority_violations = workflow_authority_violations(&workspace_root, &entries);
+    let repository_guard_violations = repository_guard_violations(&contents, &entries);
+    let authority_violations = workflow_authority_violations(&contents, &entries);
 
     // Reconcile every authority finding against the exact exception ledger.
     // `Date::MAX` as the fallback fails closed: with no readable date,
@@ -748,7 +746,7 @@ fn render_authority_exception_sections(out: &mut String, r: &WorkflowReport) {
 }
 
 fn repository_guard_violations(
-    workspace_root: &Path,
+    contents: &BTreeMap<&str, String>,
     entries: &[RawWorkflowEntry],
 ) -> Vec<RepositoryGuardViolation> {
     let mut violations = Vec::new();
@@ -770,8 +768,11 @@ fn repository_guard_violations(
             None => continue,
         };
 
-        let content = read_workflow_content(workspace_root, &path).unwrap_or_default();
-        let unguarded_jobs = workflow_jobs_missing_repository_guard(&content, &required_repository);
+        let Some(content) = contents.get(path.as_str()) else {
+            // A removed workflow is already reported as an unused entry.
+            continue;
+        };
+        let unguarded_jobs = workflow_jobs_missing_repository_guard(content, &required_repository);
         if unguarded_jobs.is_empty() {
             continue;
         }
@@ -808,7 +809,7 @@ struct PermissionScope {
 /// syntax validation remains actionlint's responsibility; this function owns
 /// only authority-bearing patterns that need a stable policy signal.
 fn workflow_authority_violations(
-    workspace_root: &Path,
+    contents: &BTreeMap<&str, String>,
     entries: &[RawWorkflowEntry],
 ) -> Vec<WorkflowAuthorityFinding> {
     let mut findings = Vec::new();
@@ -820,14 +821,14 @@ fn workflow_authority_violations(
         let Some(path) = entry.path.as_deref() else {
             continue;
         };
-        let Ok(content) = read_workflow_content(workspace_root, path) else {
+        let Some(content) = contents.get(path) else {
             continue;
         };
         findings.extend(analyze_workflow_authority(
             path,
             entry.kind.as_deref().unwrap_or("unknown"),
             entry.required_repository_guard.as_deref(),
-            &content,
+            content,
         ));
     }
 
@@ -2267,7 +2268,7 @@ fn check_process_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
             .map(|p| p.allowed_processes.iter().cloned().collect())
             .unwrap_or_default();
 
-        let content = read_workflow_content(workspace_root, path).unwrap_or_default();
+        let content = read_workflow_content(workspace_root, path)?;
         let detected = detect_commands_in_runs(&content, KNOWN_COMMANDS);
         let unknown: Vec<String> = detected
             .iter()
@@ -2326,7 +2327,7 @@ fn check_network_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
             .map(|p| p.allowed_endpoints.iter().cloned().collect())
             .unwrap_or_default();
 
-        let content = read_workflow_content(workspace_root, path).unwrap_or_default();
+        let content = read_workflow_content(workspace_root, path)?;
         let mut detected: BTreeSet<String> = BTreeSet::new();
         for caps in host_re.captures_iter(&content) {
             if let Some(host) = caps.get(1) {
@@ -2415,13 +2416,11 @@ fn finish_profile_scan(
 }
 
 fn endpoint_covered(host: &str, allowed: &BTreeSet<String>) -> bool {
-    // Exact match, or `host` is a subdomain of an allowed entry.
-    if allowed.contains(host) {
-        return true;
-    }
-    allowed.iter().any(|a| {
-        host == a || host.ends_with(&format!(".{}", a)) || a.ends_with(&format!(".{}", host))
-    })
+    allowed.contains(host)
+        || allowed.iter().any(|domain| {
+            host.strip_suffix(domain.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.'))
+        })
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -2473,7 +2472,9 @@ fn tracked_workflow_files(workspace_root: &Path) -> Result<Vec<String>> {
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        .filter(|p| p.starts_with(".github/workflows/") && p.ends_with(".yml"))
+        .filter(|p| {
+            p.starts_with(".github/workflows/") && (p.ends_with(".yml") || p.ends_with(".yaml"))
+        })
         .collect();
     paths.sort();
     Ok(paths)
@@ -2674,6 +2675,16 @@ fn referenced_profiles(
         .collect()
 }
 
+fn workflow_contents<'a>(
+    root: &Path,
+    workflows: &'a [String],
+) -> Result<BTreeMap<&'a str, String>> {
+    workflows
+        .iter()
+        .map(|path| Ok((path.as_str(), read_workflow_content(root, path)?)))
+        .collect()
+}
+
 fn read_workflow_content(workspace_root: &Path, rel: &str) -> Result<String> {
     let path = workspace_root.join(rel);
     fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
@@ -2681,83 +2692,53 @@ fn read_workflow_content(workspace_root: &Path, rel: &str) -> Result<String> {
 
 /// Position-aware command detection inside `run:` blocks only.
 ///
-/// The previous implementation grep-matched the whole YAML for known
-/// command tokens, which produced false positives where a command name
-/// appears as a cargo build target (`-p shipper`), an action ref
-/// (`taiki-e/install-action`), or in a step `name:` line. This refined
-/// scanner:
-///
-/// 1. Walks the YAML by indentation and picks out content under
-///    `run:` keys — both inline (`run: cargo build`) and block scalars
-///    (`run: |` followed by indented lines).
-/// 2. Splits each run-block's content by shell statement separators
-///    (newline, `;`, `&&`, `||`, `|`).
-/// 3. Looks at the **first word** of each segment. Only that first
-///    word can be a command in shell semantics; subsequent tokens are
-///    arguments.
-/// 4. Strips leading redirections and environment-variable assignments
-///    (`FOO=bar cmd ...` ⇒ `cmd`).
-///
-/// `cargo build -p shipper` now flags `cargo` and nothing else.
-/// `sudo apt-get install -y gcc` flags `sudo`.
-/// `mkdir -p /tmp/x` flags `mkdir`.
+/// Match the first command token of each shell segment, leaving step
+/// names, actions and arguments such as `cargo build -p shipper` alone.
+/// This is an indentation-based heuristic for ordinary workflow steps.
 fn detect_commands_in_runs(yaml_text: &str, vocabulary: &[&str]) -> Vec<String> {
     let mut found: BTreeSet<String> = BTreeSet::new();
     let vocab: BTreeSet<&str> = vocabulary.iter().copied().collect();
 
-    let mut buffer = String::new();
-    let mut in_run_block = false;
-    let mut run_indent: usize = 0;
-
+    let mut run_indent = None;
     for line in yaml_text.lines() {
-        let indent = line.len() - line.trim_start().len();
         let trimmed = line.trim_start();
-
-        // If we're inside a run block and the next line's indentation
-        // returns to or below the run's `run:` key indent, the block ends.
-        if in_run_block && !trimmed.is_empty() && indent <= run_indent {
-            scan_run_content(&buffer, &vocab, &mut found);
-            buffer.clear();
-            in_run_block = false;
-        }
-
-        if let Some(rest) = trimmed.strip_prefix("run:") {
-            // Flush any prior unterminated block (defensive).
-            if in_run_block {
-                scan_run_content(&buffer, &vocab, &mut found);
-                buffer.clear();
-            }
-            in_run_block = true;
-            run_indent = indent;
-            let value = rest.trim();
-            // Block-scalar markers: `|`, `>`, `|-`, `>-`, `|+`, `>+`.
-            if !value.is_empty() && !matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
-                buffer.push_str(value);
-                buffer.push('\n');
-            }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
 
-        if in_run_block {
-            // Skip blank lines (don't end the block; YAML allows them inside).
-            if !trimmed.is_empty() {
-                buffer.push_str(trimmed);
-                buffer.push('\n');
+        if let Some(parent) = run_indent {
+            if line.len() - trimmed.len() > parent {
+                scan_run_content(trimmed, &vocab, &mut found);
+                continue;
             }
+            run_indent = None;
         }
-    }
-    if in_run_block && !buffer.is_empty() {
-        scan_run_content(&buffer, &vocab, &mut found);
+
+        // A step can start with `- run:`. Use the key's column, not the
+        // dash, so siblings such as `name:` and `shell:` end the script.
+        let key = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+        let Some(rest) = key.strip_prefix("run:") else {
+            continue;
+        };
+        run_indent = Some(line.len() - key.len());
+        let value = strip_yaml_inline_comment(rest).trim();
+        if value.is_empty() || is_yaml_block_scalar(value) {
+            continue;
+        }
+
+        // Remove the YAML scalar's outer quotes, keeping shell arguments.
+        let command = ['\'', '"']
+            .into_iter()
+            .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(value);
+        scan_run_content(command, &vocab, &mut found);
     }
 
     found.into_iter().collect()
 }
 
 fn scan_run_content(content: &str, vocab: &BTreeSet<&str>, found: &mut BTreeSet<String>) {
-    // Split by shell separators. We don't try to honor quoted strings;
-    // false-negatives there are acceptable (an attacker hiding a command
-    // inside quoted strings would also need to break out of them, and the
-    // policy stack assumes review).
+    // Shell quoting and expansion still require source review.
     let separators: &[char] = &['\n', ';', '|', '&'];
     for raw_segment in content.split(separators) {
         let segment = raw_segment.trim();
@@ -4464,6 +4445,42 @@ review_after = "2026-11-06"
     }
 
     #[test]
+    fn process_scan_handles_run_as_the_first_step_key() {
+        let workflow = r#"
+jobs:
+  smoke:
+    steps:
+      - run: docker --version
+        name: npm
+      - run: |-
+          FOO=1 cargo build -p shipper && curl https://example.org
+        shell: bash
+      - name: node
+        run: 'python3 check.py'
+      - run: "jq --version" # validate the helper
+"#;
+        assert_eq!(
+            detect_commands_in_runs(workflow, KNOWN_COMMANDS),
+            ["cargo", "curl", "docker", "jq", "python3"]
+        );
+    }
+
+    #[test]
+    fn endpoint_grants_extend_only_to_descendants() {
+        let allowed = BTreeSet::from(["api.example.org".to_string()]);
+        assert!(endpoint_covered("api.example.org", &allowed));
+        assert!(endpoint_covered("v1.api.example.org", &allowed));
+        for host in [
+            "example.org",
+            "other.example.org",
+            "notapi.example.org",
+            "api.example.org.invalid",
+        ] {
+            assert!(!endpoint_covered(host, &allowed), "{host}");
+        }
+    }
+
+    #[test]
     fn process_and_network_adapters_enforce_lifecycle_modes_and_reports() {
         #[derive(Clone, Copy)]
         struct Case {
@@ -4633,6 +4650,13 @@ network_policy = "ci"
                         .expect("read adapter report"),
                 )
                 .expect("parse adapter report");
+                if case.name == "valid" {
+                    let expected = match kind {
+                        ProfileKind::Process => serde_json::json!(["cargo", "curl"]),
+                        ProfileKind::Network => serde_json::json!(["crates.io"]),
+                    };
+                    assert_eq!(report["workflows"][0]["detected"], expected);
+                }
                 assert_eq!(report["summary"]["missing_fields"], case.missing);
                 assert_eq!(report["summary"]["invalid_profiles"], case.invalid);
                 assert_eq!(report["summary"]["stale"], case.stale);

@@ -10,7 +10,6 @@
 //! `target/policy/<check>-report.{md,json}` and feed PR 9's unified
 //! `policy-report`.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +17,8 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use globset::Glob;
 use serde::{Deserialize, Serialize};
+
+use crate::file_policy::{Selector, git_ls_files, match_paths};
 
 const OUTPUT_DIR_REL: &str = "target/policy";
 
@@ -61,21 +62,6 @@ struct RawEntry {
 struct Entry {
     selector: Selector,
     raw: RawEntry,
-}
-
-#[derive(Debug, Clone)]
-enum Selector {
-    Path(String),
-    Pattern(String),
-}
-
-impl Entry {
-    fn label(&self) -> String {
-        match &self.selector {
-            Selector::Path(p) => format!("file: {p}"),
-            Selector::Pattern(p) => format!("glob: {p}"),
-        }
-    }
 }
 
 // ─── Findings ───────────────────────────────────────────────────────────────
@@ -201,24 +187,13 @@ fn run_check(
 ) -> Result<()> {
     let workspace_root = workspace_root()?;
     let entries = load_allowlist(&workspace_root, allowlist_rel)?;
-    let receipt_universe = collect_receipt_universe(&workspace_root, universe_src)?;
-    // For `unused` detection an entry must be able to match against every
-    // tracked file, not just the scoped receipt universe — otherwise a glob
-    // like `**/*.snap` looks "unused" in EntriesOnly mode because the
-    // receipt universe is empty.
-    let match_universe = collect_match_universe(&workspace_root, universe_src)?;
+    let paths = collect_match_universe(&workspace_root, universe_src)?;
     let today = crate::dates::today_iso();
-
-    let findings = reconcile(
-        &receipt_universe,
-        &match_universe,
-        &entries,
-        required_fields,
-        &today,
-    );
+    let (universe_size, findings) =
+        reconcile(&paths, &entries, universe_src, required_fields, &today);
 
     let summary = Summary {
-        universe_size: receipt_universe.len(),
+        universe_size,
         universe_label,
         allowlist_entries: entries.len(),
         unreceipted: findings.unreceipted.len(),
@@ -231,20 +206,21 @@ fn run_check(
     let report = Report {
         tool,
         mode: mode_str(mode),
-        today: today.clone(),
+        today,
         summary,
-        findings: findings.clone(),
+        findings,
     };
 
     write_report(&workspace_root, report_basename, &report)?;
     print_stdout_summary(&report);
 
-    if mode_fails(mode, &report.findings, universe_src) {
+    let blocking = blocking_count(mode, &report.findings);
+    if blocking > 0 {
         bail!(
             "{}: {} mode found {} blocking issue(s); see {}/{}.md",
             tool,
             report.mode,
-            blocking_count(mode, &report.findings, universe_src),
+            blocking,
             OUTPUT_DIR_REL,
             report_basename,
         );
@@ -255,40 +231,26 @@ fn run_check(
 // ─── Reconciliation ─────────────────────────────────────────────────────────
 
 fn reconcile(
-    receipt_universe: &[String],
-    match_universe: &[String],
+    paths: &[String],
     entries: &[Entry],
+    source: UniverseSource,
     required_fields: RequiredFieldSet,
     today: &str,
-) -> Findings {
-    // `entry_matched` is computed against the full match universe so that
-    // patterns like `**/*.snap` register as "used" even when the receipt
-    // universe is empty (EntriesOnly mode).
-    let mut entry_matched: Vec<bool> = vec![false; entries.len()];
-    for path in match_universe {
-        for (idx, entry) in entries.iter().enumerate() {
-            if entry_matches(entry, path) {
-                entry_matched[idx] = true;
-            }
-        }
-    }
-
-    // `covered` is scoped to the receipt universe — only files that *must*
-    // be receipted count for the unreceipted finding.
-    let mut covered: BTreeSet<&str> = BTreeSet::new();
-    for path in receipt_universe {
-        for entry in entries {
-            if entry_matches(entry, path) {
-                covered.insert(path.as_str());
-            }
-        }
-    }
-
-    let unreceipted: Vec<String> = receipt_universe
-        .iter()
-        .filter(|p| !covered.contains(p.as_str()))
-        .cloned()
-        .collect();
+) -> (usize, Findings) {
+    let (covered, unused) = match_paths(paths, entries.iter().map(|entry| &entry.selector));
+    // The generated ledger defines its own scope. Executable bits and
+    // manifest names give the other checks an independent inventory.
+    let (universe_size, unreceipted) = match source {
+        UniverseSource::EntriesOnly => (covered.len(), Vec::new()),
+        UniverseSource::ExecutableTrackedFiles | UniverseSource::DependencySurfaceFiles => (
+            paths.len(),
+            paths
+                .iter()
+                .filter(|p| !covered.contains(p.as_str()))
+                .cloned()
+                .collect(),
+        ),
+    };
 
     let missing_fields: Vec<MissingFields> = entries
         .iter()
@@ -298,7 +260,7 @@ fn reconcile(
                 None
             } else {
                 Some(MissingFields {
-                    entry: e.label(),
+                    entry: e.selector.label(),
                     missing,
                 })
             }
@@ -311,7 +273,7 @@ fn reconcile(
             e.raw.expires.as_ref().and_then(|exp| {
                 if crate::dates::date_is_past(exp, today) {
                     Some(ExpiredEntry {
-                        entry: e.label(),
+                        entry: e.selector.label(),
                         expires: exp.clone(),
                         today: today.to_string(),
                     })
@@ -328,7 +290,7 @@ fn reconcile(
             e.raw.review_after.as_ref().and_then(|rev| {
                 if crate::dates::date_is_past(rev, today) {
                     Some(StaleEntry {
-                        entry: e.label(),
+                        entry: e.selector.label(),
                         review_after: rev.clone(),
                         today: today.to_string(),
                     })
@@ -339,19 +301,16 @@ fn reconcile(
         })
         .collect();
 
-    let unused: Vec<String> = entries
-        .iter()
-        .zip(entry_matched.iter())
-        .filter_map(|(e, &m)| if m { None } else { Some(e.label()) })
-        .collect();
-
-    Findings {
-        unreceipted,
-        missing_fields,
-        expired,
-        stale,
-        unused,
-    }
+    (
+        universe_size,
+        Findings {
+            unreceipted,
+            missing_fields,
+            expired,
+            stale,
+            unused,
+        },
+    )
 }
 
 fn missing_required_fields(raw: &RawEntry, set: RequiredFieldSet) -> Vec<String> {
@@ -384,20 +343,6 @@ fn missing_required_fields(raw: &RawEntry, set: RequiredFieldSet) -> Vec<String>
     missing
 }
 
-fn glob_matches(pattern: &str, path: &str) -> bool {
-    match Glob::new(pattern) {
-        Ok(g) => g.compile_matcher().is_match(path),
-        Err(_) => false,
-    }
-}
-
-fn entry_matches(entry: &Entry, path: &str) -> bool {
-    match &entry.selector {
-        Selector::Path(p) => p == path,
-        Selector::Pattern(pat) => glob_matches(pat, path),
-    }
-}
-
 // ─── Mode semantics ─────────────────────────────────────────────────────────
 
 fn mode_str(mode: Mode) -> &'static str {
@@ -408,83 +353,26 @@ fn mode_str(mode: Mode) -> &'static str {
     }
 }
 
-fn mode_fails(mode: Mode, f: &Findings, src: UniverseSource) -> bool {
-    let unreceipted_meaningful = !matches!(src, UniverseSource::EntriesOnly);
+fn blocking_count(mode: Mode, f: &Findings) -> usize {
+    let violations = f.unreceipted.len() + f.missing_fields.len() + f.expired.len();
     match mode {
-        Mode::Advisory => false,
-        Mode::BlockingAllowlist => {
-            (unreceipted_meaningful && !f.unreceipted.is_empty())
-                || !f.missing_fields.is_empty()
-                || !f.expired.is_empty()
-        }
-        Mode::BlockingStrict => {
-            (unreceipted_meaningful && !f.unreceipted.is_empty())
-                || !f.missing_fields.is_empty()
-                || !f.expired.is_empty()
-                || !f.unused.is_empty()
-                || !f.stale.is_empty()
-        }
+        Mode::Advisory => 0,
+        Mode::BlockingAllowlist => violations,
+        Mode::BlockingStrict => violations + f.unused.len() + f.stale.len(),
     }
-}
-
-fn blocking_count(mode: Mode, f: &Findings, src: UniverseSource) -> usize {
-    let unreceipted_meaningful = !matches!(src, UniverseSource::EntriesOnly);
-    let mut n = f.missing_fields.len() + f.expired.len();
-    if unreceipted_meaningful {
-        n += f.unreceipted.len();
-    }
-    if matches!(mode, Mode::BlockingStrict) {
-        n += f.unused.len() + f.stale.len();
-    }
-    n
 }
 
 // ─── Universe collection ────────────────────────────────────────────────────
-
-/// Files that *must* be receipted (used for the unreceipted finding).
-fn collect_receipt_universe(workspace_root: &Path, src: UniverseSource) -> Result<Vec<String>> {
-    match src {
-        UniverseSource::EntriesOnly => Ok(Vec::new()),
-        UniverseSource::ExecutableTrackedFiles => executable_tracked_files(workspace_root),
-        UniverseSource::DependencySurfaceFiles => dependency_surface_files(workspace_root),
-    }
-}
 
 /// Files an entry is allowed to match against (used for the unused finding).
 /// For EntriesOnly checks we still want patterns like `**/*.snap` to count
 /// as matched if real tracked files satisfy them.
 fn collect_match_universe(workspace_root: &Path, src: UniverseSource) -> Result<Vec<String>> {
     match src {
-        UniverseSource::EntriesOnly => all_tracked_files(workspace_root),
+        UniverseSource::EntriesOnly => git_ls_files(workspace_root),
         UniverseSource::ExecutableTrackedFiles => executable_tracked_files(workspace_root),
         UniverseSource::DependencySurfaceFiles => dependency_surface_files(workspace_root),
     }
-}
-
-fn all_tracked_files(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
-        .arg("ls-files")
-        .arg("-z")
-        .output()
-        .context("running `git ls-files -z`")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "`git ls-files -z` exited {}: {}",
-            output.status,
-            stderr.trim()
-        );
-    }
-    let mut paths: Vec<String> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        .collect();
-    paths.sort();
-    Ok(paths)
 }
 
 /// `git ls-files --stage -z` parses to lines of `<mode> <sha> <stage>\t<path>`.
@@ -529,30 +417,12 @@ fn executable_tracked_files(workspace_root: &Path) -> Result<Vec<String>> {
 /// Dependency-surface universe: top-level Cargo.toml, Cargo.lock, deny.toml,
 /// the workspace and fuzz manifests, and standalone consumer manifests and locks.
 fn dependency_surface_files(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(workspace_root)
-        .arg("ls-files")
-        .arg("-z")
-        .output()
-        .context("running `git ls-files -z`")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!(
-            "`git ls-files -z` exited {}: {}",
-            output.status,
-            stderr.trim()
-        );
-    }
     let crates_glob = Glob::new("crates/*/Cargo.toml")?.compile_matcher();
     let fuzz_glob = Glob::new("fuzz/Cargo.*")?.compile_matcher();
     let fixture_glob = Glob::new("fixtures/*/Cargo.{toml,lock}")?.compile_matcher();
 
-    let mut paths: Vec<String> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    let mut paths: Vec<String> = git_ls_files(workspace_root)?
+        .into_iter()
         .filter(|p| {
             matches!(
                 p.as_str(),
@@ -585,7 +455,7 @@ fn load_allowlist(workspace_root: &Path, rel: &str) -> Result<Vec<Entry>> {
     for raw in doc.glob {
         let p = raw.pattern.clone().unwrap_or_default();
         entries.push(Entry {
-            selector: Selector::Pattern(p),
+            selector: Selector::pattern(&p).with_context(|| format!("invalid pattern in {rel}"))?,
             raw,
         });
     }
@@ -727,6 +597,64 @@ fn print_stdout_summary(r: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_count_is_the_union_of_live_matches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("allowlist.toml"),
+            r#"
+[[file]]
+path = "a.snap"
+[[glob]]
+pattern = "**/*.snap"
+[[glob]]
+pattern = "gone/*.json"
+"#,
+        )?;
+        let entries = load_allowlist(dir.path(), "allowlist.toml")?;
+        let paths = ["a.snap", "sub/b.snap", "README.md"].map(str::to_string);
+        let (count, result) = reconcile(
+            &paths,
+            &entries,
+            UniverseSource::EntriesOnly,
+            RequiredFieldSet::Generated,
+            "2026-12-20",
+        );
+        assert_eq!(count, 2);
+        assert!(result.unreceipted.is_empty());
+        assert_eq!(result.unused, ["glob: gone/*.json"]);
+        assert_eq!(result.missing_fields.len(), 3);
+        assert_eq!(blocking_count(Mode::Advisory, &result), 0);
+        assert_eq!(blocking_count(Mode::BlockingAllowlist, &result), 3);
+        assert_eq!(blocking_count(Mode::BlockingStrict, &result), 4);
+        assert!(
+            result
+                .missing_fields
+                .iter()
+                .all(|row| row.missing.iter().any(|k| k == "generator"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_checks_still_require_every_tracked_path() {
+        for source in [
+            UniverseSource::ExecutableTrackedFiles,
+            UniverseSource::DependencySurfaceFiles,
+        ] {
+            let (count, result) = reconcile(
+                &["new".to_string()],
+                &[],
+                source,
+                RequiredFieldSet::Standard,
+                "2026-12-20",
+            );
+            assert_eq!(count, 1);
+            assert_eq!(result.unreceipted, ["new"]);
+            assert_eq!(blocking_count(Mode::BlockingAllowlist, &result), 1);
+        }
+    }
 
     #[test]
     fn dependency_surface_files_include_xtask_and_standalone_consumer() -> Result<()> {

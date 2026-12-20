@@ -70,7 +70,7 @@ enum Command {
     #[command(name = "check-dependency-surfaces")]
     CheckDependencySurfaces(ChecksModeArgs),
 
-    /// Reconcile `.github/workflows/*.yml` against `policy/workflow-allowlist.toml`.
+    /// Reconcile `.yml` and `.yaml` workflow files against `policy/workflow-allowlist.toml`.
     #[command(name = "check-workflow-surfaces")]
     CheckWorkflowSurfaces(WorkflowModeArgs),
 
