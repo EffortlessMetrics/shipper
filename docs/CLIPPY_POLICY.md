@@ -83,8 +83,15 @@ Adding a protected field is a separate reviewed policy change. It must identify 
 
 ## Suppression Policy
 
-All suppressions must use `#[expect(clippy::lint_name, reason = "...")]`, not bare `#[allow(clippy::...)]`. Suppressions with no reason are not permitted.
+Prefer fixing the lint. When a suppression is necessary, use
+`#[expect(clippy::lint_name, reason = "...")]` and explain the invariant.
+Bare Clippy allowances are against project policy.
 
-Debt suppressions are receipted in `policy/clippy-debt.toml` with owner and expiry. Exceptions with business justification are receipted in `policy/clippy-exceptions.toml`.
+Record temporary debt in [clippy-debt.toml](../policy/clippy-debt.toml).
+Use [clippy-exceptions.toml](../policy/clippy-exceptions.toml) for a
+justified exception. Both records need an owner and an `expires` date.
 
-The `cargo xtask check-clippy-exceptions` command enforces that exceptions have owner, reason, and expiry fields, and that no exception has expired.
+Run `cargo xtask check-clippy-exceptions` to check the exception ledger.
+It requires `lint`, `path`, `owner`, `reason` and `expires`, and fails on
+missing fields or expired exceptions. Its scan for bare Clippy allowances
+is informational. Review temporary debt separately.

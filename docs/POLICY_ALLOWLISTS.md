@@ -1,179 +1,96 @@
 # Policy Allowlists
 
-This document is the index for policy allowlist and baseline files in
-`shipper`. Most allowlists are TOML files in `policy/` with a defined schema
-and purpose; generated baselines may use JSON when that is a better fit for
-dense machine-maintained data.
+When a policy check fails, start with its report in `target/policy/`.
+Find the file or workflow in the table below, review the change against its
+owner's rules, then rerun the affected check. Run commands from the workspace
+root. The file checks use Git's tracked paths, so stage a new file before
+checking its coverage.
 
 ## Allowlist Files
 
-| File | Purpose | Commands |
+| File | What to review | Local check or reference |
 |---|---|---|
-| `policy/clippy-lints.toml` | Active and planned Rust and Clippy lint ledger | `cargo xtask check-lint-policy` |
-| `policy/clippy-debt.toml` | Receipted Clippy suppression debt with owner + expiry | `cargo xtask check-clippy-exceptions` |
-| `policy/clippy-exceptions.toml` | Permanent Clippy exceptions with business justification | `cargo xtask check-clippy-exceptions` |
-| `policy/no-panic-baseline.json` | Debt snapshot of existing panic-family calls (generated) | `cargo xtask no-panic check --mode blocking` |
-| `policy/non-rust-allowlist.toml` | General non-Rust files (docs, configs, templates) | `cargo xtask check-file-policy` |
-| `policy/non-rust-debt.toml` | Temporary non-Rust file debt awaiting cleanup or durable classification | `cargo xtask check-file-policy`; `cargo xtask non-rust propose` |
-| `policy/generated-allowlist.toml` | Machine-generated files (snapshots, baselines) | `cargo xtask check-generated` |
-| `policy/executable-allowlist.toml` | Files with execute permission | `cargo xtask check-executable-files` |
-| `policy/dependency-surface-allowlist.toml` | Dependency metadata and lock files | `cargo xtask check-dependency-surfaces` |
-| `policy/workflow-allowlist.toml` | GitHub Actions workflow files | `cargo xtask check-workflow-surfaces` |
-| `policy/process-allowlist.toml` | Shell commands and subprocesses in workflows | `cargo xtask check-process-policy` |
-| `policy/network-allowlist.toml` | External network endpoints in workflows | `cargo xtask check-network-policy` |
-| `policy/ripr-suppressions.toml` | Suppressed ripr exposure findings | `cargo xtask ripr-pr` |
-| `policy/ci-budget.toml` | CI time/resource budgets per lane | `cargo xtask ci plan` |
-| `policy/ci-lanes.toml` | Lane definitions and trigger rules | `cargo xtask ci plan` |
-| `policy/ci-risk-packs.toml` | Risk-pack definitions for scoped PR routing | `cargo xtask ci plan` |
-
-## Allowlist Schema Conventions
-
-All allowlist files use TOML with `schema_version = "1.0"` at the top level.
-
-### Rust and Clippy Lint Entries
-
-```toml
-[[active]]
-name = "clippy::dbg_macro"
-level = "deny"
-class = "hygiene"
-reason = "Debug macros are not a reviewable diagnostics path"
-since = "1.95"
-
-# Example proposal only
-[[planned]]
-name = "clippy::manual_string_new"
-min_msrv = "1.95"
-owner = "rust/lints"
-expected_fallout = "Empty string construction in test fixtures"
-activation = "After reviewing and updating the affected tests"
-```
-
-### Clippy Debt Entry
-
-```toml
-[[debt]]
-name = "clippy::needless_pass_by_value"
-crate = "shipper-core"
-path = "crates/shipper-core/src/plan/mod.rs"
-owner = "team"
-expiry = "2026-09-01"
-reason = "Refactor planned in API cleanup PR."
-```
-
-### No-Panic Baseline Entry
-
-```json
-{
-  "path": "crates/shipper-core/src/engine/execute_package.rs",
-  "family": "unwrap",
-  "selector_kind": "method_call",
-  "selector_callee": "unwrap",
-  "snippet": "lock.read().unwrap()",
-  "count": 1
-}
-```
-
-### Non-Rust Allowlist Entry
-
-```toml
-[[file]]
-path = "codecov.yml"
-kind = "config"
-reason = "Codecov integration configuration."
-
-[[glob]]
-pattern = "docs/**/*.md"
-kind = "documentation"
-reason = "Project documentation."
-```
-
-### Workflow Allowlist Entry
-
-```toml
-[[workflow]]
-path = ".github/workflows/release.yml"
-reason = "Primary release workflow. Attempts Trusted Publishing, records auth evidence, and uses the configured fallback secret until Trusted Publishing default proof exists."
-process_policy = "release"
-network_policy = "release"
-```
-
-### Process Policy Entry
-
-```toml
-[[profile]]
-name = "release"
-allowed_processes = ["cargo", "rustup", "shipper", "gh", "tar", "sha256sum"]
-owner = "release/ci"
-reason = "Release automation builds, verifies, signs, and publishes artifacts."
-created = "2026-05-11"
-review_after = "2026-11-12"
-```
-
-Profile `created` and `review_after` values must be exact `YYYY-MM-DD` calendar dates. `review_after` cannot be before `created`.
-
-### Network Policy Entry
-
-```toml
-[[profile]]
-name = "release"
-allowed_endpoints = [
-  "crates.io",
-  "static.crates.io",
-  "token.actions.githubusercontent.com",
-  "api.github.com",
-]
-owner = "release/ci"
-reason = "Release automation reaches registries, OIDC, and the GitHub API."
-created = "2026-05-11"
-review_after = "2026-11-12"
-```
+| `policy/non-rust-allowlist.toml` | Documentation, configuration and other non-Rust files | `cargo xtask check-file-policy` |
+| `policy/non-rust-debt.toml` | Temporary work tracked separately from the allowlist | [File policy](FILE_POLICY.md#commands) |
+| `policy/generated-allowlist.toml` | Generated files and how to reproduce them | `cargo xtask check-generated` |
+| `policy/executable-allowlist.toml` | Files tracked as executable | `cargo xtask check-executable-files` |
+| `policy/dependency-surface-allowlist.toml` | Cargo manifests and lockfiles | `cargo xtask check-dependency-surfaces` |
+| `policy/workflow-allowlist.toml` | Workflow files, process and network profiles | `cargo xtask check-workflow-surfaces` |
+| `policy/workflow-authority-exceptions.toml` | Scoped exceptions to workflow permissions | [Authority checks](policy/workflow-authority-exceptions.md) |
+| `policy/process-allowlist.toml` | Commands detected in workflow steps | `cargo xtask check-process-policy` |
+| `policy/network-allowlist.toml` | Endpoints detected in workflows | `cargo xtask check-network-policy` |
+| `policy/ci-trigger-labels.toml` | Opt-in labels and their workflow bindings | `cargo xtask ci-labels check` |
+| `policy/clippy-lints.toml` | Active Rust and Clippy levels, planned rules and MSRV | `cargo xtask check-lint-policy` |
+| `policy/clippy-debt.toml` | Temporary lint suppressions with owners and expiry dates | [Suppression policy](CLIPPY_POLICY.md#suppression-policy) |
+| `policy/clippy-exceptions.toml` | Justified exceptions due for periodic review | `cargo xtask check-clippy-exceptions` |
+| `policy/no-panic-baseline.json` | Production panic sites tracked by the [no-panic checker](NO_PANIC_POLICY.md) | `cargo xtask no-panic check --mode blocking` |
+| `policy/ripr-suppressions.toml` | Suppressions for the external [ripr tool](ci/ripr.md) | `cargo xtask ripr-pr` |
 
 ## Full Policy Report
 
-The consolidated policy report is generated by:
+To reproduce the [CI policy steps](../.github/workflows/ci.yml), run the
+advisory report first. The individual checks write to the same directory.
+Running them last keeps the requested mode and any blocking findings in
+their reports.
 
-```bash
+```sh
 cargo xtask policy-report
+cargo xtask check-file-policy --mode blocking-allowlist
+cargo xtask check-generated --mode blocking-allowlist
+cargo xtask check-executable-files --mode blocking-allowlist
+cargo xtask check-dependency-surfaces --mode blocking-allowlist
+cargo xtask check-workflow-surfaces --mode blocking-allowlist
+cargo xtask check-process-policy --mode blocking-allowlist
+cargo xtask check-network-policy --mode blocking-allowlist
+cargo xtask check-doc-contracts --mode advisory
 ```
 
-It includes:
-- MSRV alignment status (Cargo.toml / clippy.toml / policy files)
-- Active and planned Clippy lints with activation status
-- Clippy debt count and oldest expiry
-- No-panic baseline size and recent delta
-- File policy coverage percentage
-- Process/network unknown, missing, invalid, stale, and orphan profile counts
-- ripr status (if available)
-- CI budget utilization (if available)
+Open `target/policy/policy-report.md` for a summary. Each entry in the
+`areas` array in `target/policy/policy-report.json` names a detailed artifact.
+The ten areas cover the seven allowlist checks above, workspace package metadata,
+document contracts and the no-panic baseline. Check [lint levels](CLIPPY_POLICY.md),
+exceptions and CI labels separately. The label check reads the local
+workflow definitions and leaves GitHub labels unchanged.
+
+### Read the result
+
+- **Advisory** records findings. A successful report can still contain issues.
+- **Blocking allowlist** rejects violations such as unlisted tracked files,
+  missing required fields and expired entries. An ordinary `review_after`
+  reminder can be stale even when this check passes. [Workflow authority
+  exceptions](policy/workflow-authority-exceptions.md) have a stricter rule.
+  An expired authorization blocks the workflow check.
+- **Blocking strict** also fails on overdue reviews, unused entries or
+  orphan profiles where applicable. Use `--mode blocking-strict` on an
+  individual allowlist check to investigate these locally.
+
+## Allowlist Schema Conventions
+
+Use the corresponding file in [policy/](../policy/) as the schema example.
+For a general file receipt, specify `path` in `[[file]]` or `pattern` in
+`[[glob]]`. Include `kind`, `surface`, `classification`, `owner`, `reason`,
+`covered_by`, `created` and `review_after`. Describe what the file is for,
+who maintains it and how to check it. If it is temporary, record the
+expiry in `expires`.
+
+For a new workflow, name the exact workflow file and reference the process
+and network profiles it needs. Each profile needs a unique name, an owner,
+a reason and calendar dates in `YYYY-MM-DD` form. Set `review_after` on or
+after `created`. Check the actual commands and destinations before extending
+a profile.
 
 ## Suppressions and Exceptions
 
-Suppressions in code use `#[expect(lint_name, reason = "...")]`. Bare `#[allow(lint_name)]` without a reason is a policy violation caught by `cargo xtask check-clippy-exceptions`.
-
-Every suppression in code must have a corresponding entry in `policy/clippy-debt.toml` or `policy/clippy-exceptions.toml`. The distinction:
-
-- **Debt**: Temporary. Has an owner and expiry. Will be fixed.
-- **Exception**: Permanent. Has a business justification. Reviewed annually.
+Follow the [Clippy suppression policy](CLIPPY_POLICY.md#suppression-policy).
+An exception needs a justification and a review deadline. A debt entry
+records an outstanding lint to fix. The exception checker reads the
+exception file only and reports bare Clippy allowances as information.
 
 ## Rollout Status
 
-The 0.4.0 non-Rust file-policy rollout has landed. The historical 12-PR
-ladder lives in [docs/policy/NON_RUST_ROLLOUT.md](policy/NON_RUST_ROLLOUT.md);
-the current source of truth is the generated policy report from
-`cargo xtask policy-report`.
-
-As of the current policy report, these surfaces are clean:
-
-- non-Rust file policy
-- generated files
-- executable files
-- dependency surfaces
-- workflow surfaces
-- process policy
-- network policy
-
-A receipt in any of these allowlists is **not** "approved forever." It is "known surface, owner, reason, and current disposition." A valid `reason` may include `"scheduled to be converted to Rust/xtask"` when the file exists for legacy compatibility or migration staging, paired with an `expires` date.
+The [0.4.0 rollout](policy/NON_RUST_ROLLOUT.md) records when each check
+landed. Use a fresh report and the individual exit codes to assess the
+checkout you are working on.
 
 ### Completed non-Rust file-policy ladder
 

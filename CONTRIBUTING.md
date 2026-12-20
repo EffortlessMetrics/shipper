@@ -465,6 +465,10 @@ cargo test --workspace --lib --all-features --locked
 6. **Check the Changie disposition:** include a fragment for a relevant change,
    or state the explicit exemption reason in the PR.
 
+If a policy check fails, use the [policy file index](docs/POLICY_ALLOWLISTS.md#allowlist-files)
+to find the responsible file. The [local CI commands](docs/POLICY_ALLOWLISTS.md#full-policy-report)
+show how to reproduce the check and where to read its findings.
+
 ### PR Guidelines
 
 - **Title**: Use conventional commit format

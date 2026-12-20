@@ -16,11 +16,10 @@ This document describes the policy for non-Rust files in the `shipper` repositor
 | GitHub Actions workflows | `.github/workflows/*.yml` | `policy/workflow-allowlist.toml` |
 | Dependabot config | `.github/dependabot.yml` | `policy/workflow-allowlist.toml` |
 | Codecov config | `codecov.yml` | `policy/non-rust-allowlist.toml` |
-| Cargo deny config | `deny.toml` | `policy/dependency-surface-allowlist.toml` |
+| Cargo manifests and tracked lockfiles | Workspace, crates, `xtask`, `fuzz` and `fixtures/embedding` | `policy/dependency-surface-allowlist.toml` |
 | Toolchain file | `rust-toolchain.toml` | `policy/non-rust-allowlist.toml` |
 | Clippy config | `clippy.toml` | `policy/non-rust-allowlist.toml` |
 | Documentation | `README.md`, `CHANGELOG.md`, `docs/**` | `policy/non-rust-allowlist.toml` |
-| Fuzz harness | `fuzz/**` | `policy/non-rust-allowlist.toml` |
 | BDD features | `features/**` | `policy/non-rust-allowlist.toml` |
 | CI templates | `templates/**` | `policy/non-rust-allowlist.toml` |
 | Snapshot files | `**/*.snap` | `policy/generated-allowlist.toml` |
@@ -58,7 +57,7 @@ Process and network checkers fail closed on duplicate profile names and invalid 
 
 ## Generated Files
 
-Snapshot files and the no-panic baseline are machine-generated. They are listed in `policy/generated-allowlist.toml` and marked `linguist-generated=true` in `.gitattributes`. Generated files must not be edited by hand; regeneration commands are documented in the relevant policy docs.
+[The generated file ledger](../policy/generated-allowlist.toml) records the generator and regeneration command for snapshots, the no-panic baseline and badge JSON. Review regenerated changes before committing them. GitHub's [generated file attributes](../.gitattributes) cover the baseline and badges.
 
 ## Executable Files
 
@@ -66,34 +65,32 @@ Shell scripts and executable files must be listed in `policy/executable-allowlis
 
 ## Dependency Surfaces
 
-`deny.toml` (cargo-deny configuration), `Cargo.lock`, and any dependency metadata files are receipted in `policy/dependency-surface-allowlist.toml`. Changes to these files are reviewed with supply-chain awareness.
+Review edits to Cargo manifests and tracked lockfiles for changes to dependency sources, checksums, versions and enabled features. The [dependency ledger](../policy/dependency-surface-allowlist.toml) covers the root, workspace members and the separate embedding and fuzz projects. The fuzz lockfile is generated locally.
 
 ## Commands
 
-```bash
-# Inventory all non-Rust files in the repo.
+Start from the workspace root. To investigate a new non-Rust file, stage the
+file so that Git lists it, then run the inventory and proposal commands.
+
+```sh
 cargo xtask non-rust inventory
-
-# Propose initial allowlist entries for unreceipted files.
 cargo xtask non-rust propose
-
-# Check all files against their allowlists (advisory mode — no CI failure).
-cargo xtask check-file-policy --mode advisory
-
-# Check all files against their allowlists (blocking mode — fails if unreceipted).
-cargo xtask check-file-policy --mode blocking-allowlist
-
-# Specific surface checks.
-cargo xtask check-generated
-cargo xtask check-executable-files
-cargo xtask check-dependency-surfaces
-cargo xtask check-workflow-surfaces
-cargo xtask check-process-policy
-cargo xtask check-network-policy
-
-# Full policy report.
-cargo xtask policy-report
 ```
+
+Inspect `target/policy/non-rust-proposal.md` and
+`target/policy/non-rust-proposed-allowlist.toml`. The proposal compares
+tracked files with the general allowlist. Dedicated ledgers can already
+cover some of the proposed files. Review the matching ledger and replace
+any placeholder fields before copying an entry. The proposal writes only
+under `target/policy/`.
+
+```sh
+cargo xtask check-file-policy --mode blocking-allowlist
+```
+
+Read `target/policy/file-policy-report.md` for the result. Use the
+[full policy sequence](POLICY_ALLOWLISTS.md#full-policy-report) to run
+the dedicated checks in CI order.
 
 ## Rollout
 
