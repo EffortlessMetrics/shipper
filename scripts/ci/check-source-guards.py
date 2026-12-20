@@ -20,8 +20,11 @@ FORBIDDEN = {
 NATIVE_RUNNERS = {"ubuntu-24.04", "macos-15-intel", "macos-15", "windows-2025"}
 # Match mapping keys rather than arbitrary mentions in a name or command.
 RUNNER_KEY = re.compile(r"""^\s*(?:-\s+)?["']?(runs-on|runner)["']?\s*:""")
-FLOW_MAP = re.compile(r"""^\s*(?:-\s*)?(?:["']?[\w-]+["']?\s*:\s*)?\{""")
+FLOW_COLLECTION = re.compile(
+    r"""^\s*(?:-\s*)?(?:["']?[\w-]+["']?\s*:\s*)?(?:&[\w-]+\s+)?[\[{]"""
+)
 FLOW_RUNS_ON = re.compile(r"""[,{]\s*["']?runs-on["']?\s*:""")
+FLOW_RUNNER = re.compile(r"""[,{]\s*["']?runner["']?\s*:""")
 
 
 def declaration_line(line):
@@ -60,9 +63,14 @@ def runner_problems(name, text):
                 yield index + 1, "release job missing release-authority guard"
 
         # Only the two native build matrices may select a runner indirectly.
-        if FLOW_MAP.match(line) and FLOW_RUNS_ON.search(line):
-            yield index + 1, "use an explicit hosted runs-on declaration"
-            continue
+        if FLOW_COLLECTION.match(line):
+            if FLOW_RUNS_ON.search(line):
+                yield index + 1, "use an explicit hosted runs-on declaration"
+                continue
+            # All four block entries can be present alongside an unchecked inline host.
+            if (matrix_indent is not None or native) and FLOW_RUNNER.search(line):
+                yield index + 1, "use an explicit block entry for matrix runners"
+                continue
         key = RUNNER_KEY.match(line)
         if key and key[1] == "runs-on":
             if line == "    runs-on: ubuntu-24.04":
@@ -153,6 +161,8 @@ def test():
             raise AssertionError("bare matrix block")
         for declaration, expected in (
             ("matrix:\n  include:\n    - runner: self-hosted", True),
+            ("matrix:\n  include:\n    - {runner: self-hosted}", True),
+            ("env: {runner: diagnostic}", False),
             ("probe: {runs-on: [self-hosted, linux, x64], steps: [{run: 'echo test'}]}", True),
             ("- runs-on: [self-hosted, linux, x64]", True),
             ("name: {runs-on: self-hosted, steps: []}", True),
@@ -184,6 +194,10 @@ def test():
             ("release.yml", valid.replace(linux, "    runs-on: self-hosted\n")),
             ("release.yml", valid.replace("EffortlessMetrics/shipper", "EffortlessMetrics/shipper-swarm")),
             ("release.yml", valid.replace("runner: macos-15-intel", "runner: macos-15")),
+            ("release.yml", valid + "          - {target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04}\n"),
+            ("native-candidate.yml", valid + "          - &extra {target: 'CI #1', 'runner': self-hosted}\n"),
+            ("native-candidate.yml", valid + "  diagnostic:\n    runs-on: ${{ matrix.runner }}\n"
+             + '    strategy:\n      matrix:\n        include: [{"runner": ubuntu-latest}]\n'),
             ("release.yml", valid + "        labels: [self-hosted, linux, x64]\n"),
             ("native-candidate.yml", "      matrix:\n            runner: ${{ inputs.host }}"),
         ]:
