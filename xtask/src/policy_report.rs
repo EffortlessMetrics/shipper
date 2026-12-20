@@ -49,8 +49,8 @@ pub fn policy_report() -> Result<()> {
     let workspace_root = workspace_root()?;
 
     // Step 1: run every advisory check. Each writes its own
-    // `target/policy/*-report.json`. Advisory mode never bails, so we
-    // don't have to worry about short-circuiting.
+    // `target/policy/*-report.json`. Findings are advisory. If a check
+    // cannot finish, do not combine stale artifacts into a new report.
     println!("running all advisory checks for unified report…");
     package_surface::package_surface()?;
     check_file_policy::check(check_file_policy::Mode::Advisory)?;
@@ -170,6 +170,7 @@ fn headline_for(area: &'static str, summary: &Value) -> Option<HeadlineRow> {
         "tracked_workflow_files",
         "workflows",
         "documents_checked",
+        "files_scanned",
         "baseline_entries",
         "workspace_packages",
     ]
@@ -279,6 +280,16 @@ fn today_iso() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn no_panic_headline_shows_violations_or_scan_size() {
+        for (violations, metric, value) in [(0, "clean", 7), (2, "violations", 2)] {
+            let summary =
+                json!({"files_scanned": 7, "baseline_entries": 0, "violations": violations});
+            let row = headline_for("No-panic baseline", &summary).expect("scan headline");
+            assert_eq!((row.metric, row.value), (metric, value));
+        }
+    }
 
     #[test]
     fn profile_headline_preserves_lifecycle_priority() {

@@ -1,21 +1,11 @@
-//! `cargo xtask no-panic baseline` — AST-based panic-family detector (#187).
+//! Check tracked production Rust sources for panic-family syntax (#187).
 //!
-//! Walks every tracked production-source Rust file in the workspace
-//! (`crates/*/src/**/*.rs`, excluding `tests/`, `benches/`, `examples/`,
-//! and `#[cfg(test)]`/`#[test]` subtrees), classifies every panic-family
-//! call site by exact identity, groups by (path, family, selector_kind,
-//! selector_callee, snippet), and writes the count-keyed result to
-//! `policy/no-panic-baseline.json`.
-//!
-//! Detection is AST-based (via `syn`) rather than regex-based so chained
-//! calls like `.lock().unwrap()`, macro invocations, and cfg-gated test
-//! blocks are classified exactly. See docs/NO_PANIC_POLICY.md for the
-//! intended semantics; this module is the operational implementation.
-//!
-//! The `check` subcommand compares a fresh scan against the generated
-//! baseline and powers the release CI gate.
+//! Both commands parse the working files named by Git. They group findings
+//! by path, family, selector kind, callee and snippet, and compare counts
+//! against the frozen baseline. See docs/NO_PANIC_POLICY.md for the scope
+//! and limitations of the syntax-only check.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -26,8 +16,7 @@ use serde::{Deserialize, Serialize};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, ExprIndex, ExprMacro, ExprMethodCall, File, ImplItemFn, ItemFn, ItemImpl, ItemMod,
-    TraitItemFn,
+    Attribute, ExprIndex, ExprMethodCall, File, ImplItemFn, ItemFn, ItemImpl, ItemMod, TraitItemFn,
 };
 
 const BASELINE_PATH: &str = "policy/no-panic-baseline.json";
@@ -103,14 +92,12 @@ struct BaselineEntryOnDisk {
 
 #[derive(Debug, Deserialize)]
 struct BaselineFileOnDisk {
-    #[allow(dead_code)]
     schema_version: String,
-    #[serde(default)]
     entries: Vec<BaselineEntryOnDisk>,
 }
 
 /// Identity key shared between disk entries and fresh entries.
-#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 struct EntryKey {
     path: String,
     family: String,
@@ -158,20 +145,17 @@ fn scan_and_group(workspace_root: &Path) -> Result<ScanResult> {
 
     for rel in &files {
         let abs = workspace_root.join(rel);
-        let source = match fs::read_to_string(&abs) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("warning: could not read {}: {e}", rel.display());
-                continue;
-            }
-        };
-        let parsed: File = match syn::parse_file(&source) {
-            Ok(f) => f,
-            Err(e) => {
-                eprintln!("warning: syn parse error in {}: {e}", rel.display());
-                continue;
-            }
-        };
+        let source = fs::read_to_string(&abs)
+            .with_context(|| format!("reading tracked Rust source {}", rel.display()))?;
+        let parsed: File = syn::parse_file(&source).map_err(|error| {
+            let at = error.span().start();
+            anyhow::anyhow!(
+                "parsing tracked Rust source {}:{}:{}: {error}",
+                rel.display(),
+                at.line,
+                at.column + 1
+            )
+        })?;
         let source_lines: Vec<&str> = source.lines().collect();
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         let mut visitor = PanicVisitor::new(rel_str.clone(), &source_lines);
@@ -239,6 +223,14 @@ pub fn baseline() -> Result<()> {
     let workspace_root = workspace_root()?;
     let scan = scan_and_group(&workspace_root)?;
 
+    // A refresh may remove resolved debt, never admit new sites. Compare
+    // the same scan we are about to write, including duplicate counts.
+    if workspace_root.join(BASELINE_PATH).try_exists()? {
+        compare_scan(&workspace_root, &scan, Mode::Blocking)?;
+    } else if !scan.entries.is_empty() {
+        bail!("cannot initialize the no-panic baseline with production findings");
+    }
+
     let baseline = BaselineFile {
         schema_version: SCHEMA_VERSION,
         generated_by: "cargo xtask no-panic baseline (#187)",
@@ -278,7 +270,7 @@ pub fn baseline() -> Result<()> {
 
 /// Reporting / enforcement mode. Matches the pattern in `check_file_policy`
 /// and the `checks` module: `Blocking` exits non-zero on any violation,
-/// `Advisory` writes the report and returns success regardless.
+/// `Advisory` reports violations without failing. Both require a complete scan.
 #[derive(Debug, Copy, Clone, clap::ValueEnum)]
 pub enum Mode {
     Advisory,
@@ -286,46 +278,36 @@ pub enum Mode {
 }
 
 #[derive(Debug, Serialize)]
-struct CheckReport {
+struct CheckReport<'a> {
     tool: &'static str,
     summary: CheckSummary,
-    new_entries: Vec<DiffEntry>,
+    new_entries: Vec<&'a BaselineEntry>,
     count_increases: Vec<DiffCount>,
-    resolved_entries: Vec<DiffEntry>,
+    resolved_entries: Vec<EntryKey>,
     count_decreases: Vec<DiffCount>,
 }
 
 #[derive(Debug, Serialize)]
 struct CheckSummary {
+    files_scanned: u64,
+    production_sites: u64,
     baseline_entries: u64,
     current_entries: u64,
     new_debt: u64,
     count_increases: u64,
     resolved: u64,
     count_decreases: u64,
-    /// Headline-eligible: new entries + count increases. Surfaces as
-    /// `unreceipted` in `cargo xtask policy-report` for parity with the
-    /// other policy areas.
+    /// New groups plus count increases, also used in the policy headline.
     violations: u64,
 }
 
-#[derive(Debug, Serialize, Clone)]
-struct DiffEntry {
-    path: String,
-    family: String,
-    selector_kind: String,
-    selector_callee: String,
-    snippet: String,
-}
-
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Serialize)]
 struct DiffCount {
-    path: String,
-    family: String,
-    selector_callee: String,
-    snippet: String,
+    #[serde(flatten)]
+    key: EntryKey,
     baseline: u64,
     current: u64,
+    first_line: usize,
 }
 
 const CHECK_REPORT_REL: &str = "target/policy/no-panic-report.json";
@@ -333,97 +315,76 @@ const CHECK_REPORT_REL: &str = "target/policy/no-panic-report.json";
 pub fn check(mode: Mode) -> Result<()> {
     let workspace_root = workspace_root()?;
 
+    let scan = scan_and_group(&workspace_root)?;
+    compare_scan(&workspace_root, &scan, mode)
+}
+
+fn compare_scan(workspace_root: &Path, scan: &ScanResult, mode: Mode) -> Result<()> {
     // Load on-disk baseline.
     let baseline_path = workspace_root.join(BASELINE_PATH);
     let baseline_raw = fs::read_to_string(&baseline_path)
         .with_context(|| format!("reading {}", baseline_path.display()))?;
     let on_disk: BaselineFileOnDisk = serde_json::from_str(&baseline_raw)
         .with_context(|| format!("parsing {}", baseline_path.display()))?;
-    let mut disk_by_key: BTreeMap<EntryKey, u64> = BTreeMap::new();
+    if on_disk.schema_version != SCHEMA_VERSION {
+        bail!(
+            "unsupported schema version {} in {BASELINE_PATH}, expected {SCHEMA_VERSION}",
+            on_disk.schema_version
+        );
+    }
+    let mut remaining = BTreeMap::new();
     for e in &on_disk.entries {
-        disk_by_key.insert(EntryKey::from_disk(e), e.count);
-    }
-
-    // Re-scan current source.
-    let scan = scan_and_group(&workspace_root)?;
-    let mut fresh_by_key: BTreeMap<EntryKey, u64> = BTreeMap::new();
-    for e in &scan.entries {
-        fresh_by_key.insert(EntryKey::from_fresh(e), e.count);
-    }
-
-    // Categorise differences.
-    let disk_keys: BTreeSet<&EntryKey> = disk_by_key.keys().collect();
-    let fresh_keys: BTreeSet<&EntryKey> = fresh_by_key.keys().collect();
-
-    let new_debt: Vec<&EntryKey> = fresh_keys.difference(&disk_keys).copied().collect();
-    let resolved: Vec<&EntryKey> = disk_keys.difference(&fresh_keys).copied().collect();
-    let mut count_increases: Vec<(&EntryKey, u64, u64)> = Vec::new();
-    let mut count_decreases: Vec<(&EntryKey, u64, u64)> = Vec::new();
-    for key in disk_keys.intersection(&fresh_keys) {
-        let disk_count = disk_by_key[*key];
-        let fresh_count = fresh_by_key[*key];
-        if fresh_count > disk_count {
-            count_increases.push((*key, disk_count, fresh_count));
-        } else if fresh_count < disk_count {
-            count_decreases.push((*key, disk_count, fresh_count));
+        if e.count == 0 {
+            bail!("zero count for {} in {BASELINE_PATH}", e.path);
+        }
+        if remaining.insert(EntryKey::from_disk(e), e.count).is_some() {
+            bail!("duplicate entry for {} in {BASELINE_PATH}", e.path);
         }
     }
 
-    let violations = (new_debt.len() + count_increases.len()) as u64;
+    // The scan has already grouped and sorted the sites. Consume each
+    // matching baseline group once. Use the current location for diagnostics
+    // without making a line move a change to the matching key.
+    let mut new_entries = Vec::new();
+    let mut count_increases = Vec::new();
+    let mut count_decreases = Vec::new();
+    for e in &scan.entries {
+        let key = EntryKey::from_fresh(e);
+        let Some(baseline) = remaining.remove(&key) else {
+            new_entries.push(e);
+            continue;
+        };
+        let change = DiffCount {
+            key,
+            baseline,
+            current: e.count,
+            first_line: e.first_line,
+        };
+        if e.count > baseline {
+            count_increases.push(change);
+        } else if e.count < baseline {
+            count_decreases.push(change);
+        }
+    }
 
+    let violations = (new_entries.len() + count_increases.len()) as u64;
     let report = CheckReport {
         tool: "cargo xtask no-panic check",
         summary: CheckSummary {
+            files_scanned: scan.counts.files_scanned,
+            production_sites: scan.counts.total_call_sites,
             baseline_entries: on_disk.entries.len() as u64,
             current_entries: scan.entries.len() as u64,
-            new_debt: new_debt.len() as u64,
+            new_debt: new_entries.len() as u64,
             count_increases: count_increases.len() as u64,
-            resolved: resolved.len() as u64,
+            resolved: remaining.len() as u64,
             count_decreases: count_decreases.len() as u64,
             violations,
         },
-        new_entries: new_debt
-            .iter()
-            .map(|k| DiffEntry {
-                path: k.path.clone(),
-                family: k.family.clone(),
-                selector_kind: k.selector_kind.clone(),
-                selector_callee: k.selector_callee.clone(),
-                snippet: k.snippet.clone(),
-            })
-            .collect(),
-        count_increases: count_increases
-            .iter()
-            .map(|(k, b, c)| DiffCount {
-                path: k.path.clone(),
-                family: k.family.clone(),
-                selector_callee: k.selector_callee.clone(),
-                snippet: k.snippet.clone(),
-                baseline: *b,
-                current: *c,
-            })
-            .collect(),
-        resolved_entries: resolved
-            .iter()
-            .map(|k| DiffEntry {
-                path: k.path.clone(),
-                family: k.family.clone(),
-                selector_kind: k.selector_kind.clone(),
-                selector_callee: k.selector_callee.clone(),
-                snippet: k.snippet.clone(),
-            })
-            .collect(),
-        count_decreases: count_decreases
-            .iter()
-            .map(|(k, b, c)| DiffCount {
-                path: k.path.clone(),
-                family: k.family.clone(),
-                selector_callee: k.selector_callee.clone(),
-                snippet: k.snippet.clone(),
-                baseline: *b,
-                current: *c,
-            })
-            .collect(),
+        new_entries,
+        count_increases,
+        resolved_entries: remaining.into_keys().collect(),
+        count_decreases,
     };
 
     // Always write the report — both advisory and blocking modes leave
@@ -437,24 +398,25 @@ pub fn check(mode: Mode) -> Result<()> {
     fs::write(&out_path, json).with_context(|| format!("writing {}", out_path.display()))?;
 
     println!(
-        "no-panic check: baseline_entries={} current_entries={} new={} resolved={} count_increase={} count_decrease={}",
+        "no-panic check: baseline_entries={} current_entries={} new={} resolved={} count_increase={} count_decrease={} files_scanned={} production_sites={}",
         report.summary.baseline_entries,
         report.summary.current_entries,
         report.summary.new_debt,
         report.summary.resolved,
         report.summary.count_increases,
         report.summary.count_decreases,
+        report.summary.files_scanned,
+        report.summary.production_sites,
     );
 
-    // Resolved / decreased entries are good news; print them so the developer
-    // who reduced debt gets credit in CI logs.
-    for k in &resolved {
+    for k in &report.resolved_entries {
         println!("  resolved: {}  {}  {}", k.path, k.family, k.snippet);
     }
-    for (k, disk, fresh) in &count_decreases {
+    for change in &report.count_decreases {
+        let k = &change.key;
         println!(
-            "  decreased: {}  {}  {} -> {}  {}",
-            k.path, k.family, disk, fresh, k.snippet
+            "  decreased: {}:{}  {}  {} -> {}  {}",
+            k.path, change.first_line, k.family, change.baseline, change.current, k.snippet
         );
     }
 
@@ -462,30 +424,38 @@ pub fn check(mode: Mode) -> Result<()> {
         return Ok(());
     }
 
-    for k in &new_debt {
+    for e in &report.new_entries {
         eprintln!(
-            "new panic-family debt: {}  family={}  selector_kind={}  callee={}  snippet={}",
-            k.path, k.family, k.selector_kind, k.selector_callee, k.snippet
+            "new panic-family debt: {}:{}  family={}  selector_kind={}  callee={}  count={}  snippet={}",
+            e.path, e.first_line, e.family, e.selector_kind, e.selector_callee, e.count, e.snippet
         );
     }
-    for (k, disk, fresh) in &count_increases {
+    for change in &report.count_increases {
+        let k = &change.key;
         eprintln!(
-            "count increased: {}  family={}  {} -> {}  snippet={}",
-            k.path, k.family, disk, fresh, k.snippet
+            "count increased: {}:{}  family={}  {} -> {}  snippet={}",
+            k.path, change.first_line, k.family, change.baseline, change.current, k.snippet
         );
     }
     eprintln!();
     eprintln!(
         "no-panic policy: {} new entr{} and {} count increase{} since the baseline.",
-        new_debt.len(),
-        if new_debt.len() == 1 { "y" } else { "ies" },
-        count_increases.len(),
-        if count_increases.len() == 1 { "" } else { "s" },
+        report.new_entries.len(),
+        if report.new_entries.len() == 1 {
+            "y"
+        } else {
+            "ies"
+        },
+        report.count_increases.len(),
+        if report.count_increases.len() == 1 {
+            ""
+        } else {
+            "s"
+        },
     );
     eprintln!(
-        "if these additions are intentional (e.g. a refactor that legitimately moved \
-         existing debt to a new call site), regenerate the baseline with: \
-         `cargo xtask no-panic baseline`, and explain the rationale in the PR body."
+        "Fix the reported sites and rerun `cargo xtask no-panic check`. \
+         See docs/NO_PANIC_POLICY.md. The frozen baseline may only shrink."
     );
 
     match mode {
@@ -502,20 +472,26 @@ fn enumerate_source_files(workspace_root: &Path) -> Result<Vec<PathBuf>> {
         .arg(workspace_root)
         .arg("ls-files")
         .arg("-z")
-        .arg("crates/*/src/**/*.rs")
+        .arg("--")
+        .arg(":(glob)crates/*/src/**/*.rs")
         .output()
-        .context("running `git ls-files -z crates/*/src/**/*.rs`")?;
+        .context("running `git ls-files -z -- :(glob)crates/*/src/**/*.rs`")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("`git ls-files` exited {}: {}", output.status, stderr.trim());
     }
-    let mut files: Vec<PathBuf> = output
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|s| PathBuf::from(String::from_utf8_lossy(s).into_owned()))
+    // Git's default wildcard matching requires at least one subdirectory
+    // for src/**/*.rs. In glob mode **/ can also match zero directories.
+    let paths = std::str::from_utf8(&output.stdout)
+        .context("tracked Rust source path is not valid UTF-8")?;
+    let mut files: Vec<PathBuf> = paths
+        .split_terminator('\0')
+        .map(PathBuf::from)
         .filter(|p| !is_excluded_dir(p))
         .collect();
+    if files.is_empty() {
+        bail!("no tracked Rust sources under crates/*/src/. Check the checkout and Git index");
+    }
     files.sort();
     Ok(files)
 }
@@ -670,21 +646,39 @@ impl<'ast> Visit<'ast> for PanicVisitor<'_> {
         visit::visit_expr_method_call(self, expr);
     }
 
-    fn visit_expr_macro(&mut self, expr: &'ast ExprMacro) {
-        if let Some(last) = expr.mac.path.segments.last() {
-            let name = last.ident.to_string();
-            let family: Option<&'static str> = match name.as_str() {
-                "panic" | "panic_any" => Some("panic"),
-                "unreachable" => Some("unreachable"),
-                "todo" => Some("todo"),
-                "unimplemented" => Some("unimplemented"),
-                _ => None,
-            };
-            if let Some(family) = family {
-                self.push_finding(family, "macro", name, expr.span());
-            }
+    fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(path) = expr.func.as_ref()
+            && path
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "panic_any")
+        {
+            self.push_finding(
+                "panic",
+                "function_call",
+                "panic_any".to_owned(),
+                expr.span(),
+            );
         }
-        visit::visit_expr_macro(self, expr);
+        visit::visit_expr_call(self, expr);
+    }
+
+    // A trailing semicolon can turn an expression macro into a statement.
+    // Both contain a Macro node. Its input tokens remain opaque to syn.
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        let Some(last) = mac.path.segments.last() else {
+            return;
+        };
+        let name = last.ident.to_string();
+        let family = match name.as_str() {
+            "panic" | "panic_any" => "panic",
+            "unreachable" => "unreachable",
+            "todo" => "todo",
+            "unimplemented" => "unimplemented",
+            _ => return,
+        };
+        self.push_finding(family, "macro", name, mac.span());
     }
 
     fn visit_expr_index(&mut self, expr: &'ast ExprIndex) {
@@ -695,11 +689,6 @@ impl<'ast> Visit<'ast> for PanicVisitor<'_> {
         self.push_finding("index", "syntax", "[]".to_string(), expr.span());
         visit::visit_expr_index(self, expr);
     }
-
-    // Skip macro bodies entirely — syn does not parse macro inputs, so any
-    // `.unwrap()` inside `vec![…]` or `assert_eq!(…)` is invisible. This is
-    // the documented limitation: the baseline tracks what the AST can see.
-    fn visit_macro(&mut self, _mac: &'ast syn::Macro) {}
 }
 
 // ─── Attribute helpers ─────────────────────────────────────────────────────
@@ -712,30 +701,31 @@ fn attr_implies_test(attr: &Attribute) -> bool {
     if attr.path().is_ident("test") || attr.path().is_ident("bench") {
         return true;
     }
-    if attr.path().is_ident("cfg") {
-        // `parse_nested_meta` walks the meta items inside `cfg(...)`. We
-        // recurse into `any(...)` and `all(...)`, but NOT into `not(...)`:
-        // `cfg(not(test))` is production-only code, so a nested `test`
-        // inside `not(...)` does not imply test-classification.
-        let mut hit = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("test") {
-                hit = true;
-            } else if meta.path.is_ident("any") || meta.path.is_ident("all") {
-                let _ = meta.parse_nested_meta(|inner| {
-                    if inner.path.is_ident("test") {
-                        hit = true;
-                    }
-                    Ok(())
-                });
-            }
-            Ok(())
-        });
-        if hit {
-            return true;
-        }
+    attr.path().is_ident("cfg")
+        && attr
+            .parse_args::<syn::Meta>()
+            .is_ok_and(|cfg| requires_test(&cfg))
+}
+
+// Exclude a scope only when its predicate requires test. In particular,
+// any(test, feature = "x") also enables production builds of feature x.
+fn requires_test(cfg: &syn::Meta) -> bool {
+    if matches!(cfg, syn::Meta::Path(path) if path.is_ident("test")) {
+        return true;
     }
-    false
+    let syn::Meta::List(list) = cfg else {
+        return false;
+    };
+    let Ok(items) = list.parse_args_with(
+        syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+    ) else {
+        return false;
+    };
+    if list.path.is_ident("all") {
+        items.iter().any(requires_test)
+    } else {
+        list.path.is_ident("any") && !items.is_empty() && items.iter().all(requires_test)
+    }
 }
 
 // ─── Workspace root ────────────────────────────────────────────────────────
@@ -783,9 +773,16 @@ mod tests {
     }
 
     #[test]
-    fn attrs_cfg_any_test_is_test() {
+    fn attrs_cfg_with_a_production_alternative_is_scanned() {
+        for attr in [
+            "#[cfg(any(test, feature = \"experimental\"))]",
+            "#[cfg(any(feature = \"experimental\", test))]",
+            "#[cfg(all(unix, any(test, windows)))]",
+        ] {
+            assert!(!attrs_imply_test(&parse_attrs(attr)), "{attr}");
+        }
         assert!(attrs_imply_test(&parse_attrs(
-            "#[cfg(any(test, feature = \"experimental\"))]"
+            "#[cfg(any(all(unix, test), all(windows, test)))]"
         )));
     }
 

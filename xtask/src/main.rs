@@ -170,17 +170,17 @@ enum NonRustCommand {
 
 #[derive(Subcommand, Debug)]
 enum NoPanicCommand {
-    /// Regenerate `policy/no-panic-baseline.json` from current source.
+    /// Refresh `policy/no-panic-baseline.json` after removing findings.
     ///
-    /// Walks `crates/*/src/**/*.rs` (excluding tests/benches/examples and
-    /// `#[cfg(test)]`/`#[test]` subtrees), classifies every panic-family
-    /// call site via syn, and writes the count-keyed baseline.
+    /// Refuses new entries, increased counts and incomplete scans. Use
+    /// `cargo xtask no-panic check` for normal development.
     Baseline,
 
     /// Verify that no new panic-family debt has been added since the
     /// baseline. Compares a fresh scan against `policy/no-panic-baseline.json`
     /// and exits non-zero (blocking) on any new entry or count increase.
-    /// Resolved entries / count decreases are reported but do not fail.
+    /// Resolved entries and count decreases are reported. Both modes
+    /// require a complete scan of tracked crate sources.
     Check(NoPanicCheckArgs),
 }
 
