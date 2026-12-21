@@ -24,6 +24,10 @@ FLOW_COLLECTION = re.compile(
     r"""^\s*(?:-\s*)?(?:["']?[\w-]+["']?\s*:\s*)?(?:&[\w-]+\s+)?[\[{]"""
 )
 FLOW_RUNS_ON = re.compile(r"""[,{]\s*["']?runs-on["']?\s*:""")
+# A flow-style strategy can contain an entire matrix on its first line.
+MATRIX_START = re.compile(
+    r"""^\s*(?:["']?matrix["']?\s*:|["']?strategy["']?\s*:\s*(?:&[\w-]+\s+)?\{)"""
+)
 FLOW_RUNNER = re.compile(r"""[,{]\s*["']?runner["']?\s*:""")
 
 
@@ -53,7 +57,7 @@ def runner_problems(name, text):
             matrix_indent = None
         if labels_indent is not None and indent <= labels_indent:
             labels_indent = None
-        if line.strip() == "matrix:":
+        if MATRIX_START.match(line):
             matrix_indent = indent
         if re.match(r"^  [\w-]+:$", line):
             job_start = index
@@ -63,14 +67,13 @@ def runner_problems(name, text):
                 yield index + 1, "release job missing release-authority guard"
 
         # Only the two native build matrices may select a runner indirectly.
-        if FLOW_COLLECTION.match(line):
-            if FLOW_RUNS_ON.search(line):
-                yield index + 1, "use an explicit hosted runs-on declaration"
-                continue
-            # All four block entries can be present alongside an unchecked inline host.
-            if (matrix_indent is not None or native) and FLOW_RUNNER.search(line):
-                yield index + 1, "use an explicit block entry for matrix runners"
-                continue
+        if FLOW_COLLECTION.match(line) and FLOW_RUNS_ON.search(line):
+            yield index + 1, "use an explicit hosted runs-on declaration"
+            continue
+        # All four block entries can be present alongside an unchecked inline host.
+        if matrix_indent is not None and FLOW_RUNNER.search(line):
+            yield index + 1, "use an explicit block entry for matrix runners"
+            continue
         key = RUNNER_KEY.match(line)
         if key and key[1] == "runs-on":
             if line == "    runs-on: ubuntu-24.04":
@@ -185,8 +188,11 @@ def test():
                  + "    runs-on: ${{ matrix.runner }}\n    strategy:\n      matrix:\n        include:\n"
                  + "".join(f"          - target: {image}\n            runner: {image}\n"
                            for image in sorted(NATIVE_RUNNERS)))
-        if list(runner_problems("release.yml", valid)):
-            raise AssertionError("guarded hosted release jobs")
+        for name in ("release.yml", "native-candidate.yml"):
+            for extra in ("", "    env: {runner: diagnostic}\n", "    env:\n      runner: diagnostic\n"):
+                if list(runner_problems(name, valid + extra)):
+                    raise AssertionError((name, "hosted matrix with non-routing environment", extra))
+        diagnostic = valid + "  diagnostic:\n    runs-on: ${{ matrix.runner }}\n"
         for name, changed in [
             ("ci.yml", valid),
             ("release.yml", valid + "  other:\n" + linux),
@@ -196,8 +202,9 @@ def test():
             ("release.yml", valid.replace("runner: macos-15-intel", "runner: macos-15")),
             ("release.yml", valid + "          - {target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04}\n"),
             ("native-candidate.yml", valid + "          - &extra {target: 'CI #1', 'runner': self-hosted}\n"),
-            ("native-candidate.yml", valid + "  diagnostic:\n    runs-on: ${{ matrix.runner }}\n"
-             + '    strategy:\n      matrix:\n        include: [{"runner": ubuntu-latest}]\n'),
+            ("native-candidate.yml", diagnostic + '    strategy:\n      matrix:\n        include: [{"runner": ubuntu-latest}]\n'),
+            ("native-candidate.yml", diagnostic + "    strategy: {matrix: {include: [{runner: self-hosted}]}}\n"),
+            ("native-candidate.yml", diagnostic + "    strategy:\n      matrix: {include: [{runner: self-hosted}]}\n"),
             ("release.yml", valid + "        labels: [self-hosted, linux, x64]\n"),
             ("native-candidate.yml", "      matrix:\n            runner: ${{ inputs.host }}"),
         ]:
