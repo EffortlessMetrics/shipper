@@ -54,6 +54,9 @@ fn cleanup_process_fixture() {
     }
     let mut descendant = fixture_command(&std::env::current_dir().unwrap())
         .env("SHIPPER_TEST_CLEANUP_ROLE", "descendant")
+        // Cleanup can send SIGKILL while this disposable child flushes its
+        // counters. A partial profile would break the entire coverage merge.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .stdout(if mode == "closed-pipes" {
             Stdio::null()
         } else {
