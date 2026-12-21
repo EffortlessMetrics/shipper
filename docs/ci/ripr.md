@@ -46,8 +46,7 @@ policy/ripr-suppressions.toml
 ```
 
 It also runs on `workflow_dispatch`. Only same-repository PRs can run the job.
-`EffortlessMetrics/shipper-swarm` runs the shared steps on GitHub-hosted
-Ubuntu 24.04. Other repositories retain the `em-ci-small` runner group.
+The pilot runs on GitHub-hosted Ubuntu 24.04.
 The job has 30 minutes for installation, analysis and artifact upload.
 
 The pilot analyzes the full checkout. `--base origin/main` is accepted for

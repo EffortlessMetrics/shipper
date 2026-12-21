@@ -34,9 +34,9 @@ allowed_endpoints = [
   "cli.codecov.io",
 ]
 owner = "release/ci"
-reason = "CI fetches actions, toolchains (rustup), crates (crates.io + sparse index), and uploads coverage reports to Codecov. dtolnay/rust-toolchain and taiki-e/install-action add the rustup and ghcr endpoints."
+reason = "GitHub hosts actions, artifacts and build tools. Rust and crates.io hosts supply toolchains and dependencies. Coverage can upload to Codecov when the report and token are available. Review indirect action traffic separately."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── release ────────────────────────────────────────────────────────────────
 

@@ -37,12 +37,12 @@ jobs:
   mutants-weekly:
     name: Mutation Testing (weekly)
     if: github.event_name != 'pull_request'
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -59,8 +59,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-mutants-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-mutants-
+          key: hosted-${{ runner.os }}-cargo-mutants-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-${{ runner.os }}-cargo-mutants-
 
       - name: Run mutation testing
         # Note: shipper-plan, shipper-policy, shipper-levels removed during
@@ -89,22 +89,26 @@ jobs:
 
   mutants-pr:
     name: Mutation Testing (PR, label-gated)
+    # Label events cannot supersede a code-change run. A newer PR head can.
+    concurrency:
+      group: mutation-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && 'label' || 'code' }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # Only runs on PRs that explicitly opt in via a label. Without the
     # guard, every PR would pay the mutation tax — exactly the failure
     # mode docs/ci/test-evidence-lanes.md guards against.
     if: >
       github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'mutation' || github.event.label.name == 'full-ci') &&
       github.event.pull_request.head.repo.full_name == github.repository && (
         contains(github.event.pull_request.labels.*.name, 'mutation') ||
         contains(github.event.pull_request.labels.*.name, 'full-ci')
       )
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
           # Full history so `git diff <base>...HEAD` works inside the
           # xtask wrapper.
           fetch-depth: 0
@@ -124,8 +128,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-mutants-pr-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-mutants-pr-
+          key: hosted-${{ runner.os }}-cargo-mutants-pr-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-${{ runner.os }}-cargo-mutants-pr-
 
       - name: cargo xtask mutants-pr --changed
         run: |

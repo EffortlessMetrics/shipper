@@ -34,16 +34,12 @@ allowed_processes = [
   "python3",
   "curl",
   "sha256sum",
-  "ci-disk-guard",
-  "df",
-  "sccache",
-  "rm",
   "tar",
 ]
 owner = "release/ci"
-reason = "CI compiles, lints, tests, fuzzes, and measures coverage, and smoke-tests the supported `cargo install --path crates/shipper --locked` facade path. Tools (cargo-fuzz, cargo-mutants, cargo-llvm-cov, cargo-nextest) are installed via taiki-e/install-action. `shipper` is the locally installed facade binary used only by the install-smoke job. `curl`, `sha256sum`, `tar`, `mkdir`, `rm`, `df`, `ci-disk-guard`, and `sccache` support self-hosted runner scratch/cache cleanup and diagnostics; `python3` is used for small helper scripts."
+reason = "Cargo builds, verifies packages, runs tests and invokes nextest, audit, coverage, mutation and fuzz tools. The install smoke runs the local Shipper binary. Python checks routing, source rules and reports. The workflow guard downloads jactionlint and verifies its checksum before use."
 created = "2026-05-11"
-review_after = "2026-11-12"
+review_after = "2027-03-20"
 
 # ─── release ────────────────────────────────────────────────────────────────
 #

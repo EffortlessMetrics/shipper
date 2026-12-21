@@ -38,6 +38,10 @@ on:
         required: false
         default: 'all'
 
+concurrency:
+  group: fuzz-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -48,7 +52,7 @@ permissions:
 jobs:
   check-targets:
     name: Compile all fuzz targets
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -106,13 +110,14 @@ jobs:
   fuzz:
     name: Fuzz (${{ matrix.target }})
     needs: [check-targets]
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
+    runs-on: ubuntu-24.04
+    # Bound the nightly run. Preserve the hosted six-hour limit for custom durations.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 360 }}
     # PRs and main pushes compile all targets without running extended campaigns.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.check-targets.outputs.matrix) }}
 
     steps:
@@ -196,9 +201,8 @@ jobs:
 
   fuzz-summary:
     name: Fuzz Summary
-    runs-on:
-      group: em-ci-nano
-      labels: [self-hosted, linux, x64, em-ci, cx23, ci-nano, trusted-pr]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     needs: [check-targets, fuzz]
     if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     steps:

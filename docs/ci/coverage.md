@@ -1,8 +1,7 @@
 # Coverage
 
-Codecov coverage is execution-surface evidence. It answers:
-
-> Did tests execute this Rust surface?
+The coverage report shows which Rust lines the workspace tests exercised.
+GitHub Actions retains the report even when the Codecov upload is skipped.
 
 ## What coverage does not answer
 
@@ -19,18 +18,18 @@ Those are separate proof lanes, tracked independently.
 
 ## Workflow triggers
 
-The Coverage workflow runs on:
+The [Coverage workflow](../../.github/workflows/coverage.yml) checks changes to
+`Cargo.toml`, `Cargo.lock`, `crates/**`, `fuzz/**`, `.github/workflows/coverage.yml`
+and `codecov.yml` on GitHub-hosted Ubuntu.
 
-- Push to `main`
-- `workflow_dispatch` (manual trigger)
-- Code-changing PR events where `coverage` or `full-ci` is already present
+| Event | When the coverage job runs |
+|---|---|
+| Push to `main` | At least one of those paths changed. |
+| Same-repository PR targeting `main` | The PR touches a listed path and carries `coverage` or `full-ci` when opened, synchronized or reopened. |
+| Manual dispatch (`workflow_dispatch`) | Runs on the selected ref regardless of changed paths or labels. |
 
-Runs are conditional on the label check, so ordinary PRs do not trigger
-coverage. Applying a label alone deliberately does not emit a coverage run or
-cancel the authoritative code-change run. The next opened, synchronize, or
-reopened event evaluates the label. For an immediate refresh, dispatch the
-workflow independently; `workflow_dispatch` is unconditional and does not
-consume the label.
+Applying a label alone neither starts nor cancels a run. For an immediate
+report, choose **Actions → Coverage → Run workflow** and select the branch.
 
 Canonical label metadata lives in `policy/ci-trigger-labels.toml`. Maintainers
 can run `cargo xtask ci-labels check` for offline source agreement and
@@ -41,13 +40,19 @@ path.
 
 ## Durable receipts
 
-Coverage evidence persists in:
+Open the run for the commit under review. Download **coverage-report** from
+GitHub Actions within 14 days. Check the **Validate coverage output** step
+and the files in the archive. A failed job can still upload partial results.
 
-- `coverage.json` — machine-readable coverage data
-- `coverage.txt` — human-readable summary
-- `lcov.info` — LCOV format for external tools
-- GitHub Actions coverage artifact (14-day retention)
-- Codecov dashboard
+- `coverage.json` contains machine-readable coverage totals and file data.
+- `coverage.txt` contains the annotated source.
+- `lcov.info` supplies LCOV data for external tools.
+- `target/coverage/coverage-receipt.json` records which reports were present.
+
+The upload step checks for `lcov.info` and a configured `CODECOV_TOKEN`.
+Check **Upload coverage to Codecov** before relying on the dashboard.
+An upload error fails the push job on `main`. On PRs and manual runs the
+upload is advisory.
 
 ## Configuration
 

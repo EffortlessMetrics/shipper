@@ -3,7 +3,7 @@
 # ripr is static mutation-exposure analysis: it inspects the checkout and reports
 # whether existing tests appear to observe the changed behavior through a
 # meaningful oracle. It does not run mutants; mutation testing remains the
-# runtime backstop and lives in mutation.yml (nightly + label-gated).
+# runtime backstop and lives in mutation.yml (weekly + label-gated).
 #
 # Status: ADVISORY. This workflow is never a required check. A failing run
 # does not block merge — it is a signal. Suppressions live in
@@ -38,17 +38,16 @@ permissions:
 jobs:
   ripr-pilot:
     name: ripr pilot (advisory)
-    if: github.repository != 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
     # Belt-and-braces: even if ripr exits non-zero, the workflow itself
     # succeeds. Findings live in the uploaded artifact, not the status.
     continue-on-error: true
     timeout-minutes: 30
-    steps: &ripr_steps
+    steps:
       - uses: actions/checkout@v7.0.1
         with:
+          persist-credentials: false
           # Keep the PR base available. The pinned pilot analyzes the checkout.
           fetch-depth: 0
 
@@ -102,11 +101,3 @@ jobs:
             target/policy/ripr-report.*
           if-no-files-found: error
           retention-days: 30
-
-  ripr-pilot-hosted:
-    name: ripr pilot (advisory) (GitHub-hosted)
-    if: github.repository == 'EffortlessMetrics/shipper-swarm' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-24.04
-    continue-on-error: true
-    timeout-minutes: 30
-    steps: *ripr_steps

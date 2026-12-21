@@ -7,26 +7,26 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   workflow_dispatch:
+    # Preserve existing dispatch commands while using a single hosted producer.
     inputs:
       force_route:
-        description: Force one route for proof runs.
-        required: false
-        default: auto
+        description: GitHub-hosted Rust check
         type: choice
-        options:
-          - auto
-          - cx43
-          - cpx42
-          - cx53
-          - github
+        default: github
+        options: [github]
 
 concurrency:
-  group: repo-workflow-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: repo-workflow-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep debug symbols and incremental state out of ephemeral build caches.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   RUSTFLAGS: -Dwarnings
+  RUSTUP_TOOLCHAIN: "1.95.0"
   INSTA_UPDATE: "no"
   PROPTEST_CASES: "16"
   PROPTEST_MAX_SHRINK_ITERS: "1000"
@@ -35,219 +35,20 @@ permissions:
   contents: read
 
 jobs:
-  route:
-    name: Route Shipper Rust Small
+  rust_small_github:
+    name: Shipper Rust Small (GitHub-hosted)
     if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
-    # Draft PRs are review-only. Ready-for-review dispatches the current
-    # required gate; push, merge-group and manual runs remain unchanged.
-    # The router must be able to observe an empty self-hosted pool. Keeping
-    # this bootstrap job on GitHub-hosted infrastructure prevents the exact
-    # no-runner condition it is responsible for detecting from deadlocking
-    # the required result check.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      target: ${{ steps.pick.outputs.target }}
-      reason: ${{ steps.pick.outputs.reason }}
-      trusted: ${{ steps.pick.outputs.trusted }}
-      fallback_allowed: ${{ steps.pick.outputs.fallback_allowed }}
-    steps:
-      - name: Pick route
-        id: pick
-        env:
-          FORCE_ROUTE: ${{ github.event.inputs.force_route || 'auto' }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ secrets.EM_RUNNER_READ_TOKEN }}
-          ORG: EffortlessMetrics
-        run: |
-          python3 <<'PY'
-          import json
-          import os
-          import sys
-          import urllib.error
-          import urllib.parse
-          import urllib.request
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          event_name = os.environ["GITHUB_EVENT_NAME"]
-          event_path = os.environ["GITHUB_EVENT_PATH"]
-          force_route = os.environ.get("FORCE_ROUTE", "auto").strip().lower() or "auto"
-          github_token = os.environ.get("GITHUB_TOKEN", "")
-          token = os.environ.get("GH_TOKEN", "")
-          org = os.environ.get("ORG", "EffortlessMetrics")
-          route_order = ["cx43", "cpx42", "cx53"]
-
-          with open(event_path, "r", encoding="utf-8") as fh:
-              event = json.load(fh)
-
-          def request_json(url, bearer_token):
-              request = urllib.request.Request(
-                  url,
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "Authorization": f"Bearer {bearer_token}",
-                      "X-GitHub-Api-Version": "2022-11-28",
-                  },
-              )
-              with urllib.request.urlopen(request, timeout=10) as response:
-                  return json.load(response)
-
-          def source_branch_matches(head_ref, head_sha):
-              if not github_token or not head_ref or not head_sha:
-                  return False
-              encoded_ref = urllib.parse.quote(head_ref, safe="")
-              try:
-                  branch = request_json(
-                      f"https://api.github.com/repos/{repo}/branches/{encoded_ref}",
-                      github_token,
-                  )
-              except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                  print(f"head_branch_probe_error={exc}")
-                  return False
-              return branch.get("commit", {}).get("sha") == head_sha
-
-          # GitHub-hosted fallback is an explicit operator action for human PRs.
-          # Label changes do not trigger this required workflow, so labels must
-          # not be treated as a latent authorization signal here. Bot-authored
-          # PRs and the no-idle-runner route remain explicit, trusted fallbacks.
-          fallback_allowed = force_route == "github"
-
-          trusted = event_name in {"push", "workflow_dispatch", "merge_group"}
-          bot_authored = False
-          if event_name == "pull_request":
-              pull_request = event.get("pull_request", {})
-              head = pull_request.get("head", {})
-              head_repo_obj = head.get("repo")
-              head_repo = head_repo_obj.get("full_name") if isinstance(head_repo_obj, dict) else None
-              trusted = head_repo == repo
-              if not trusted and head_repo is None:
-                  trusted = source_branch_matches(head.get("ref"), head.get("sha"))
-              # Bot-authored PRs (Dependabot, factory-droid, etc.) carry their
-              # own audit trail and consume no repository secrets at checkout
-              # time. GitHub masks repository secrets for them, so the runner
-              # read token below is unavailable by design. Treat such PRs as
-              # eligible for the GitHub-hosted fallback lane rather than as a
-              # hard routing failure (see SWARM_OPERATION.md §Queue Stewardship:
-              # trust-bootstrap condition).
-              author = pull_request.get("user") or {}
-              bot_authored = str(author.get("type", "")).lower() == "bot"
-
-          def set_output(target, reason, fallback_allowed=False):
-              output_path = os.environ["GITHUB_OUTPUT"]
-              with open(output_path, "a", encoding="utf-8") as out:
-                  out.write(f"target={target}\n")
-                  out.write(f"reason={reason}\n")
-                  out.write(f"trusted={str(trusted).lower()}\n")
-                  out.write(f"error={str(reason in {'runner_token_unauthorized','runner_token_forbidden','runner_api_failed','parse_failed'}).lower()}\n")
-                  out.write(f"fallback_allowed={str(fallback_allowed).lower()}\n")
-              print(f"repo={repo}")
-              print("workflow=em-ci-routed-rust")
-              print(f"run_id={os.environ['GITHUB_RUN_ID']}")
-              print(f"router_target={target}")
-              print(f"router_reason={reason}")
-              print(f"trusted={str(trusted).lower()}")
-              print(f"router_error={str(reason in {'runner_token_unauthorized','runner_token_forbidden','runner_api_failed','parse_failed'}).lower()}")
-
-          if repo == "EffortlessMetrics/shipper":
-              set_output("github", "release_authority_repo", True)
-              sys.exit(0)
-
-          if not trusted:
-              set_output("github", "fork_pr", False)
-              sys.exit(0)
-
-          if force_route == "github":
-              set_output("github", "forced_github", True)
-              sys.exit(0)
-
-          if force_route in route_order:
-              set_output(force_route, f"forced_{force_route}")
-              sys.exit(0)
-
-          # Losing the runner-read token tells us nothing about the source we are
-          # about to build. For an already-trusted source the safe degradation is
-          # the GitHub-hosted lane: it runs the identical Rust-small gate on
-          # ubuntu-latest and consumes no repository secrets, so coverage is
-          # unchanged and the shared-infrastructure secret surface stays empty.
-          # Refusing it instead blocks every PR in the repository until an
-          # operator rotates a credential, which buys no safety. The reason is
-          # still reported verbatim and the result job prints a degraded-routing
-          # warning, so an expired token stays loud without holding the queue.
-          # Untrusted (fork) sources keep the hard failure: `trusted` is False
-          # there, so degraded_fallback is False too.
-          degraded_fallback = fallback_allowed or trusted
-
-          if not token:
-              # Repository secrets are masked for Dependabot/bot PRs, so the
-              # runner read token is unavailable. For bot-authored PRs this is
-              # the documented trust-bootstrap condition, not a misconfiguration:
-              # route to the GitHub-hosted fallback (runs on ubuntu-latest, no
-              # repository secrets consumed) so the gate still runs.
-              if bot_authored:
-                  set_output("github", "bot_pr_github_fallback", True)
-              else:
-                  set_output("github", "runner_token_missing", degraded_fallback)
-              sys.exit(0)
-
-          try:
-              payload = request_json(
-                  f"https://api.github.com/orgs/{org}/actions/runners?per_page=100",
-                  token,
-              )
-          except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-              print(f"runner_api_error={exc}")
-              status = getattr(exc, "code", None)
-              if status == 401:
-                  set_output("github", "runner_token_unauthorized", degraded_fallback)
-              elif status == 403:
-                  set_output("github", "runner_token_forbidden", degraded_fallback)
-              else:
-                  set_output("github", "runner_api_failed", degraded_fallback)
-              sys.exit(0)
-
-          runners = payload.get("runners", [])
-          if not isinstance(runners, list):
-              set_output("github", "parse_failed", degraded_fallback)
-              sys.exit(0)
-
-          target_labels = {
-              "cpx42": {"self-hosted", "linux", "x64", "em-ci", "cpx42", "rust-16gb", "rust-medium", "trusted-pr"},
-              "cx43": {"self-hosted", "linux", "x64", "em-ci", "cx43", "rust-medium", "trusted-pr"},
-              "cx53": {"self-hosted", "linux", "x64", "em-ci", "cx53", "rust-large", "trusted-pr"},
-          }
-
-          for target in route_order:
-              required = target_labels[target]
-              for runner in runners:
-                  labels = {
-                      str(label.get("name", "")).lower()
-                      for label in runner.get("labels", [])
-                  }
-                  if (
-                      runner.get("status") == "online"
-                      and not runner.get("busy", False)
-                      and required.issubset(labels)
-                  ):
-                      set_output(target, f"{target}_idle")
-                      sys.exit(0)
-
-          set_output("github", "no_idle_runner", True)
-          PY
-
-  rust_small_cx43:
-    name: Shipper Rust Small on CX43
-    needs: [route]
-    if: needs.route.outputs.target == 'cx43' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx43, rust-medium, trusted-pr]
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
         with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
@@ -262,8 +63,28 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-routed-rust-small-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-routed-rust-small-
+          # An exact cache hit is immutable. Changes to the profile or commands
+          # must be able to save a fresh build even with unchanged lockfiles.
+          key: hosted-rust-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock', '.github/workflows/em-ci-routed-rust.yml') }}
+          restore-keys: hosted-rust-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+
+      - name: Verify active Rust and Cargo
+        shell: bash
+        run: |
+          set -euo pipefail
+          compiler=$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" rustc)
+          [[ "$compiler" == /* && "$compiler" != *$'\n'* && "$compiler" != *$'\r'* ]]
+          for tool in "$compiler" cargo; do
+            details=$("$tool" -vV)
+            printf '%s\n' "$details"
+            grep -Fxq "release: $RUSTUP_TOOLCHAIN" <<<"$details"
+          done
+          # Use that exact compiler in later steps, regardless of ambient wrappers.
+          {
+            printf 'RUSTC=%s\nCARGO_BUILD_RUSTC=%s\n' "$compiler" "$compiler"
+            printf '%s\n' RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= \
+              CARGO_BUILD_RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=
+          } >> "$GITHUB_ENV"
 
       - name: Format check
         run: cargo fmt --all -- --check
@@ -299,253 +120,15 @@ jobs:
           cargo run -p shipper -- plan --help
           cargo run -p shipper -- preflight --help
 
-  rust_small_cpx42:
-    name: Shipper Rust Small on CPX42
-    needs: [route]
-    if: needs.route.outputs.target == 'cpx42' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cpx42, rust-16gb, rust-medium, trusted-pr]
-    timeout-minutes: 75
-    env:
-      CARGO_BUILD_JOBS: "7"
-      CARGO_INCREMENTAL: "0"
-      TMPDIR: /mnt/ci-scratch/tmp/${{ github.run_id }}-${{ github.run_attempt }}
-      CARGO_TARGET_DIR: /mnt/ci-scratch/shipper/${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 1
-
-      - name: Prepare CPX42 scratch
-        run: |
-          set -euo pipefail
-          ci-disk-guard /mnt/ci-scratch 10
-          ci-disk-guard /mnt/ci-cache 10
-          mkdir -p "$TMPDIR" "$CARGO_TARGET_DIR"
-
-      - name: Install Rust 1.95.0
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.95.0
-          components: rustfmt, clippy
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: ${{ runner.os }}-routed-rust-small-cpx42-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-routed-rust-small-cpx42-
-
-      - name: Preflight disk and toolchain
-        run: |
-          set -euo pipefail
-          df -h /mnt/ci-scratch /mnt/ci-cache || true
-          rustc --version
-          cargo --version
-          if command -v python3 >/dev/null 2>&1; then python3 --version; fi
-          if command -v sccache >/dev/null 2>&1; then sccache --show-stats || true; fi
-
-      - name: Run Rust small gate
-        run: |
-          set -euo pipefail
-          cargo fmt --all -- --check
-          cargo check --workspace --locked --all-targets
-          cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-          cargo nextest run --workspace --locked --all-targets --all-features --profile ci
-          cargo test --workspace --locked --doc
-          cargo package --workspace --locked --exclude xtask
-          cargo run -p shipper -- --help
-          cargo run -p shipper -- plan --help
-          cargo run -p shipper -- preflight --help
-
-      - name: Cleanup and final stats
-        if: always()
-        run: |
-          set +e
-          if command -v sccache >/dev/null 2>&1; then sccache --show-stats || true; fi
-          rm -rf "$TMPDIR" "$CARGO_TARGET_DIR"
-          df -h /mnt/ci-scratch /mnt/ci-cache || true
-
-  rust_small_cx53:
-    name: Shipper Rust Small on CX53
-    needs: [route]
-    if: needs.route.outputs.target == 'cx53' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on:
-      group: em-ci-small
-      labels: [self-hosted, linux, x64, em-ci, cx53, rust-large, trusted-pr]
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-routed-rust-small-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-routed-rust-small-
-
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Check workspace
-        run: cargo check --workspace --locked --all-targets
-
-      - name: Clippy
-        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-
-      - name: Test workspace
-        run: cargo nextest run --workspace --locked --all-targets --all-features --profile ci
-
-      - name: Test docs
-        run: cargo test --workspace --locked --doc
-
-      # Proves every crate builds from its own `.crate` tarball, with
-      # intra-workspace path dependencies resolved through their version
-      # requirements. `cargo install --path` cannot catch this: path deps
-      # short-circuit the check, which is what let the rc.1 first-publish
-      # fail after the irreversible step.
-      - name: Package check
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/shipper-package-check-${{ github.run_id }}-${{ github.run_attempt }}
-        run: cargo package --workspace --locked --exclude xtask
-
-      - name: Smoke CLI help
-        run: |
-          cargo run -p shipper -- --help
-          cargo run -p shipper -- plan --help
-          cargo run -p shipper -- preflight --help
-
-  rust_small_github:
-    name: Shipper Rust Small (GitHub-hosted fallback)
-    needs: [route, rust_small_cx43, rust_small_cpx42, rust_small_cx53]
-    if: >
-      always() && (
-        (
-          needs.route.outputs.target == 'github' &&
-          needs.route.outputs.fallback_allowed == 'true'
-        ) ||
-        (
-          needs.route.outputs.target == 'cx43' &&
-          needs.rust_small_cx43.result == 'cancelled'
-        ) ||
-        (
-          needs.route.outputs.target == 'cpx42' &&
-          needs.rust_small_cpx42.result == 'cancelled'
-        ) ||
-        (
-          needs.route.outputs.target == 'cx53' &&
-          needs.rust_small_cx53.result == 'cancelled'
-        )
-      )
-    # GitHub-hosted runners for the fallback lane. Used by bot-authored PRs
-    # (Dependabot, factory-droid) whose diffs are trivially auditable and whose
-    # checkout-time secret surface is empty, so there is no secret-exposure
-    # risk on shared infrastructure. Keeps self-hosted capacity free for
-    # trusted human-PR work. See SWARM_OPERATION.md §Queue Stewardship. Human
-    # fallback refreshes use workflow_dispatch force_route=github.
-    #
-    # Runs the SAME meaningful Rust-small gate as the self-hosted lanes
-    # (fmt + check + clippy + nextest all-features + doc tests + smoke
-    # help), not just cargo check + --help. This is deliberate: a fallback lane that skips
-    # the test suite lets red sneak onto main (the #417 error-renderer
-    # regression escaped detection for weeks because the tiny fallback
-    # could not run snapshot tests). Costs Actions minutes — acceptable for
-    # the small volume of bot-authored PRs.
-    runs-on: ubuntu-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v7.0.1
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-routed-rust-small-github-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-routed-rust-small-github-
-
-      - name: Format check
-        run: cargo fmt --all -- --check
-
-      - name: Check workspace
-        run: cargo check --workspace --locked --all-targets
-
-      - name: Clippy
-        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-
-      - name: Test workspace
-        run: cargo nextest run --workspace --locked --all-targets --all-features --profile ci
-
-      - name: Test docs
-        run: cargo test --workspace --locked --doc
-
-      # Proves every crate builds from its own `.crate` tarball, with
-      # intra-workspace path dependencies resolved through their version
-      # requirements. `cargo install --path` cannot catch this: path deps
-      # short-circuit the check, which is what let the rc.1 first-publish
-      # fail after the irreversible step.
-      - name: Package check
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/shipper-package-check-${{ github.run_id }}-${{ github.run_attempt }}
-        run: cargo package --workspace --locked --exclude xtask
-
-      - name: Smoke CLI help
-        run: |
-          cargo run -p shipper -- --help
-          cargo run -p shipper -- plan --help
-          cargo run -p shipper -- preflight --help
-
+  # GitHub accepts a skipped required job. Always report a real failure
+  # if no eligible producer ran, without checking out draft or fork code.
   result:
     name: Shipper Rust Small Result
-    needs:
-      - route
-      - rust_small_cx43
-      - rust_small_cpx42
-      - rust_small_cx53
-      - rust_small_github
+    needs: [rust_small_github]
     if: always()
-    # Keep the required check actively fail-closed for draft/fork PRs.
-    # GitHub treats a skipped required job as success, so skipping this
-    # normalizer would let a draft result masquerade as ready-PR proof.
-    # Ready-for-review re-runs the genuine producer and normalization.
-    # Result normalization is a small, non-secret reporting step. It must
-    # remain available when every optional self-hosted execution lane is
-    # offline, otherwise branch protection can never observe the fallback.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Refuse draft PR without current Rust proof
         if: github.event_name == 'pull_request' && github.event.pull_request.draft
@@ -559,20 +142,11 @@ jobs:
           echo '::error::Untrusted fork PR has no eligible trusted Rust proof.'
           exit 1
 
-      - uses: actions/checkout@v7.0.1
-        if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
-
-      - name: Normalize routed result
-        if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
+      - name: Require successful hosted Rust checks
         env:
-          TARGET: ${{ needs.route.outputs.target }}
-          REASON: ${{ needs.route.outputs.reason }}
-          TRUSTED: ${{ needs.route.outputs.trusted }}
-          ROUTE_RESULT: ${{ needs.route.result }}
-          CX43_RESULT: ${{ needs.rust_small_cx43.result }}
-          CPX42_RESULT: ${{ needs.rust_small_cpx42.result }}
-          CX53_RESULT: ${{ needs.rust_small_cx53.result }}
-          GITHUB_RESULT: ${{ needs.rust_small_github.result }}
-          FALLBACK_ALLOWED: ${{ needs.route.outputs.fallback_allowed }}
+          RUST_RESULT: ${{ needs.rust_small_github.result }}
         run: |
-          python3 scripts/ci/normalize-routed-rust-result.py
+          if [[ "$RUST_RESULT" != success ]]; then
+            echo "::error::Expected successful GitHub-hosted Rust checks, got '$RUST_RESULT'."
+            exit 1
+          fi
