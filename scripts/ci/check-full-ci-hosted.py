@@ -18,7 +18,7 @@ FULL = "github.event_name == 'workflow_dispatch' || github.event_name == 'schedu
 SECURITY = "github.event_name != 'pull_request'"
 POLICY = (
     "github.event_name != 'pull_request' || "
-    "(github.repository == 'EffortlessMetrics/shipper-swarm' && "
+    "((github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') && "
     "github.event.pull_request.draft == false && "
     "github.event.pull_request.head.repo.full_name == github.repository)"
 )
@@ -263,6 +263,8 @@ def test_mutations(text):
         ("full suite on push", FULL, FULL.replace("'schedule'", "'push'")),
         ("full suite on PRs", "if: *full_suite", "if: always()"),
         ("no weekly checks", "'17 1 * * 0'", "'17 1 * * *'"),
+        ("shipper policy disabled", "github.repository == 'EffortlessMetrics/shipper' || ", ""),
+        ("swarm policy disabled", " || github.repository == 'EffortlessMetrics/shipper-swarm'", ""),
         ("draft policy allowed", "github.event.pull_request.draft == false", "true"),
         ("fork policy allowed", "github.event.pull_request.head.repo.full_name == github.repository", "true"),
         ("policy check removed", "run: cargo xtask check-process-policy --mode blocking-allowlist", "run: true"),

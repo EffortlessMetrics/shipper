@@ -78,7 +78,7 @@ jobs:
     name: Policy
     if: >-
       github.event_name != 'pull_request' ||
-      (github.repository == 'EffortlessMetrics/shipper-swarm' &&
+      ((github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04

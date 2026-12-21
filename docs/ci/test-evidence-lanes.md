@@ -40,9 +40,11 @@ this inventory aligned when workflows are added, removed, or retargeted.
 ## Required PR Gate
 
 The [Rust workflow](../../.github/workflows/em-ci-routed-rust.yml) has one
-producer, `rust_small_github`, and one required check,
-**Shipper Rust Small Result**. Both run on GitHub-hosted Ubuntu 24.04. No runner inventory,
-organization token or routing label is needed.
+producer, `rust_small_github`, and one result check,
+**Shipper Rust Small Result**. Both repositories run these jobs on
+GitHub-hosted Ubuntu 24.04. Branch protection in `shipper-swarm` requires
+the result check. No runner inventory, organization token or routing label
+is needed.
 
 - On `opened`, `synchronize`, `reopened` or `ready_for_review`, only a
   non-draft, same-repository PR runs the producer. Dependabot uses the
@@ -115,8 +117,9 @@ Rust workflow supplies the ordinary build, lint and workspace test results.
 
 Use a full run for a reviewed change to CI itself, release-critical
 behavior, or broad state, event or receipt contracts. First confirm the
-reviewed branch tip in `EffortlessMetrics/shipper-swarm`. Choose **Actions →
-CI → Run workflow** for that branch or run the equivalent command.
+reviewed branch tip in the repository that owns the PR. Choose **Actions →
+CI → Run workflow** for that branch or run the equivalent command. For a
+PR in `EffortlessMetrics/shipper`, use that repository in `--repo`.
 
 ```bash
 gh workflow run ci.yml --repo EffortlessMetrics/shipper-swarm --ref "$reviewed_branch"
