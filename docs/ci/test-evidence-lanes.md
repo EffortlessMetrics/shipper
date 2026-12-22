@@ -4,6 +4,15 @@ Development runs on GitHub-hosted runners. Use the [Testing Guide](../testing.md
 for local commands. Record the source SHA, run ID, selected jobs and
 artifacts for each result. A green summary alone can hide skipped jobs.
 
+## Schedule ownership
+
+Only `EffortlessMetrics/shipper-swarm` runs scheduled full CI, fuzzing and
+mutation tests. GitHub can display a skipped scheduled run on public
+`shipper`. It allocates no runners and provides no test evidence.
+Both repositories keep their push and PR checks. To test a specific
+revision in either repository, dispatch the workflow there and verify
+the run's commit and jobs before using the result.
+
 ## Doctrine
 
 | Event | Baseline checks |

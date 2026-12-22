@@ -52,6 +52,7 @@ permissions:
 jobs:
   check-targets:
     name: Compile all fuzz targets
+    if: github.event_name != 'schedule' || github.repository == 'EffortlessMetrics/shipper-swarm'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -114,7 +115,7 @@ jobs:
     # Bound the nightly run. Preserve the hosted six-hour limit for custom durations.
     timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 360 }}
     # PRs and main pushes compile all targets without running extended campaigns.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -204,7 +205,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     needs: [check-targets, fuzz]
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+    if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm'))
     steps:
       - name: Check results
         env:

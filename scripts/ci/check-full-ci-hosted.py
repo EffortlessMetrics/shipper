@@ -14,11 +14,12 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-FULL = "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'"
-SECURITY = "github.event_name != 'pull_request'"
+SWARM = "github.repository == 'EffortlessMetrics/shipper-swarm'"
+FULL = f"github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && {SWARM})"
+SECURITY = "github.event_name == 'push' || " + FULL
 POLICY = (
-    "github.event_name != 'pull_request' || "
-    "((github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') && "
+    f"{SECURITY} || (github.event_name == 'pull_request' && "
+    "(github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') && "
     "github.event.pull_request.draft == false && "
     "github.event.pull_request.head.repo.full_name == github.repository)"
 )
@@ -256,6 +257,57 @@ cargo +1.95.0 check --workspace --locked""".splitlines(),
     return failures
 
 
+def check_schedules(workflows):
+    # The fuzz summary uses always(), so skipping just its dependencies would
+    # still allocate a runner and report a failed campaign on public schedules.
+    failures = []
+    for name, expected in {
+        "fuzz": {
+            "check-targets": f"github.event_name != 'schedule' || {SWARM}",
+            "fuzz": FULL,
+            "fuzz-summary": f"always() && ({FULL})",
+        },
+        "mutation": {
+            "mutants-weekly": FULL,
+            "mutants-pr": (
+                "github.event_name == 'pull_request' && "
+                "(github.event.action != 'labeled' || github.event.label.name == 'mutation' || "
+                "github.event.label.name == 'full-ci') && "
+                "github.event.pull_request.head.repo.full_name == github.repository && ( "
+                "contains(github.event.pull_request.labels.*.name, 'mutation') || "
+                "contains(github.event.pull_request.labels.*.name, 'full-ci') )"
+            ),
+        },
+    }.items():
+        jobs = sections(sections(workflows[name], 0)["jobs"], 2)
+        if jobs.keys() != expected.keys():
+            failures.append(f"{name}: account for every job on a scheduled run")
+        for job, gate in expected.items():
+            condition = sections(jobs.get(job, ""), 4).get("if", "").removeprefix(">\n")
+            if scalar(condition, {}) != gate:
+                failures.append(f"{name}/{job}: unexpected schedule or event filter")
+    return failures
+
+
+def test_schedules(workflows):
+    # The caller already checked the original workflows. Feed every changed
+    # copy back through the same validator and check the exact failing job.
+    for name, job, predicate in [
+        ("fuzz", "check-targets", SWARM),
+        ("fuzz", "fuzz", SWARM),
+        ("fuzz", "fuzz-summary", SWARM),
+        ("mutation", "mutants-weekly", SWARM),
+        ("mutation", "mutants-pr", "github.event_name == 'pull_request'"),
+    ]:
+        original = workflows[name]
+        start = original.index(f"\n  {job}:\n")
+        changed = original[:start] + original[start:].replace(predicate, "true", 1)
+        failures = check_schedules({**workflows, name: changed})
+        if failures != [f"{name}/{job}: unexpected schedule or event filter"]:
+            raise ValueError(f"{name}/{job}: failed to reject a public schedule")
+    print("Passed five rejecting schedule fixtures.")
+
+
 def test_mutations(text):
     # These mutations change the actual workflow, not a mock expression.
     mutants = [
@@ -268,7 +320,8 @@ def test_mutations(text):
         ("draft policy allowed", "github.event.pull_request.draft == false", "true"),
         ("fork policy allowed", "github.event.pull_request.head.repo.full_name == github.repository", "true"),
         ("policy check removed", "run: cargo xtask check-process-policy --mode blocking-allowlist", "run: true"),
-        ("review policy disabled", "github.event_name != 'pull_request' ||", "false &&"),
+        ("public schedule enabled", FULL, FULL.replace(SWARM, "true")),
+        ("review policy disabled", "||\n      (github.event_name == 'pull_request'", "||\n      (false"),
         ("security not run on push", "if: " + SECURITY, "if: *full_suite"),
         ("skipped audit", "run: cargo audit", "if: false\n        run: cargo audit"),
         ("retired default", "default: github-hosted", "default: self-hosted"),
@@ -385,16 +438,25 @@ printf '%s\\n' "$*" >> cargo-invocations""",
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="also exercise rejecting workflow fixtures")
-    parser.add_argument("--workflow", type=Path, default=Path(".github/workflows/ci.yml"))
+    parser.add_argument("--workflow", type=Path, help="check one standalone ci.yml fixture")
     args = parser.parse_args()
-    text = args.workflow.read_text(encoding="utf-8")
+    workflow = args.workflow or Path(".github/workflows/ci.yml")
+    text = workflow.read_text(encoding="utf-8")
     failures = check(text)
+    if args.workflow is None:
+        schedules = {
+            name: workflow.with_name(f"{name}.yml").read_text(encoding="utf-8")
+            for name in ("fuzz", "mutation")
+        }
+        failures.extend(check_schedules(schedules))
     if failures:
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
         return 1
     print("Hosted triggers, twelve jobs, executable policy proof, MSRV receipt and report retention verified.")
     if args.test:
+        if args.workflow is None:
+            test_schedules(schedules)
         test_mutations(text)
         test_msrv_invocation(text)
     return 0
