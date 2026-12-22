@@ -283,7 +283,9 @@ mod tests {
             .expect("install hint includes `--version <X>`");
         let pin = tail.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.');
         assert!(
-            workflow.contains(&format!("--version {pin}")),
+            workflow.contains(&format!(r#"PILOT_VERSION: "{pin}""#))
+                && workflow.contains(r#"cargo install ripr --locked --version "$PILOT_VERSION""#)
+                && workflow.contains(r#""$tool" --version | grep -Fx "ripr $PILOT_VERSION""#),
             ".github/workflows/ripr.yml does not pin ripr at version {pin} \
              (xtask install hint and workflow are out of sync)"
         );

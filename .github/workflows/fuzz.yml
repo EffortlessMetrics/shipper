@@ -12,6 +12,9 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'crates/**'
+      # The fuzz workspace uses the library without the optional CLI.
+      - '!crates/shipper-cli/src/**'
+      - '!crates/shipper-cli/tests/**'
       - 'fuzz/**'
       - 'scripts/ci/*fuzz_campaign.py'
       - '.github/workflows/fuzz.yml'
@@ -23,6 +26,9 @@ on:
       - 'rust-toolchain.toml'
       - '.cargo/**'
       - 'crates/**'
+      # The fuzz workspace uses the library without the optional CLI.
+      - '!crates/shipper-cli/src/**'
+      - '!crates/shipper-cli/tests/**'
       - 'fuzz/**'
       - 'scripts/ci/*fuzz_campaign.py'
       - '.github/workflows/fuzz.yml'
@@ -87,6 +93,15 @@ jobs:
         # fuzz/ is excluded from the product workspace and has no tracked lockfile.
         # The default workspace checks and the curated nightly matrix miss targets.
         run: cargo check --manifest-path fuzz/Cargo.toml --bins
+      - name: Verify fuzz path exclusions against the resolved dependencies
+        run: |
+          python3 -IB - <<'PY'
+          from pathlib import Path
+          import tomllib
+          packages = tomllib.loads(Path("fuzz/Cargo.lock").read_text())["package"]
+          if any(package["name"] == "shipper-cli" for package in packages):
+              raise SystemExit("Remove the shipper-cli exclusions from both fuzz path filters")
+          PY
 
   fuzz:
     name: Fuzz worker ${{ matrix.slot }}

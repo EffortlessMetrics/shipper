@@ -49,6 +49,13 @@ It also runs on `workflow_dispatch`. Only same-repository PRs can run the job.
 The pilot runs on GitHub-hosted Ubuntu 24.04.
 The job has 30 minutes for installation, analysis and artifact upload.
 
+The runner caches only the pinned `ripr` executable in a separate tool
+cache keyed by Ubuntu image, architecture and version. A miss or version
+mismatch builds from the tool's own lockfile. Every run checks the version,
+analyzes the current checkout and compares both projections with the native
+summary. After a version bump, a manual run on `main` can populate the
+cache for subsequent same-repository PRs. A cache miss needs no intervention.
+
 The pilot analyzes the full checkout. `--base origin/main` is accepted for
 compatibility and has no effect on the analysis. Compare a finding with the
 actual patch before attributing it to the PR.

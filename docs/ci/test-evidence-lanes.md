@@ -278,6 +278,13 @@ The `policy` job runs the seven file and workflow checks in blocking-allowlist m
 
 ## Fuzz campaigns
 
+PRs and pushes that change only `crates/shipper-cli/src/` or
+`crates/shipper-cli/tests/` among the watched paths skip the fuzz build.
+The fuzz workspace disables the façade's CLI feature. Manifest changes
+still trigger the check, which rejects a resolved `shipper-cli` dependency
+until both path filters are updated. Scheduled and manual runs always check
+the full inventory in the repositories where they run.
+
 The fuzz/test maintainers own the [cadence and seed inputs](../../scripts/ci/fuzz_campaign.py).
 At 03:00 UTC in development, the planner selects the core and one rotation
 using the UTC weekday at planning time. Three Ubuntu workers share their

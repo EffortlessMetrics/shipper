@@ -44,6 +44,10 @@ jobs:
     # succeeds. Findings live in the uploaded artifact, not the status.
     continue-on-error: true
     timeout-minutes: 30
+    env:
+      PILOT_VERSION: "0.5.0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -63,11 +67,27 @@ jobs:
           key: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-
 
-      - name: Install ripr (pinned)
-        # Pinned to the current release at PR time; bump deliberately when
-        # the upstream tool ships behaviour changes Shipper wants to track.
-        # `--locked` ensures ripr's own Cargo.lock is respected.
-        run: cargo install ripr --locked --version 0.5.0
+      # This executable depends on ripr's own lock, independent of Shipper's.
+      # Use only an exact match. A dispatch on main can prime the cache for PRs.
+      - name: Cache the pinned ripr executable
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/shipper-ripr/bin/ripr
+          key: ripr-cli-v1-ubuntu24-${{ runner.arch }}-${{ env.PILOT_VERSION }}
+
+      - name: Install or verify pinned ripr
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/shipper-ripr"
+          tool="$root/bin/ripr"
+          verify_ripr() {
+            [[ -x "$tool" ]] && "$tool" --version | grep -Fx "ripr $PILOT_VERSION"
+          }
+          if ! verify_ripr; then
+            cargo install ripr --locked --version "$PILOT_VERSION" --root "$root" --force
+            verify_ripr
+          fi
+          echo "$root/bin" >> "$GITHUB_PATH"
 
       - name: cargo xtask ripr-pr (advisory)
         run: cargo xtask ripr-pr --base origin/main --timeout-ms 450000
