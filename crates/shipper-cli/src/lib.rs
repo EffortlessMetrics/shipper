@@ -1216,14 +1216,13 @@ locking, and registry selection; CLI flags always override them. Both
 subcommands work on a file path and do not need a loadable workspace.
 
 EXAMPLES:
-    # Write a documented default config to .shipper.toml:
+    # Create and validate the default file in an empty directory.
     shipper config init
+    shipper config validate
 
-    # Write it somewhere else:
-    shipper config init --output config/shipper.toml
-
-    # Check an existing config before a release:
-    shipper config validate --path .shipper.toml
+    # Or choose an unused path in an existing directory.
+    shipper config init --output release.toml
+    shipper config validate --path release.toml
 "
     )]
     Config(ConfigCommands),
@@ -1268,7 +1267,7 @@ enum ConfigCommands {
     /// Create a configuration file at a new path. Existing files are preserved.
     #[command(after_help = "Example: shipper config init -o release.toml")]
     Init {
-        /// Output path for the new configuration file (must not exist)
+        /// New file path in an existing directory. Existing files are preserved
         #[arg(short, long, default_value = ".shipper.toml")]
         output: PathBuf,
     },
@@ -7752,11 +7751,16 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                 .write(true)
                 .create_new(true)
                 .open(&output)
-                .with_context(|| {
-                    format!(
-                        "Failed to create new config file at {}; existing paths are preserved. Choose an unused path with `shipper config init --output <new-path>`",
+                .map_err(|error| {
+                    let hint = match error.kind() {
+                        std::io::ErrorKind::AlreadyExists => "Your existing paths are preserved. Choose an unused path with `shipper config init --output <new-path>`",
+                        std::io::ErrorKind::NotFound => "Create the parent directory first or choose a file in an existing directory with `--output`",
+                        _ => "Check the parent directory and write permissions, or choose another path with `--output`",
+                    };
+                    anyhow::Error::new(error).context(format!(
+                        "Failed to create new config file at {}. {hint}",
                         output.display()
-                    )
+                    ))
                 })?;
             file.write_all(template.as_bytes())
                 .and_then(|()| file.sync_all())

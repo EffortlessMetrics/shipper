@@ -8,7 +8,7 @@ Usage: shipper-cli config init [OPTIONS]
 
 Options:
   -o, --output <OUTPUT>
-          Output path for the new configuration file (must not exist)
+          New file path in an existing directory. Existing files are preserved
           
           [default: .shipper.toml]
 

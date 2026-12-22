@@ -186,7 +186,8 @@ Neither execution command prompts for confirmation.
 
 `config init` and `config validate` use `.shipper.toml` in the current
 directory by default. To work on a separate file, use the same path for
-both commands. The parent directory must exist.
+both commands. Shipper creates only the file. Create its parent directory
+first if you choose a nested path.
 
 ```sh
 shipper config init --output "release settings.toml"

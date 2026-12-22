@@ -17,6 +17,40 @@ fn shipper_cmd() -> Command {
 
 #[test]
 #[serial_test::serial]
+fn config_help_examples_create_and_validate_both_files_without_a_workspace() {
+    let td = tempdir().expect("tempdir");
+    let help = shipper_cmd()
+        .current_dir(td.path())
+        .args(["config", "--help"])
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&help.get_output().stdout).expect("UTF-8 help");
+    let mut examples = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("shipper config "));
+    for path in [".shipper.toml", "release.toml"] {
+        for action in ["init", "validate"] {
+            let args = examples.next().expect("init and validate examples");
+            assert_eq!(args.split_whitespace().next(), Some(action));
+            shipper_cmd()
+                .current_dir(td.path())
+                .arg("config")
+                .args(args.split_whitespace())
+                .assert()
+                .success()
+                .stdout(contains(path))
+                .stderr("");
+        }
+    }
+    assert!(examples.next().is_none());
+    assert_eq!(
+        fs::read(td.path().join(".shipper.toml")).expect("default configuration"),
+        fs::read(td.path().join("release.toml")).expect("custom configuration")
+    );
+}
+
+#[test]
+#[serial_test::serial]
 fn config_init_creates_default_file() {
     let td = tempdir().expect("tempdir");
     let config_path = td.path().join(".shipper.toml");
@@ -236,15 +270,24 @@ fn config_init_concurrent_creators_have_exactly_one_winner() {
 fn config_init_creation_failure_does_not_claim_success() {
     let td = tempdir().expect("tempdir");
     let missing_parent = td.path().join("missing/config.toml");
-    let output = shipper_cmd()
-        .args(["config", "init", "--output"])
-        .arg(&missing_parent)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to create new config file"));
+    for quiet in [false, true] {
+        let mut command = shipper_cmd();
+        if quiet {
+            command.arg("--quiet");
+        }
+        let refusal = command
+            .current_dir(td.path())
+            .args(["config", "init", "--output"])
+            .arg(&missing_parent)
+            .assert()
+            .code(1)
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&refusal.get_output().stderr);
+        assert!(stderr.contains("Failed to create new config file"));
+        assert!(stderr.contains("Create the parent directory first"));
+        assert!(stderr.contains("--output"));
+        assert!(!stderr.contains("unused path"));
+    }
     assert!(!missing_parent.exists());
     assert!(!missing_parent.parent().expect("parent").exists());
 }

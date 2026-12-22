@@ -9,14 +9,13 @@ locking, and registry selection; CLI flags always override them. Both
 subcommands work on a file path and do not need a loadable workspace.
 
 EXAMPLES:
-    # Write a documented default config to .shipper.toml:
+    # Create and validate the default file in an empty directory.
     shipper config init
+    shipper config validate
 
-    # Write it somewhere else:
-    shipper config init --output config/shipper.toml
-
-    # Check an existing config before a release:
-    shipper config validate --path .shipper.toml
+    # Or choose an unused path in an existing directory.
+    shipper config init --output release.toml
+    shipper config validate --path release.toml
 
 
 Usage: shipper-cli config [OPTIONS] <COMMAND>
