@@ -257,7 +257,7 @@ cargo +1.95.0 check --workspace --locked""".splitlines(),
     return failures
 
 
-def check_schedules(directory, test):
+def check_schedules(workflows):
     # The fuzz summary uses always(), so skipping just its dependencies would
     # still allocate a runner and report a failed campaign on public schedules.
     failures = []
@@ -279,19 +279,33 @@ def check_schedules(directory, test):
             ),
         },
     }.items():
-        text = (directory / f"{name}.yml").read_text(encoding="utf-8")
-        jobs = sections(sections(text, 0)["jobs"], 2)
+        jobs = sections(sections(workflows[name], 0)["jobs"], 2)
         if jobs.keys() != expected.keys():
             failures.append(f"{name}: account for every job on a scheduled run")
         for job, gate in expected.items():
             condition = sections(jobs.get(job, ""), 4).get("if", "").removeprefix(">\n")
             if scalar(condition, {}) != gate:
                 failures.append(f"{name}/{job}: unexpected schedule or event filter")
-            elif test:
-                predicate = "github.event_name == 'pull_request'" if job == "mutants-pr" else SWARM
-                if scalar(condition.replace(predicate, "true", 1), {}) == gate:
-                    raise ValueError(f"{name}/{job}: failed to reject a public schedule")
     return failures
+
+
+def test_schedules(workflows):
+    # The caller already checked the original workflows. Feed every changed
+    # copy back through the same validator and check the exact failing job.
+    for name, job, predicate in [
+        ("fuzz", "check-targets", SWARM),
+        ("fuzz", "fuzz", SWARM),
+        ("fuzz", "fuzz-summary", SWARM),
+        ("mutation", "mutants-weekly", SWARM),
+        ("mutation", "mutants-pr", "github.event_name == 'pull_request'"),
+    ]:
+        original = workflows[name]
+        start = original.index(f"\n  {job}:\n")
+        changed = original[:start] + original[start:].replace(predicate, "true", 1)
+        failures = check_schedules({**workflows, name: changed})
+        if failures != [f"{name}/{job}: unexpected schedule or event filter"]:
+            raise ValueError(f"{name}/{job}: failed to reject a public schedule")
+    print("Passed five rejecting schedule fixtures.")
 
 
 def test_mutations(text):
@@ -430,13 +444,19 @@ def main():
     text = workflow.read_text(encoding="utf-8")
     failures = check(text)
     if args.workflow is None:
-        failures.extend(check_schedules(workflow.parent, args.test))
+        schedules = {
+            name: workflow.with_name(f"{name}.yml").read_text(encoding="utf-8")
+            for name in ("fuzz", "mutation")
+        }
+        failures.extend(check_schedules(schedules))
     if failures:
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
         return 1
     print("Hosted triggers, twelve jobs, executable policy proof, MSRV receipt and report retention verified.")
     if args.test:
+        if args.workflow is None:
+            test_schedules(schedules)
         test_mutations(text)
         test_msrv_invocation(text)
     return 0
