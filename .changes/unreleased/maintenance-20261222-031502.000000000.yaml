@@ -1,0 +1,6 @@
+kind: maintenance
+body: Scheduled CI, fuzzing and mutation tests run in shipper-swarm. Maintainers can still dispatch them in either repository.
+time: 2026-12-22T03:15:02Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

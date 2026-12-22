@@ -214,7 +214,7 @@ a fresh run on the same commit.
 The [CI guide](../ci/test-evidence-lanes.md) lists triggers, local checks
 and evidence requirements. A trusted ready PR runs policy checks. A main
 push runs policy and Cargo Audit alongside the Rust workflow. Full CI runs
-weekly and on demand. For a reviewed source, run
+weekly in swarm and on demand in either repository. For a reviewed source, run
 `gh workflow run ci.yml --repo EffortlessMetrics/shipper-swarm --ref "$reviewed_branch"`
 and verify all twelve jobs on the expected SHA.
 
