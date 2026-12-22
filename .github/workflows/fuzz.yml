@@ -13,6 +13,7 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'fuzz/**'
+      - 'scripts/ci/*fuzz_campaign.py'
       - '.github/workflows/fuzz.yml'
   push:
     branches: [main]
@@ -23,6 +24,7 @@ on:
       - '.cargo/**'
       - 'crates/**'
       - 'fuzz/**'
+      - 'scripts/ci/*fuzz_campaign.py'
       - '.github/workflows/fuzz.yml'
   schedule:
     # Run nightly at 3 AM UTC
@@ -30,11 +32,10 @@ on:
   workflow_dispatch:
     inputs:
       duration:
-        description: 'Duration per target in seconds'
+        description: 'Optional seconds per target (default 300, nightly uses its own budgets)'
         required: false
-        default: '300'
       targets:
-        description: 'Comma-separated manifest target names, or "all" for the six-target nightly set'
+        description: 'all (six core), nightly (daily rotation), inventory (every binary), or comma-separated names'
         required: false
         default: 'all'
 
@@ -44,6 +45,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  REQUESTED_TARGETS: ${{ inputs.targets || 'nightly' }}
+  REQUESTED_DURATION: ${{ inputs.duration }}
 
 # Least privilege - only read access needed
 permissions:
@@ -57,7 +60,8 @@ jobs:
     timeout-minutes: 20
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
-      duration: ${{ steps.select.outputs.duration }}
+      attempt: ${{ steps.select.outputs.attempt }}
+      day: ${{ steps.select.outputs.day }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -74,42 +78,18 @@ jobs:
           key: fuzz-check-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
             fuzz-check-${{ runner.os }}-
-      - name: Validate campaign inputs and select targets
+      - name: Check campaign contracts
+        run: python3 -IB -m unittest discover -s scripts/ci -p test_fuzz_campaign.py
+      - name: Validate inventory and select targets
         id: select
-        env:
-          REQUESTED_TARGETS: ${{ inputs.targets || 'all' }}
-          REQUESTED_DURATION: ${{ inputs.duration || '300' }}
-        run: |
-          case "$REQUESTED_DURATION" in
-            ''|*[!0-9]*) echo '::error::Duration must be a positive integer.'; exit 1 ;;
-          esac
-          if ! [ "$REQUESTED_DURATION" -gt 0 ]; then
-            echo '::error::Duration must be a positive integer.'
-            exit 1
-          fi
-          metadata=$(cargo metadata --manifest-path fuzz/Cargo.toml --no-deps --format-version 1)
-          matrix=$(jq -ce --arg requested "$REQUESTED_TARGETS" \
-            --argjson defaults '["load_state","resolve_token","encrypt_decrypt","retry_strategy","types_serialization","redact_output"]' '
-            .packages[] | select(.name == "shipper-fuzz") |
-            [.targets[] | select(.kind | index("bin")) | .name] as $available |
-            ($requested | gsub("^\\s+|\\s+$"; "")) as $request |
-            (if $request == "all" then $defaults else
-              $request | split(",") | map(gsub("^\\s+|\\s+$"; "")) end) as $selected |
-            if ($selected | length) == 0 or any($selected[]; . == "") then
-              error("Select at least one nonempty target name")
-            elif any($selected[]; . as $name | $available | index($name) | not) then
-              error("Unknown fuzz target; use a binary declared in fuzz/Cargo.toml")
-            else {target: ($selected | unique)} end
-          ' <<< "$metadata")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          echo "duration=$REQUESTED_DURATION" >> "$GITHUB_OUTPUT"
+        run: python3 -IB scripts/ci/fuzz_campaign.py plan
       - name: Check every declared fuzz binary
         # fuzz/ is excluded from the product workspace and has no tracked lockfile.
         # The default workspace checks and the curated nightly matrix miss targets.
         run: cargo check --manifest-path fuzz/Cargo.toml --bins
 
   fuzz:
-    name: Fuzz (${{ matrix.target }})
+    name: Fuzz worker ${{ matrix.slot }}
     needs: [check-targets]
     runs-on: ubuntu-24.04
     # Bound the nightly run. Preserve the hosted six-hour limit for custom durations.
@@ -142,63 +122,27 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
             fuzz/target
-          key: ubuntu-fuzz-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock', 'fuzz/Cargo.toml') }}
+          key: ubuntu-fuzz-batch-${{ matrix.slot }}-${{ hashFiles('**/Cargo.lock', 'fuzz/Cargo.toml') }}
           restore-keys: |
-            ubuntu-fuzz-${{ matrix.target }}-
-            ubuntu-fuzz-
+            ubuntu-fuzz-batch-${{ matrix.slot }}-
 
-      - name: Run fuzz target
-        id: run_fuzz
+      - name: Run the selected batch
         env:
-          FUZZ_TARGET: ${{ matrix.target }}
-          FUZZ_DURATION: ${{ needs.check-targets.outputs.duration }}
+          FUZZ_SLOT: ${{ matrix.slot }}
+          PLAN_ATTEMPT: ${{ needs.check-targets.outputs.attempt }}
+          FUZZ_DAY: ${{ needs.check-targets.outputs.day }}
           RUSTUP_TOOLCHAIN: nightly
-        run: |
-          mkdir -p "fuzz/corpus/$FUZZ_TARGET" artifacts
-          cargo fuzz run "$FUZZ_TARGET" "fuzz/corpus/$FUZZ_TARGET" --target x86_64-unknown-linux-gnu \
-            -- \
-            "-max_total_time=$FUZZ_DURATION" \
-            "-artifact_prefix=artifacts/${FUZZ_TARGET}_"
-        continue-on-error: true
+        run: python3 -IB scripts/ci/fuzz_campaign.py run
 
-      - name: Check for crashers
-        id: check_crashers
-        run: |
-          if [ -d "artifacts" ] && [ "$(ls -A artifacts 2>/dev/null)" ]; then
-            echo "crashers_found=true" >> $GITHUB_OUTPUT
-            echo "::error::Fuzz target ${{ matrix.target }} found crashers"
-            ls -la artifacts/
-          else
-            echo "crashers_found=false" >> $GITHUB_OUTPUT
-          fi
-
-      - name: Upload crashers
-        if: steps.check_crashers.outputs.crashers_found == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: fuzz-crashers-${{ matrix.target }}
-          path: artifacts/
-          retention-days: 30
-
-      - name: Upload corpus
+      - name: Retain logs, reports, corpora and crash inputs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-corpus-${{ matrix.target }}
-          path: fuzz/corpus/${{ matrix.target }}/
-          retention-days: 7
-
-      - name: Fail if crashers found
-        if: steps.check_crashers.outputs.crashers_found == 'true'
-        run: exit 1
-
-      - name: Fail if the fuzz command failed
-        if: steps.run_fuzz.outcome == 'failure'
-        run: |
-          echo '::error::cargo fuzz failed; absence of a crash artifact is not a passing run.'
-          exit 1
+          name: fuzz-${{ github.run_attempt }}-${{ matrix.slot }}
+          path: ${{ runner.temp }}/fuzz-evidence/
+          if-no-files-found: error
+          retention-days: 30
 
   fuzz-summary:
     name: Fuzz Summary
@@ -207,20 +151,19 @@ jobs:
     needs: [check-targets, fuzz]
     if: always() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm'))
     steps:
-      - name: Check results
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download this attempt's worker artifacts
+        uses: actions/download-artifact@v8
+        with:
+          digest-mismatch: error
+          pattern: fuzz-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/fuzz-evidence
+      - name: Reconcile the plan, execution counters and retained inputs
         env:
+          PLAN_ATTEMPT: ${{ needs.check-targets.outputs.attempt }}
+          FUZZ_DAY: ${{ needs.check-targets.outputs.day }}
           COMPILE_RESULT: ${{ needs.check-targets.result }}
           FUZZ_RESULT: ${{ needs.fuzz.result }}
-        run: |
-          {
-            echo '## Fuzz Results'
-            echo ''
-            echo '| Evidence | Status |'
-            echo '|----------|--------|'
-            echo "| All target builds | $COMPILE_RESULT |"
-            echo "| Fuzz campaign | $FUZZ_RESULT |"
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$COMPILE_RESULT" != success ] || [ "$FUZZ_RESULT" != success ]; then
-            echo '::error::Fuzz evidence is incomplete or failed; inspect the target jobs.'
-            exit 1
-          fi
+        run: python3 -IB scripts/ci/fuzz_campaign.py check

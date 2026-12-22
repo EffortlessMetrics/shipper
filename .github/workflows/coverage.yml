@@ -1,13 +1,13 @@
 name: Coverage
 
 on:
+  # Cargo excludes the separate fuzz workspace. Its checks live in fuzz.yml.
   push:
     branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
-      - "fuzz/**"
       - ".github/workflows/coverage.yml"
       - "codecov.yml"
   # Label changes intentionally do not launch or cancel coverage. Add the
@@ -23,7 +23,6 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/**"
-      - "fuzz/**"
       - ".github/workflows/coverage.yml"
       - "codecov.yml"
   workflow_dispatch:

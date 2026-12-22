@@ -272,9 +272,64 @@ The `policy` job runs the seven file and workflow checks in blocking-allowlist m
 
 | Job | Schedule | What it proves |
 |---|---|---|
-| `fuzz` matrix (6 targets) | `fuzz.yml` — daily | Up to three targets at a time. Each scheduled target gets a 300-second fuzz budget within a 30-minute job. |
+| [`fuzz` matrix](#fuzz-campaigns) | `fuzz.yml` — daily in swarm, manual in both repositories | Three workers cover six daily targets and a weekly rotation. The summary requires reports, logs and corpus evidence from this attempt. |
 | `crypto-proptests-heavy` | `ci.yml` — weekly or manual | Full-strength `proptest` for `shipper-encrypt` round-trips (90-minute budget). |
 | `mutants-weekly` | `mutation.yml` — Sunday 04:00 UTC | Mutation score across `shipper-duration` / `shipper-types` / `shipper-config`. Expanding to full trust-critical surface is a future rollout step (60-minute budget today). |
+
+## Fuzz campaigns
+
+The fuzz/test maintainers own the [cadence and seed inputs](../../scripts/ci/fuzz_campaign.py).
+At 03:00 UTC in development, the planner selects the core and one rotation
+using the UTC weekday at planning time. Three Ubuntu workers share their
+own builds across targets. The combined nightly request is 22½ to 24 minutes
+of fuzzing, down from 30. The longest worker requests nine minutes plus build
+and upload time. The scheduled job limit is 30 minutes per worker. These
+budgets exclude runner setup and do not guarantee a successful run.
+
+| Latest intended interval | Targets and input domain |
+|---|---|
+| Daily, 180 s each | `load_state` reads persisted JSON, `resolve_token` reads credentials, `encrypt_decrypt` round-trips bytes, `retry_strategy` bounds backoff, `types_serialization` round-trips state, preflight and receipts, and `redact_output` checks diagnostic redaction. These six cover common recovery and secret-handling paths. |
+| Monday, 90 s each | `auth_token_resolve` varies the registry and credentials, `cargo_failure_classifier` varies Cargo output, `output_sanitizer` checks trimmed and redacted lines, and `git_context` exercises Git metadata. |
+| Tuesday, 90 s each | `config_parse` reads TOML, `config_deserialize` validates TOML and JSON, `config_parser` loads files, and `config_runtime_adapter` converts configuration and overrides. |
+| Wednesday, 90 s each | `plan_builder` reads plan JSON and workspace manifests, `plan_levels` accepts cycles, `release_levels` checks dependency order on acyclic graphs, and `engine_parallel_chunks` checks batch boundaries. |
+| Thursday, 90 s each | `state_load` parses state bytes, `execution_state_deserialize` checks round trips, `execution_core` updates package state, and `event_log_roundtrip` reads and writes JSONL. |
+| Friday, 90 s each | `receipt_load` parses bytes, `receipt_deserialize` reserializes receipts, and `schema_version` checks version strings. |
+| Saturday, 90 s each | `duration_parse` checks text round trips, `duration_codec` handles milliseconds and strings, and `sparse_index` checks crate paths and JSONL records. |
+| Sunday, 90 s each | `plan_ordering` rebuilds generated workspaces, `webhook_payload` decodes payloads, and `webhook_payload_construct` builds success and failure messages without sending them. |
+
+Use a local plan to check selection before spending runner minutes. The
+compile job compares the inventory against the binaries in Cargo metadata.
+Additions must have a cadence and a synthetic, non-secret seed. Keep the
+six daily targets stable unless the risks change. Weekly targets cover
+additional formats, adapters and more expensive filesystem operations.
+
+```bash
+python3 -IB scripts/ci/fuzz_campaign.py plan --targets nightly
+python3 -IB scripts/ci/fuzz_campaign.py plan --targets inventory --duration 15
+gh workflow run fuzz.yml -R EffortlessMetrics/shipper-swarm --ref main -f targets=inventory -f duration=15
+```
+
+Manual `targets=all` retains the original six. Use `targets=nightly` to run the
+current rotation, `targets=inventory` for every target or a list such as
+`targets=load_state,plan_builder`. A positive `duration` overrides each target's
+seconds. Omit it for the nightly budgets or 300 seconds per manually selected
+target. A batch over five hours is refused to leave room for build and upload.
+
+Check the run's SHA, attempt, worker results and **Fuzz Summary**. Each
+`fuzz-<attempt>-<slot>` artifact retains `report.json`, the fuzz workspace's
+`Cargo.lock` and each target's log, corpus and any crash inputs for 30 days.
+The summary checks downloaded evidence against the plan, toolchain, final
+execution and coverage counters, seed bytes and corpus digests. The wall time
+includes compilation. A seed replay demonstrates a specific path only if
+you inspect its effects or coverage. Counts alone cannot establish that a
+particular branch ran.
+
+For a finding, keep the reproducer and run `cargo +nightly fuzz run TARGET INPUT`
+locally with the recorded toolchain. Empty crash sets are expected on success.
+Missing or expired evidence, skipped, failed or cancelled jobs and partial
+reruns cannot qualify a campaign. Re-run **all** jobs on the intended source
+when proof is incomplete. If a day is missed, dispatch the affected names
+explicitly. The following day's rotation does not backfill missed work.
 
 ## Targeted Mutation on a PR (Label-Gated)
 

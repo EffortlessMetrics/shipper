@@ -481,6 +481,28 @@ created = "2026-09-07"
 review_after = "2027-03-20"
 
 [[file]]
+path = "scripts/ci/fuzz_campaign.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "fuzz/tests"
+reason = "Validate the Cargo inventory, assign bounded batches and verify libFuzzer counters, logs, corpora, source and attempt after download."
+covered_by = [".github/workflows/fuzz.yml", "scripts/ci/test_fuzz_campaign.py"]
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[file]]
+path = "scripts/ci/test_fuzz_campaign.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "fuzz/tests"
+reason = "Exercise budget limits, target selection, failure, stale identity, crash and missing artifact controls without starting a campaign."
+covered_by = [".github/workflows/fuzz.yml", "python3 -IB -m unittest discover -s scripts/ci -p test_fuzz_campaign.py"]
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[file]]
 path = "scripts/ci/check-live-interruption-routing.py"
 kind = "ci_policy_script"
 surface = "ci"

@@ -19,8 +19,10 @@ Those are separate proof lanes, tracked independently.
 ## Workflow triggers
 
 The [Coverage workflow](../../.github/workflows/coverage.yml) checks changes to
-`Cargo.toml`, `Cargo.lock`, `crates/**`, `fuzz/**`, `.github/workflows/coverage.yml`
-and `codecov.yml` on GitHub-hosted Ubuntu.
+`Cargo.toml`, `Cargo.lock`, `crates/**`, `.github/workflows/coverage.yml`
+and `codecov.yml` on GitHub-hosted Ubuntu. Cargo excludes the separate
+`fuzz/` workspace. Fuzz-only edits trigger [fuzz compilation](test-evidence-lanes.md#fuzz-campaigns)
+without a product coverage rebuild.
 
 | Event | When the coverage job runs |
 |---|---|
