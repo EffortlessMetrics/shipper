@@ -267,19 +267,30 @@ def check_schedules(directory, test):
             "fuzz": FULL,
             "fuzz-summary": f"always() && ({FULL})",
         },
-        "mutation": {"mutants-weekly": FULL},
+        "mutation": {
+            "mutants-weekly": FULL,
+            "mutants-pr": (
+                "github.event_name == 'pull_request' && "
+                "(github.event.action != 'labeled' || github.event.label.name == 'mutation' || "
+                "github.event.label.name == 'full-ci') && "
+                "github.event.pull_request.head.repo.full_name == github.repository && ( "
+                "contains(github.event.pull_request.labels.*.name, 'mutation') || "
+                "contains(github.event.pull_request.labels.*.name, 'full-ci') )"
+            ),
+        },
     }.items():
         text = (directory / f"{name}.yml").read_text(encoding="utf-8")
         jobs = sections(sections(text, 0)["jobs"], 2)
-        def matches(body, gate):
-            return scalar(sections(body, 4).get("if", ""), {}) == gate
-
+        if jobs.keys() != expected.keys():
+            failures.append(f"{name}: account for every job on a scheduled run")
         for job, gate in expected.items():
-            body = jobs.get(job, "")
-            if not matches(body, gate):
-                failures.append(f"{name}/{job}: scheduled work belongs to shipper-swarm")
-            elif test and matches(body.replace(SWARM, "true", 1), gate):
-                raise ValueError(f"{name}/{job}: failed to reject a public schedule")
+            condition = sections(jobs.get(job, ""), 4).get("if", "").removeprefix(">\n")
+            if scalar(condition, {}) != gate:
+                failures.append(f"{name}/{job}: unexpected schedule or event filter")
+            elif test:
+                predicate = "github.event_name == 'pull_request'" if job == "mutants-pr" else SWARM
+                if scalar(condition.replace(predicate, "true", 1), {}) == gate:
+                    raise ValueError(f"{name}/{job}: failed to reject a public schedule")
     return failures
 
 
@@ -413,10 +424,13 @@ printf '%s\\n' "$*" >> cargo-invocations""",
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="store_true", help="also exercise rejecting workflow fixtures")
-    parser.add_argument("--workflow", type=Path, default=Path(".github/workflows/ci.yml"))
+    parser.add_argument("--workflow", type=Path, help="check one standalone ci.yml fixture")
     args = parser.parse_args()
-    text = args.workflow.read_text(encoding="utf-8")
-    failures = check(text) + check_schedules(args.workflow.parent, args.test)
+    workflow = args.workflow or Path(".github/workflows/ci.yml")
+    text = workflow.read_text(encoding="utf-8")
+    failures = check(text)
+    if args.workflow is None:
+        failures.extend(check_schedules(workflow.parent, args.test))
     if failures:
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
