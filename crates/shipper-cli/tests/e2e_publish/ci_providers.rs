@@ -168,6 +168,38 @@ fn ci_providers_quiet_output_is_yaml_and_cli_overrides_the_workspace_setting() -
 
 #[test]
 #[serial]
+fn ci_providers_check_the_effective_evidence_path_before_printing_yaml() -> Result<()> {
+    let root = tempdir()?;
+    create_single_crate_workspace(root.path());
+    fs::write(
+        root.path().join(".shipper.toml"),
+        r#"state_dir = "proof/.Cargo""#,
+    )?;
+    for provider in ["github-actions", "gitlab", "circleci", "azure-devops"] {
+        let run = |args: &[&str]| {
+            shipper_cmd()
+                .current_dir(root.path())
+                .args(["ci", provider, "--quiet"])
+                .args(args)
+                .timeout(Duration::from_secs(20))
+                .output()
+        };
+        let refused = run(&[])?;
+        ensure!(refused.status.code() == Some(1) && refused.stdout.is_empty());
+        let error = String::from_utf8(refused.stderr)?;
+        ensure!(error.contains("--state-dir") && error.contains(".shipper"));
+        ensure!(!error.contains("proof/.Cargo"));
+        let allowed = run(&["--state-dir", ".shipper"])?;
+        ensure!(allowed.status.success() && allowed.stderr.is_empty());
+        let recipe: Value = yaml_serde::from_slice(&allowed.stdout)?;
+        ensure!(recipe == generate(provider, ".shipper")?);
+    }
+    ensure!(!root.path().join("proof").exists() && !root.path().join(".shipper").exists());
+    Ok(())
+}
+
+#[test]
+#[serial]
 fn ci_providers_refuse_nonportable_paths_without_partial_yaml() -> Result<()> {
     let root = tempdir()?;
     for provider in PROVIDERS {
@@ -186,6 +218,8 @@ fn ci_providers_refuse_nonportable_paths_without_partial_yaml() -> Result<()> {
             "<< pipeline.id >>",
             ".cargo",
             ".git/objects",
+            "release/.GiT",
+            ".CARGO/records",
             "trailing ",
         ]
         .into_iter()

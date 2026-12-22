@@ -59,6 +59,14 @@ fn state_path(command: &CiCommands, state_dir: &Path) -> Result<String> {
         !components.is_empty(),
         "{provider} --state-dir must name a directory below the checkout root"
     );
+    // All four providers retain the selected directory, including hidden
+    // files on GitHub. A recipe can move to a case-insensitive checkout.
+    ensure!(
+        components.iter().all(|part| {
+            !part.eq_ignore_ascii_case(".git") && !part.eq_ignore_ascii_case(".cargo")
+        }),
+        "{provider} needs a dedicated --state-dir outside Git metadata and Cargo configuration. Choose an evidence directory such as .shipper"
+    );
     if !matches!(command, CiCommands::GitHubActions) {
         // The same literal goes through provider variable expansion, artifact
         // matching and a shell assignment. Only admit their common subset.
@@ -66,9 +74,8 @@ fn state_path(command: &CiCommands, state_dir: &Path) -> Result<String> {
             components.iter().all(|part| part.trim() == *part
                 && part
                     .chars()
-                    .all(|c| c.is_alphanumeric() || " ._-".contains(c))
-                && !matches!(*part, ".git" | ".cargo")),
-            "{provider} --state-dir needs literal directory names with letters, digits, spaces, dots, hyphens or underscores, outside .git and .cargo"
+                    .all(|c| c.is_alphanumeric() || " ._-".contains(c))),
+            "{provider} --state-dir needs literal directory names with letters, digits, spaces, dots, hyphens or underscores"
         );
         ensure!(
             !matches!(command, CiCommands::GitLab)

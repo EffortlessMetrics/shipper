@@ -71,7 +71,11 @@ as one argument and retains that same directory as the job artifact.
 Use a path below the checkout with forward slashes. Use letters, digits,
 dots, hyphens, underscores and interior spaces in directory names. Absolute
 paths, parent traversal, globs, variable expressions, `.git` and `.cargo`
-are rejected. GitLab also reserves `target/shipper-install` for tool downloads.
+are rejected. The last two names are reserved in any letter case at every
+level. Keep the directory dedicated to Shipper evidence and free of secrets.
+The generator checks names only. Verify link targets in the runner's checkout
+before granting access to release credentials.
+GitLab also reserves `target/shipper-install` for tool downloads.
 The jobs cache Cargo downloads only.
 
 ## Check the result before another run

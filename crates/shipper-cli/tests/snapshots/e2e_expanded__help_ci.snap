@@ -10,10 +10,11 @@ and an unconditional upload of hidden Shipper evidence. Insert it under
 requires a separately selected recovery operation; the generated steps
 refuse to treat existing state as permission to publish again.
 
-Use a literal checkout-relative `--state-dir`; spaces are supported. The
-Cargo workspace must be at the checkout root. The snippet does not copy
-generator-side manifest paths, registry selections or other runtime flags.
-Other providers retain their platform-specific starting configurations.
+Use a dedicated checkout-relative `--state-dir` such as `.shipper`. Keep
+credentials out of it. Paths containing `.git` or `.cargo` directories are
+refused. Spaces are supported. The workspace must be at the checkout root.
+The snippet uses the checkout's manifest, registry and runtime settings.
+See docs/how-to/run-in-ci.md for GitLab, CircleCI and Azure Pipelines.
 
 The output is printed to stdout. Install Shipper and run plan and
 `preflight --preflight-only` before the GitHub publish steps. For a complete

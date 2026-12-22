@@ -241,6 +241,8 @@ fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Re
         "release evidence",
         "release 'quoted' $literal",
         "~evidence/é",
+        ".github/release-evidence",
+        ".cargo-records",
     ] {
         let (text, steps) = generate(generator.path(), path)?;
         ensure!(
@@ -297,6 +299,10 @@ fn ci_github_actions_refuses_nonportable_or_interpreted_paths_without_output() -
         "C:\\release",
         "logs/*",
         "!state",
+        ".git",
+        ".cargo",
+        "release/.GiT/objects",
+        "release/.cargo/records",
         "${{ secrets.CARGO_REGISTRY_TOKEN }}",
         "line\nbreak",
     ] {
