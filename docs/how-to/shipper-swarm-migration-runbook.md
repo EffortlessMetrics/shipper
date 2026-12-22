@@ -146,6 +146,30 @@ remains restricted to `EffortlessMetrics/shipper`.
 4. Verify the post-merge Rust, policy and audit jobs. For a reviewed runner
    change, use the [manual full suite](../ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr).
 
+Check the live rules before changing when PR checks run. These commands
+read the required context and provider, applicable rulesets and the queue
+configuration for development `main`.
+
+```bash
+repo=EffortlessMetrics/shipper-swarm
+gh api "repos/$repo/branches/main" --jq '.protection.required_status_checks.checks'
+gh api "repos/$repo/rules/branches/main" --jq 'map(.type)'
+gh api graphql -f query='
+  query {
+    repository(owner: "EffortlessMetrics", name: "shipper-swarm") {
+      mergeQueue(branch: "main") { id }
+    }
+  }' --jq '.data.repository'
+```
+
+Look for `Shipper Rust Small Result` from GitHub Actions (app ID `15368`).
+A null `mergeQueue` means that declaring a `merge_group` event in YAML
+alone cannot admit a PR. A failed query leaves the rule state unknown.
+Keep PR checks active until a trusted provider has admitted independently
+reviewed evidence for the exact head, base and combined tree, rejected stale
+or missing evidence and passed the required job on a real merge group.
+See [the queue transition](https://github.com/EffortlessMetrics/shipper-swarm/issues/458).
+
 ## Phase 5 — Cut over active development
 
 Operator instruction to contributors:
@@ -157,6 +181,12 @@ Operator instruction to contributors:
 - Wait for `Shipper Rust Small Result`.
 - Do not add publish/signing credentials.
 - Do not run real publish flows in swarm PR CI.
+
+[Dependabot](../../.github/dependabot.yml) checks Cargo and GitHub Actions
+versions weekly on Mondays at 06:00 New York time. The 14-day cooldown
+applies to new versions, so an eligible update can wait until the next
+weekly check. Security updates are exempt. This setting governs Dependabot
+PRs only. It leaves Cargo resolution and the Rust 1.95 baseline unchanged.
 
 Dependabot uses the same trusted PR checks as human-authored changes.
 It needs no additional access to secrets.

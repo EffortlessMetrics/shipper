@@ -1,0 +1,6 @@
+kind: maintenance
+body: "Cargo and GitHub Actions version updates wait 14 days before Dependabot considers them in a weekly check. Security updates are exempt."
+time: 2026-12-22T04:07:15Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance
