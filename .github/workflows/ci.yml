@@ -15,7 +15,7 @@ on:
         default: github-hosted
         options: [github-hosted]
   schedule:
-    # Weekly full suite, staggered from the daily fuzz campaign at 03:00 UTC.
+    # Only shipper-swarm runs scheduled jobs. Both repositories support dispatch.
     - cron: '17 1 * * 0'
 
 concurrency:
@@ -41,7 +41,7 @@ jobs:
   lint:
     name: Lint (fmt + clippy)
     if: &full_suite >-
-      github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+      github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -77,10 +77,12 @@ jobs:
     # reports, including when a check fails. See docs/policy/NON_RUST_ROLLOUT.md.
     name: Policy
     if: >-
-      github.event_name != 'pull_request' ||
-      ((github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm') ||
+      (github.event_name == 'pull_request' &&
+       (github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -314,7 +316,7 @@ jobs:
 
   security:
     name: Security Audit
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -471,10 +471,10 @@ full CI to a candidate. The ordinary push jobs cover a smaller scope.
 
 | Source | Trigger | Configured proof |
 |---|---|---|
-| `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Weekly or manual dispatch | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. |
+| `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Weekly in swarm or manual dispatch in either repository | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. |
 | `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Path-filtered PRs/main pushes, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
-| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly at 03:00 UTC and manual dispatch only | Up to three targets run concurrently. The six default targets each get 300 seconds and include `load_state`, `resolve_token`, `encrypt_decrypt`, `retry_strategy`, `types_serialization`, and `redact_output`. Manual `targets=all` selects this six-target set; explicit target names select a different set. |
-| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC or manual dispatch; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files and ignores unrelated label applications. |
+| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly in swarm at 03:00 UTC and manual dispatch in either repository | Up to three targets run concurrently. The six default targets each get 300 seconds and include `load_state`, `resolve_token`, `encrypt_decrypt`, `retry_strategy`, `types_serialization`, and `redact_output`. Manual `targets=all` selects this six-target set; explicit target names select a different set. |
+| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC in swarm or manual dispatch in either repository; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files and ignores unrelated label applications. |
 
 ### Platform and release-build limits
 
