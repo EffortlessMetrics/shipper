@@ -35,6 +35,7 @@ this inventory aligned when workflows are added, removed, or retargeted.
 |---|---|---|---|
 | `architecture-guard.yml` | Path-scoped main pushes and same-repository PRs to main | Layer imports and runner labels | Advisory in swarm branch protection |
 | `runner-routing-guard.yml` | `push` + path-scoped `pull_request` + `workflow_dispatch` | Workflow routing policy guard | Advisory |
+| `queue-admission.yml` | Submitted review carrying the queue receipt for a ready same-repository PR in swarm | Validate local proof and current rules from the protected base | Admission pilot under #458 |
 | `em-ci-routed-rust.yml` | Main pushes, PRs including `ready_for_review`, merge groups and manual dispatch | Hosted Rust checks for trusted ready PRs. The required result refuses drafts and forks. | Required via `Shipper Rust Small Result` after PR readiness |
 | `ci.yml` | `push` + `workflow_dispatch` + weekly `schedule` + trusted review-ready `pull_request` | PR policy, main policy and audit, weekly or manual full suite | Separate from the required Rust result |
 | `coverage.yml` | `push` (main) + `pull_request` + `workflow_dispatch` | Advisory / labeled | Advisory |
@@ -148,14 +149,65 @@ bytes. A coordinator's comment is never a GitHub approval. Keep the private
 logs and JUnit until integration is reconciled. Only the compact receipt
 belongs in the review. Neither command contacts the GitHub API.
 
-The intended admission writer is a read-only GitHub Actions job on
-`pull_request_review: submitted`, using the validator from protected
-`main` and the existing app binding (15368). It must check the live queue,
-current identities, trusted review and unresolved threads. Missing rules
-or evidence leave admission unproven. GitHub
-[excludes manual workflow jobs from PR requirements](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated).
-The merge group still needs the full hosted gate on its own synthetic
-commit. Keep the existing triggers until that route works under live rules.
+### Verify admission before queueing
+
+During the pilot, use the attachment only on a PR selected to test
+review admission. Ordinary PRs still use the established Rust gate.
+Submit a **new** review. Editing a comment, changing labels or pasting
+the attachment into the PR body does not request admission.
+
+The [admission workflow](../../.github/workflows/queue-admission.yml)
+runs on `pull_request_review: submitted`. Only a ready, same-repository
+PR to swarm `main` with the receipt marker requests verification.
+During the pilot the validator accepts only reviewed `queue/` branches.
+It requires proof that the original PR Rust producer was skipped.
+Only successful verification with a retained artifact ID selects
+`Shipper Rust Small Result`. The result job has no token permissions.
+GitHub creates this native check under Actions app 15368. The verification
+job uses a read-only token and the validator at the PR's base SHA. It never
+checks out the candidate or posts a status through the Checks API.
+GitHub [excludes manual workflow jobs from PR requirements](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated).
+
+The submitter must have the GitHub maintain or admin role. Record the
+independent reviewer separately. Check the original logs before submitting.
+The job verifies the retained receipt and the authenticated submission.
+It cannot independently observe a private working session. GitHub approval
+requirements still apply. Resolve review threads with evidence first.
+Another review or edit by the submitting maintainer, even a plain comment,
+supersedes the submission if it occurs at or after submission time.
+The same applies to other writers' explicit candidate decisions, including
+edits to older reviews. An incomplete inventory blocks admission. The
+validator inspects up to 100 reviews, threads and checks each. Submit a
+fresh review after resolving changes.
+Use the decision token only once, on the last line before the attachment.
+
+Wait for the admission check. From the trusted base checkout, run the
+following read-only command with an authenticated GitHub CLI.
+
+```bash
+python3 -IB scripts/ci/queue_admission.py --check "$pr"
+```
+
+The JSON identifies the PR, review, receipt digest, head, base, test
+merge and tree, queue, ruleset, provider, workflow blob, check, run and
+attempt, artifact ID and archive digest. The Actions run retains the
+compact proof for 30 days. The pre-queue check requires a single live
+artifact belonging to that exact run, commit and attempt.
+Compare it with the reviewed source. The live queue must be a single-PR,
+single-build squash queue requiring every result to pass. The active
+rule allows 100 minutes for the 75-minute build, two five-minute
+admission checks and five-minute result. A missing, ambiguous, edited or stale result leaves
+admission `NOT_PROVEN`. Inspect the error and restore the missing proof.
+Changing the source requires a fresh review. If the check binding or
+workflow changes, inspect the protection and validator before proceeding.
+
+Successful admission permits queue entry only. The group validator
+checks the current review, conversations and active queue entry again.
+It compares the retained archive digest and receipt bytes with the
+current review and requires the synthetic commit to have the reviewed
+tree and base. The pilot mode permits the original hosted PR result
+only outside the `queue/` namespace. Keep the established PR triggers
+until GitHub has run the complete gate on a real review-admitted group.
 
 ## `ci.yml` — Full-CI Lane Map
 

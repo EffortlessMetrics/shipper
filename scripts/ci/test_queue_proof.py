@@ -192,6 +192,8 @@ class Proof(unittest.TestCase):
                      "**Candidate result: NOT_PROVEN**\n~~~\n" + DECISION + "~~~\n" + block,
                      DECISION + "  Candidate result: CHANGES_REQUIRED\n" + block,
                      "  **Candidate result: NOT_PROVEN**\n" + DECISION + block,
+                     "**Candidate result**: CHANGES_REQUIRED\n" + DECISION + block,
+                     "__CHANGES_REQUIRED__\n" + DECISION + block,
                      DECISION + block.replace("session/reviewer", "another", 1),
                      DECISION + block.replace('"pr":458', '"pr":1,"pr":458')):
             with self.assertRaises(ValueError):

@@ -481,6 +481,28 @@ created = "2026-09-07"
 review_after = "2027-03-20"
 
 [[file]]
+path = "scripts/ci/queue_admission.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Bind submitted evidence to the current test merge and read GitHub review, conversation, branch rules and provider state before queue entry."
+covered_by = [".github/workflows/queue-admission.yml", "scripts/ci/test_queue_admission.py"]
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[file]]
+path = "scripts/ci/test_queue_admission.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Challenge the read-only admission workflow and the current review, source, governing rules and provider requirements with offline fixtures."
+covered_by = ["python3 -IB -m unittest discover -s scripts/ci -p 'test_queue_*.py'"]
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[file]]
 path = "scripts/ci/queue_proof.py"
 kind = "ci_policy_script"
 surface = "ci"

@@ -1,0 +1,60 @@
+name: Review for merge queue
+run-name: PR ${{ github.event.pull_request.number }} review ${{ github.event.review.id }}
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  admission:
+    name: Verify submitted queue proof
+    outputs:
+      artifact: ${{ steps.retain.outputs.artifact-id }}
+    if: github.repository == 'EffortlessMetrics/shipper-swarm' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) && contains(github.event.review.body, '<!-- shipper-queue-proof-v1 -->')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - name: Load the validator from the protected base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Check submitted local evidence and live queue rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/ci/queue_admission.py --review
+
+      - name: Retain the verified receipt
+        id: retain
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: admission-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shipper-admission.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # A skipped or failed verification must never own the required name.
+  result:
+    needs: admission
+    name: ${{ needs.admission.result == 'success' && needs.admission.outputs.artifact != '' && 'Shipper Rust Small Result' || 'No queue admission requested' }}
+    if: always() && needs.admission.result == 'success' && needs.admission.outputs.artifact != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require a retained receipt from this review
+        env:
+          ARTIFACT_ID: ${{ needs.admission.outputs.artifact }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          echo "Verified admission artifact $ARTIFACT_ID"

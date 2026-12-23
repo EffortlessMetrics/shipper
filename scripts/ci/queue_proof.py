@@ -34,6 +34,9 @@ POLICY_COMMANDS = tuple(
 COMMANDS = RUST_COMMANDS + POLICY_COMMANDS
 NEXTEST_LOG = f"{next(i for i, cmd in enumerate(COMMANDS, 1) if cmd.startswith('cargo nextest ')):02}.log"
 MARKER = "<!-- shipper-queue-proof-v1 -->"
+# GitHub also renders underscores as emphasis around a verdict.
+VERDICTS = re.compile(r"(?<![a-z0-9])(?:REVIEW_CURRENT|CHANGES_REQUIRED|NOT_PROVEN|"
+                      r"BLOCKED_BY_PREREQUISITE|SUPERSEDED_OR_CLOSE)(?![a-z0-9])", re.I)
 
 
 def require(condition, message):
@@ -199,6 +202,7 @@ def reviewed_proof(body, expected):
     narrative, block = body.split(MARKER)
     lines = narrative.rstrip().splitlines()
     require(len(lines) >= 2 and lines[-1] == "Candidate result: REVIEW_CURRENT"
+            and VERDICTS.findall(narrative) == ["REVIEW_CURRENT"]
             and len(re.findall(r"candidate\s+result\s*:", narrative, re.I)) == 1,
             "end the review with one unambiguous REVIEW_CURRENT decision")
     record = json.loads(block.partition("\n~~~json\n")[2].partition("\n~~~\n")[0])

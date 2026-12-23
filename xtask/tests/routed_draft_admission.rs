@@ -4,6 +4,31 @@
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/em-ci-routed-rust.yml");
 
+#[cfg(unix)]
+#[test]
+fn queue_review_and_receipt_controls() {
+    let output = std::process::Command::new("python3")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        .args([
+            "-IB",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts/ci",
+            "-p",
+            "test_queue_*.py",
+        ])
+        .output()
+        .expect("run the offline queue controls with Python 3.11+");
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn job_section<'a>(source: &'a str, job: &str) -> Option<&'a str> {
     let marker = format!("\n  {job}:\n");
     let (_, rest) = source.split_once(marker.as_str())?;

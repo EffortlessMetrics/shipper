@@ -93,6 +93,16 @@ created = "2026-05-18"
 review_after = "2027-03-20"
 
 [[workflow]]
+path = ".github/workflows/queue-admission.yml"
+kind = "required_ci"
+owner = "release/ci"
+reason = "Validate a maintainer's submitted review against protected main, exact PR merge and live queue rules. Only the read-only GitHub Actions job can issue local admission. Retain the compact record."
+process_policy = "ci"
+network_policy = "ci"
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[workflow]]
 path = ".github/workflows/em-ci-routed-rust.yml"
 kind = "required_ci"
 owner = "release/ci"
