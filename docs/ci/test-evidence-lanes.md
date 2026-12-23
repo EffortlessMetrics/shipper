@@ -98,6 +98,65 @@ the build profile can save a new cache even when dependencies stay fixed.
 Run `cargo test -p xtask --locked --test routed_draft_admission` to check
 the event filters, toolchain, commands and failure cases for the required job.
 
+### Prepare a local review for the merge queue
+
+The [#458](https://github.com/EffortlessMetrics/shipper-swarm/issues/458)
+pilot uses one reviewed PR per integration. The current PR checks stay
+required while admission is being tested. A receipt alone confers no
+GitHub status, queue entry or release authority.
+
+Start in a trusted, current checkout of `shipper-swarm/main`. Inspect the
+diff first. Only run trusted same-repository changes in a clean environment
+without credentials. Testing runs code from the PR. Use Python 3.11 or
+later, Rust 1.95.0 with Clippy and rustfmt, and cargo-nextest. Pick a
+private directory outside the repository. Replace the example PR number.
+
+```bash
+set -euo pipefail
+pr=123
+proof=$(mktemp -d)
+tool="$PWD/scripts/ci/queue_proof.py"
+git fetch --no-tags origin "refs/pull/$pr/merge"
+git worktree add --detach "$proof/source" FETCH_HEAD
+cd "$proof/source"
+python3 -IB "$tool" prove "$pr" "$proof/results"
+```
+
+The command checks a clean two-parent merge, runs the nine Rust commands
+above and the seven blocking policy checks, then compares the nextest run ID
+and case count with the checkout's `target/nextest/ci/junit.xml`, even
+with a shared `CARGO_TARGET_DIR`. It records both parents, merge base, merge SHA,
+tree, tools, command outcomes, byte counts and SHA-256 digests. A failed or
+interrupted command leaves logs for diagnosis. Fix the cause and repeat
+with a fresh directory. Fetch again if the PR head, base or test merge moves.
+
+Have an independent reviewer inspect the combined diff, logs and JUnit
+using the repository review procedure. Only after a current review, set
+`reviewer` to that reviewer's working-session ID and run the following
+from the same test worktree.
+
+```bash
+python3 -IB "$tool" attach "$proof/results" --reviewer "${reviewer:?}" > "$proof/attachment.md"
+python3 -IB -m unittest discover -s scripts/ci -p 'test_queue_*.py'
+```
+
+Append the attachment to one substantive GitHub review on the PR head,
+after a line reading `Candidate result: REVIEW_CURRENT`. Describe who
+authored and reviewed the change and what they checked. The maintainer
+submitting the review vouches for the independent session and retained
+bytes. A coordinator's comment is never a GitHub approval. Keep the private
+logs and JUnit until integration is reconciled. Only the compact receipt
+belongs in the review. Neither command contacts the GitHub API.
+
+The intended admission writer is a read-only GitHub Actions job on
+`pull_request_review: submitted`, using the validator from protected
+`main` and the existing app binding (15368). It must check the live queue,
+current identities, trusted review and unresolved threads. Missing rules
+or evidence leave admission unproven. GitHub
+[excludes manual workflow jobs from PR requirements](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks#checks-from-some-workflow-jobs-are-not-evaluated).
+The merge group still needs the full hosted gate on its own synthetic
+commit. Keep the existing triggers until that route works under live rules.
+
 ## `ci.yml` — Full-CI Lane Map
 
 The [CI workflow](../../.github/workflows/ci.yml) defines each job once.

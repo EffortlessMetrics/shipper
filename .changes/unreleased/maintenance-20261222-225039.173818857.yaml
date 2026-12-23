@@ -1,0 +1,6 @@
+kind: maintenance
+body: Maintainers can run the Rust and policy checks on a PR test merge and attach a compact, verified record to the independent review. The local command keeps raw output private.
+time: 2026-12-22T22:50:39.173818857Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance
