@@ -49,6 +49,14 @@ this inventory aligned when workflows are added, removed, or retargeted.
 
 ## Required PR Gate
 
+**Queue pilot for #458.** A branch under `queue/` opts in to local
+review admission. The old PR job skips under a separate name. Ordinary
+branches keep the existing checks below until a regenerated queue group
+has passed. Other path and label workflows still run during this pilot.
+If the pilot cannot admit a change, stop and inspect the failed check.
+To recover, use a normal branch with a new PR and fresh review and proof.
+Leave protection and the required Actions check in place.
+
 The [Rust workflow](../../.github/workflows/em-ci-routed-rust.yml) has one
 producer, `rust_small_github`, and one result check,
 **Shipper Rust Small Result**. Both repositories run these jobs on
@@ -115,6 +123,7 @@ private directory outside the repository. Replace the example PR number.
 ```bash
 set -euo pipefail
 pr=123
+base=$PWD
 proof=$(mktemp -d)
 tool="$PWD/scripts/ci/queue_proof.py"
 git fetch --no-tags origin "refs/pull/$pr/merge"
@@ -125,9 +134,16 @@ python3 -IB "$tool" prove "$pr" "$proof/results"
 
 The command checks a clean two-parent merge, runs the nine Rust commands
 above and the seven blocking policy checks, then compares the nextest run ID
-and case count with the checkout's `target/nextest/ci/junit.xml`, even
-with a shared `CARGO_TARGET_DIR`. It records both parents, merge base, merge SHA,
-tree, tools, command outcomes, byte counts and SHA-256 digests. A failed or
+and case count with the checkout's `target/nextest/ci/junit.xml`.
+The proof uses a fresh private build directory under `$proof/results`
+so a different checkout's binaries cannot satisfy these tests. It
+reuses downloaded dependencies and shares the build within the run.
+Package verification has its own temporary directory. Both build
+directories are cleaned up before the receipt is written. Choose a
+location with space for both builds. Shared Cargo targets stay untouched.
+
+The receipt records both parents, merge base, merge SHA, tree, tools,
+command outcomes, byte counts and SHA-256 digests. A failed or
 interrupted command leaves logs for diagnosis. Fix the cause and repeat
 with a fresh directory. Fetch again if the PR head, base or test merge moves.
 
@@ -151,8 +167,11 @@ belongs in the review. Neither command contacts the GitHub API.
 
 ### Verify admission before queueing
 
-During the pilot, use the attachment only on a PR selected to test
-review admission. Ordinary PRs still use the established Rust gate.
+The initial installation in #630 provided the validator only. Automatic
+group checks begin with the pilot in
+[`em-ci-routed-rust.yml`](../../.github/workflows/em-ci-routed-rust.yml).
+Use the attachment only on a `queue/` branch. Ordinary PRs still use the
+established Rust gate.
 Submit a **new** review. Editing a comment, changing labels or pasting
 the attachment into the PR body does not request admission.
 
@@ -160,7 +179,7 @@ The [admission workflow](../../.github/workflows/queue-admission.yml)
 runs on `pull_request_review: submitted`. Only a ready, same-repository
 PR to swarm `main` with the receipt marker requests verification.
 During the pilot the validator accepts only reviewed `queue/` branches.
-It requires proof that the original PR Rust producer was skipped.
+It checks that the original PR producer is inactive.
 Only successful verification with a retained artifact ID selects
 `Shipper Rust Small Result`. The result job has no token permissions.
 GitHub creates this native check under Actions app 15368. The verification
@@ -185,6 +204,7 @@ Wait for the admission check. From the trusted base checkout, run the
 following read-only command with an authenticated GitHub CLI.
 
 ```bash
+cd "$base"
 python3 -IB scripts/ci/queue_admission.py --check "$pr"
 ```
 
@@ -210,13 +230,27 @@ admission `NOT_PROVEN`. Inspect the error and restore the missing proof.
 Changing the source requires a fresh review. If the check binding or
 workflow changes, inspect the protection and validator before proceeding.
 
-Successful admission permits queue entry only. The group validator
-checks the current review, conversations and active queue entry again.
+Successful admission permits queue entry only. The Rust workflow invokes
+`queue_admission.py --group --pilot` before and after the hosted build.
+On the review route, the validator checks the current review,
+conversations and active queue entry again.
 It compares the retained archive digest and receipt bytes with the
 current review and requires the synthetic commit to have the reviewed
-tree and base. The pilot mode permits the original hosted PR result
-only outside the `queue/` namespace. Keep the established PR triggers
-until GitHub has run the complete gate on a real review-admitted group.
+tree and base. Pilot mode permits the original hosted PR result only
+outside the `queue/` namespace.
+
+After verifying the receipt and current review, use the returned
+`pull_request_id` and `head` for GitHub's `enqueuePullRequest` mutation
+with `expectedHeadOid`. Do not directly merge or override protection.
+The queue creates a separate commit. Its GitHub-hosted producer checks
+the actual SHA and tree before installing Rust. The final result
+requires a successful producer and matching admission identities before
+and after the build. If a group is removed, verify admission again and
+wait for a successful result on its replacement.
+
+The next stage can request a focused test plan from the protected
+validator using `--group --plan`. The plan includes both filenames for
+renames and only recognized labels. It does not change pilot triggers.
 
 ## `ci.yml` — Full-CI Lane Map
 
@@ -460,10 +494,10 @@ explicitly. The following day's rotation does not backfill missed work.
 
 ## Targeted Mutation on a PR (Label-Gated)
 
-When a maintainer applies the `mutation` or `full-ci` label, `mutation.yml`'s `mutants-pr` job runs:
+For a PR targeting `main`, a maintainer can apply `mutation` or `full-ci` to run this command in the `mutants-pr` job.
 
 ```bash
-cargo xtask mutants-pr --changed --base origin/<PR-base>
+cargo xtask mutants-pr --changed --base origin/main
 ```
 
 The wrapper computes `git diff <base>...HEAD --name-only -- '*.rs'`, filters out `tests/` and `benches/` paths (cargo-mutants only mutates production source), and runs `cargo mutants --no-shuffle --workspace --file <each>`. Workspace selection makes non-default members discoverable; the retained `--file` arguments still limit mutation to the PR's changed production files. A `--dry-run` mode (`cargo mutants --list`) is available locally for shape inspection without running tests. When no production Rust files changed, the wrapper exits before probing or invoking cargo-mutants.

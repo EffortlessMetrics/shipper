@@ -1,5 +1,6 @@
 """Offline controls for the live queue and review provider."""
 
+import base64
 from io import BytesIO
 import json
 import os
@@ -47,7 +48,6 @@ class Admission(unittest.TestCase):
                              checkSuite=dict(app=dict(databaseId=15368), commit=dict(oid=head),
                                              workflowRun=dict(event="pull_request",
                                                  file=dict(path=".github/workflows/em-ci-routed-rust.yml"))))
-        self.pr["statusCheckRollup"]["contexts"]["nodes"].append(self.producer)
         ref = dict(refUpdateRule=dict(pattern="main", requiredApprovingReviewCount=0,
                                       requiresConversationResolution=False), target=dict(oid=base))
         config = dict(mergeMethod="SQUASH", mergingStrategy="ALLGREEN", minimumEntriesToMerge=1,
@@ -72,6 +72,9 @@ class Admission(unittest.TestCase):
             "collaborators/maintainer/permission": dict(role_name="maintain"),
             f"contents/{gate.WORKFLOW}?ref={base}": dict(sha="f" * 40),
             f"contents/{gate.WORKFLOW}?ref={merge}": dict(sha="f" * 40),
+            f"contents/{gate.ROUTED}?ref={merge}": dict(
+                type="file", encoding="base64",
+                content=base64.b64encode(b"on:\n  merge_group:\n  workflow_dispatch:\n")),
         }
         source = dict(number=458, draft=False, head=dict(sha=head, repo=dict(full_name=proof.REPO)),
                       base=dict(sha=base, ref="main", repo=dict(full_name=proof.REPO)))
@@ -230,11 +233,28 @@ class Admission(unittest.TestCase):
         self.assertFalse(self.file.exists())
         self.reject(self.pr, "headRefName", "codex/ordinary", "queue-anything", event=self.event)
         self.reject(self.pr, "headRefName", "codex/ordinary", "queue-anything")
-        self.reject(checks, "nodes", [], [self.check], event=self.event)
-        self.reject(self.producer["checkSuite"]["app"], "databaseId", 9999)
-        self.reject(self.producer["checkSuite"]["commit"], "oid", SUBJECT["base"])
-        self.reject(self.producer["checkSuite"]["workflowRun"], "event", "workflow_dispatch")
-        self.reject(self.producer["checkSuite"]["workflowRun"]["file"], "path", "other.yml")
+
+    def test_unindexed_pr_check_requires_positive_trigger_evidence(self):
+        item = self.repo[f"contents/{gate.ROUTED}?ref={SUBJECT['merge']}"]
+        self.reject(item, "type", "symlink")
+        self.reject(item, "encoding", "none")
+        for source in ("on: [pull_request]", "on:\n  pull_request:", "on:\n  workflow_dispatch:",
+                       "on: [pull_request]\n'name': |\n  merge_group:\n  workflow_dispatch:\n"
+                       "jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
+                       "on: [pull_request]\n'env':\n  merge_group:\n  workflow_dispatch:",
+                       "'on': [pull_request]\non:\n  merge_group:\n  workflow_dispatch:",
+                       "on:\n  merge_group:\n  workflow_dispatch:\non: [pull_request]",
+                       "on:\n  merge_group:\n  merge_group:\n  workflow_dispatch:",
+                       "on:\n  merge_group:\n  workflow_dispatch:\n  pull_request:",
+                       "on:\n  merge_group:\n  workflow_dispatch:\n  'pull_request':",
+                       "on:\n  merge_group:\n    branches: [other]\n  workflow_dispatch:"):
+            with self.subTest(source=source), patch.dict(item, content=base64.b64encode(source.encode())):
+                for event in (None, self.event):
+                    with self.assertRaises(ValueError):
+                        gate.verify(458, event)
+        self.assertFalse(self.file.exists())
+        gate.verify(458, self.event)
+        self.assertTrue(self.file.is_file())
 
     def test_check_name_alone_never_suffices(self):
         suite = self.check["checkSuite"]
@@ -247,7 +267,7 @@ class Admission(unittest.TestCase):
         self.reject(self.run_info["file"], "path", ".github/workflows/other.yml", event=self.event)
         self.reject(self.run_info["file"], "path", ".github/workflows/other.yml")
         self.reject(self.run_info, "displayTitle", "PR 458 review 9998")
-        self.reject(self.pr["statusCheckRollup"], "contexts", page(self.producer, self.check, self.check))
+        self.reject(self.pr["statusCheckRollup"], "contexts", page(self.check, self.check))
 
     def test_new_coordinator_comment_invalidates_both_admission_and_group(self):
         group = self.group()
@@ -377,6 +397,16 @@ class Admission(unittest.TestCase):
         self.pr["headRefName"] = "codex/ordinary"
         with self.assertRaises(ValueError):
             gate.verify(458, group=group)
+        with self.assertRaisesRegex(ValueError, "successful PR producer"):
+            gate.verify(458, group=group, pilot=True)
+        producer = dict(self.producer, conclusion="SUCCESS", checkSuite=self.check["checkSuite"])
+        self.pr["statusCheckRollup"]["contexts"]["nodes"].append(producer)
+        for status in ("SKIPPED", "FAILURE", "CANCELLED"):
+            with patch.dict(producer, conclusion=status), self.assertRaisesRegex(ValueError, "successful PR producer"):
+                gate.verify(458, group=group, pilot=True)
+        different = dict(producer["checkSuite"], workflowRun=dict(self.run_info, databaseId=202))
+        with patch.dict(producer, checkSuite=different), self.assertRaisesRegex(ValueError, "successful PR producer"):
+            gate.verify(458, group=group, pilot=True)
         result = gate.verify(458, group=group, pilot=True)
         self.assertEqual(result["group"], group["head_sha"])
         self.check["conclusion"] = "SKIPPED"

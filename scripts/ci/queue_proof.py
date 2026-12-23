@@ -131,8 +131,7 @@ def local_env():
     keep = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG",
             "CARGO_HOME", "CARGO_NET_OFFLINE", "CARGO_BUILD_JOBS", "RUSTUP_HOME")
     env = {k: os.environ[k] for k in keep if k in os.environ}
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
-    env.update(RUSTUP_TOOLCHAIN=RUST, CARGO_INCREMENTAL="0", CARGO_TARGET_DIR=str(target),
+    env.update(RUSTUP_TOOLCHAIN=RUST, CARGO_INCREMENTAL="0",
                CARGO_TERM_COLOR="never",
                CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0", RUSTFLAGS="-Dwarnings",
                INSTA_UPDATE="no", PROPTEST_CASES="16", PROPTEST_MAX_SHRINK_ITERS="1000",
@@ -156,12 +155,13 @@ def toolchain(env):
     return tools
 
 
-def prove(number, directory):
-    initial = subject(number)
-    require(not directory.resolve().is_relative_to(Path.cwd()), "save proof outside the checkout")
-    directory.mkdir(mode=0o700)
-    env = local_env()
-    tools = toolchain(env)
+def build_env(env, target):
+    # Cargo can reuse a newer binary built from another checkout. Both
+    # final and intermediate build directories must belong to this proof.
+    return dict(env, CARGO_TARGET_DIR=target, CARGO_BUILD_BUILD_DIR=target)
+
+
+def run_checks(directory, env):
     results = []
     for index, command in enumerate(COMMANDS, 1):
         log = directory / f"{index:02}.log"
@@ -169,19 +169,30 @@ def prove(number, directory):
         with log.open("xb") as output:
             kwargs = dict(stdout=output, stderr=subprocess.STDOUT, check=True)
             if command.startswith("cargo package "):
-                with tempfile.TemporaryDirectory() as isolated:
-                    subprocess.run(command.split(), env=dict(env, CARGO_TARGET_DIR=isolated), **kwargs)
+                with tempfile.TemporaryDirectory(prefix="package-", dir=directory.resolve()) as isolated:
+                    subprocess.run(command.split(), env=build_env(env, isolated), **kwargs)
             elif command.startswith("cargo nextest "):
-                # Nextest's default store is relative to the workspace root.
-                # A shared CARGO_TARGET_DIR only moves the Cargo build products.
+                # Nextest stores JUnit under the workspace even for external builds.
                 path = Path("target/nextest/ci/junit.xml")
+                require(path.resolve() == Path.cwd() / path, "redirected nextest store")
                 subprocess.run(command.split(), env=env, **kwargs)
-                require(not path.is_symlink(), "unexpected JUnit symlink")
+                require(path.resolve() == Path.cwd() / path, "redirected nextest store")
                 shutil.copyfile(path, directory / "junit.xml")
                 junit(directory / "junit.xml", log)
             else:
                 subprocess.run(command.split(), env=env, **kwargs)
         results.append(dict(command=command, exit=0, **artifact(log)))
+    return results
+
+
+def prove(number, directory):
+    initial = subject(number)
+    require(not directory.resolve().is_relative_to(Path.cwd()), "save proof outside the checkout")
+    directory.mkdir(mode=0o700)
+    env = local_env()
+    tools = toolchain(env)
+    with tempfile.TemporaryDirectory(prefix="build-", dir=directory.resolve()) as target:
+        results = run_checks(directory, build_env(env, target))
     receipt = dict(subject=initial, tools=tools, results=results,
                    junit=junit(directory / "junit.xml", directory / NEXTEST_LOG))
     validate(receipt, subject(number))

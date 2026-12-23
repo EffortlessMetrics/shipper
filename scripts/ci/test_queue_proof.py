@@ -73,12 +73,17 @@ class Proof(unittest.TestCase):
         self.junit = self.source / "target/nextest/ci/junit.xml"
         self.junit.parent.mkdir(parents=True)
         self.calls = []
+        self.targets = []
 
     def execute(self, args, *, stdout, stderr, check, env):
         self.assertTrue(check)
         self.assertEqual(stderr, subprocess.STDOUT)
         self.calls.append(" ".join(args))
-        self.assertEqual(env["CARGO_TARGET_DIR"] != str(self.target), args[1] == "package")
+        target = Path(env["CARGO_TARGET_DIR"])
+        self.assertTrue(target.is_absolute() and target.is_dir())
+        self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(target))
+        self.assertNotEqual(target, self.target)
+        self.targets.append(target)
         if args[1] == "nextest":
             self.junit.write_bytes(REPORT)
             stdout.write(NEXT)
@@ -88,7 +93,8 @@ class Proof(unittest.TestCase):
 
     def prove(self, execute=None, end=SUBJECT):
         with chdir(self.source), patch.object(proof, "subject", side_effect=[SUBJECT, end]), \
-                patch.object(proof, "local_env", return_value=dict(CARGO_TARGET_DIR=str(self.target))), \
+                patch.object(proof, "local_env", return_value=dict(CARGO_TARGET_DIR=str(self.target),
+                                                                  CARGO_BUILD_BUILD_DIR=str(self.target))), \
                 patch.object(proof, "toolchain", return_value=TOOLS), \
                 patch("subprocess.run", side_effect=execute or self.execute), patch("builtins.print"):
             proof.prove(458, self.output)
@@ -151,7 +157,43 @@ class Proof(unittest.TestCase):
             self.prove(end=dict(SUBJECT, head="f" * 40))
         self.assertFalse((self.output / "receipt.json").exists())
 
-    def test_junit_uses_the_workspace_store_with_a_shared_build_cache(self):
+    def test_fresh_build_per_proof_and_cleanup_on_success_and_failure(self):
+        self.target.mkdir()
+        marker = self.target / "developer-binary"
+        marker.write_bytes(b"another checkout")
+        self.prove()
+        main = self.targets[0]
+        package = self.targets[proof.COMMANDS.index("cargo package --workspace --locked --exclude xtask")]
+        self.assertNotEqual(main, package)
+        self.assertEqual(self.targets.count(main), len(proof.COMMANDS) - 1)
+        self.assertFalse(any(path.exists() for path in self.targets))
+
+        def stop_at_package(args, **kwargs):
+            self.execute(args, **kwargs)
+            if args[1] == "package":
+                raise subprocess.CalledProcessError(1, args)
+
+        self.output = self.output.parent / "failure"
+        self.targets.clear()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.prove(stop_at_package)
+        self.assertEqual(len(set(self.targets)), 2)
+        self.assertTrue(set(self.targets).isdisjoint({main, package}))
+        self.assertFalse(any(path.exists() for path in self.targets))
+        self.assertFalse((self.output / "receipt.json").exists())
+        self.assertEqual(marker.read_bytes(), b"another checkout")
+
+    @unittest.skipUnless(os.name == "posix", "requires directory symlinks")
+    def test_redirected_nextest_store_is_rejected_before_execution(self):
+        self.target.mkdir()
+        self.junit.parent.rmdir()
+        self.junit.parent.symlink_to(self.target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "redirected nextest"):
+            self.prove()
+        self.assertFalse(any(cmd.startswith("cargo nextest ") for cmd in self.calls))
+        self.assertFalse((self.target / "junit.xml").exists())
+
+    def test_junit_uses_the_workspace_store_and_ignores_other_builds(self):
         cache = self.target / "nextest/ci/junit.xml"
         cache.parent.mkdir(parents=True)
         cache.write_bytes(b"stale result from another checkout")
@@ -218,12 +260,15 @@ class Proof(unittest.TestCase):
 
     def test_local_toolchain_and_environment(self):
         with patch.dict("os.environ", {"GH_TOKEN": "private", "CARGO_REGISTRY_TOKEN": "private",
-                                       "NEXTEST_FILTER_EXPR": "none()", "RUSTC_WRAPPER": "bad"}), \
+                                       "NEXTEST_FILTER_EXPR": "none()", "RUSTC_WRAPPER": "bad",
+                                       "CARGO_TARGET_DIR": "foreign", "CARGO_BUILD_BUILD_DIR": "foreign"}), \
                 patch("subprocess.check_output", return_value="/bin/rustc"):
             env = proof.local_env()
             self.assertNotIn("GH_TOKEN", env)
             self.assertNotIn("CARGO_REGISTRY_TOKEN", env)
             self.assertNotIn("NEXTEST_FILTER_EXPR", env)
+            self.assertNotIn("CARGO_TARGET_DIR", env)
+            self.assertNotIn("CARGO_BUILD_BUILD_DIR", env)
             self.assertEqual(env["RUSTC_WRAPPER"], "")
         for tool in (0, 1):
             versions = ["release: 1.95.0", "release: 1.95.0", "release: 0.9.154"]

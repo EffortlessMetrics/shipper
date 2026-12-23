@@ -35,15 +35,58 @@ permissions:
   contents: read
 
 jobs:
+  queue:
+    name: Validate merge group
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      identity: ${{ steps.verify.outputs.identity }}
+    steps: &queue_steps
+      - name: Load the validator from protected main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Verify current review, proof and group
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/ci/queue_admission.py --group --pilot
+
   rust_small_github:
     name: Shipper Rust Small (GitHub-hosted)
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
+    needs: queue
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'merge_group' && needs.queue.result == 'success' && needs.queue.outputs.identity != '') ||
+        github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
+        (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'queue/') &&
+         github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the synthetic checkout
+        if: github.event_name == 'merge_group'
+        env:
+          GROUP_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GROUP_SHA" && "$GROUP_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$GROUP_TREE" ]]
 
       - name: Install pinned Rust
         uses: dtolnay/rust-toolchain@v1
@@ -120,12 +163,28 @@ jobs:
           cargo run -p shipper -- plan --help
           cargo run -p shipper -- preflight --help
 
-  # GitHub accepts a skipped required job. Always report a real failure
-  # if no eligible producer ran, without checking out draft or fork code.
+  recheck:
+    name: Recheck review and merge group
+    needs: [queue, rust_small_github]
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      identity: ${{ steps.verify.outputs.identity }}
+    steps: *queue_steps
+
+  # GitHub accepts skipped checks. On the pilot PR only review admission
+  # owns the required name. Every merge group still gets a real result.
   result:
-    name: Shipper Rust Small Result
-    needs: [rust_small_github]
-    if: always()
+    name: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'queue/') && 'Pilot uses review admission' || 'Shipper Rust Small Result' }}
+    needs: [queue, rust_small_github, recheck]
+    if: always() && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'queue/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -145,8 +204,20 @@ jobs:
       - name: Require successful hosted Rust checks
         env:
           RUST_RESULT: ${{ needs.rust_small_github.result }}
+          PREFLIGHT: ${{ needs.queue.result }}
+          RECHECK: ${{ needs.recheck.result }}
+          BEFORE: ${{ needs.queue.outputs.identity }}
+          AFTER: ${{ needs.recheck.outputs.identity }}
         run: |
+          set -euo pipefail
           if [[ "$RUST_RESULT" != success ]]; then
             echo "::error::Expected successful GitHub-hosted Rust checks, got '$RUST_RESULT'."
             exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            if [[ "$PREFLIGHT" != success || "$RECHECK" != success ||
+                  ! "$BEFORE" =~ ^[0-9a-f]{64}$ || "$BEFORE" != "$AFTER" ]]; then
+              echo '::error::Review, admission or merge group changed during verification.'
+              exit 1
+            fi
           fi

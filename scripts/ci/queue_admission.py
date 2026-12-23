@@ -1,6 +1,7 @@
 """Read-only admission checks for shipper-swarm's single-PR merge queue."""
 
 import argparse
+import base64
 from datetime import datetime
 from io import BytesIO
 import json
@@ -14,6 +15,7 @@ import zipfile
 # Run with python3 -IB from the protected base. Never import the PR checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import queue_proof as proof
+import queue_lanes
 from queue_proof import REPO, require
 
 
@@ -37,7 +39,8 @@ QUERY = """query($number:Int!, $readQueueConfig:Boolean!) {
     }
     pullRequest(number:$number) {
       id number state isDraft headRepository { nameWithOwner } baseRefName headRefOid baseRefOid
-      headRefName mergeable reviewDecision
+      headRefName mergeable reviewDecision changedFiles
+      labels(first:100) { pageInfo { hasNextPage } nodes { name } }
       potentialMergeCommit { oid tree { oid } parents(first:3) { nodes { oid } } }
       reviewThreads(first:100) { pageInfo { hasNextPage } nodes { isResolved } }
       latestOpinionatedReviews(first:100) { pageInfo { hasNextPage } nodes { state } }
@@ -219,13 +222,21 @@ def admission_check(pr, subject, review, submitting=False):
     # An absent result alone cannot show that the old route is inactive.
     producers = [c for c in checks if c.get("name") == PRODUCER]
     require(pr["headRefName"].casefold().startswith("queue/"), "review admission is limited to queue/ pilots")
-    require(len(producers) == 1, "missing or ambiguous legacy producer state")
+    require(len(producers) <= 1, "missing or ambiguous legacy producer state")
     for producer in producers:
         suite = producer["checkSuite"]
         require(producer["status"] == "COMPLETED" and producer["conclusion"] == "SKIPPED"
                 and suite["app"]["databaseId"] == APP and suite["commit"]["oid"] == subject["head"]
                 and suite["workflowRun"]["event"] == "pull_request"
                 and suite["workflowRun"]["file"]["path"] == ROUTED, "legacy PR producer may own this result")
+    if not producers:
+        # No PR checks yet and no PR trigger look identical in the rollup.
+        # Read the candidate as data from the exact test merge.
+        item = repo(f"contents/{ROUTED}?ref={subject['merge']}")
+        require(item["encoding"] == "base64" and item["type"] == "file", "missing routed workflow")
+        events = queue_lanes.triggers(base64.b64decode(item["content"]).decode("utf-8"))
+        require(set(events) == {"merge_group", "workflow_dispatch"} and events["merge_group"] == "",
+                "legacy PR trigger or unknown integration workflow")
     matching = [c for c in checks if c.get("name") == CHECK or c.get("context") == CHECK]
     if submitting:
         # The current job may already be visible, or not yet indexed. Never
@@ -310,8 +321,8 @@ def group_identity(group, pr, subject):
 
 def legacy_check(pr, subject):
     # Only used on non-pilot branches while the existing PR gate is active.
-    checks = [c for c in complete(pr["statusCheckRollup"]["contexts"])
-              if c.get("name") == CHECK or c.get("context") == CHECK]
+    contexts = complete(pr["statusCheckRollup"]["contexts"])
+    checks = [c for c in contexts if c.get("name") == CHECK or c.get("context") == CHECK]
     require(len(checks) == 1 and checks[0]["isRequired"] is True and checks[0]["status"] == "COMPLETED"
             and checks[0]["conclusion"] == "SUCCESS", "missing required PR result")
     suite = checks[0]["checkSuite"]
@@ -320,10 +331,14 @@ def legacy_check(pr, subject):
             (subject["head"], subject["merge"]) and run["event"] == "pull_request"
             and run["file"]["path"] == ROUTED,
             "untrusted PR gate")
+    producers = [c for c in contexts if c.get("name") == PRODUCER]
+    require(len(producers) == 1 and producers[0]["status"] == "COMPLETED"
+            and producers[0]["conclusion"] == "SUCCESS" and producers[0]["checkSuite"] == suite,
+            "missing successful PR producer from the same run")
     return dict(check_id=checks[0]["databaseId"], run=run["databaseId"], attempt=run["runAttempt"])
 
 
-def verify(number, event=None, *, group=None, pilot=False):
+def verify(number, event=None, *, group=None, pilot=False, plan=False):
     actions = event is not None or group is not None
     data = live(number, actions=actions)
     rule = check_rules(data, repo("branches/main"), repo("rules/branches/main"), actions=actions)
@@ -348,6 +363,8 @@ def verify(number, event=None, *, group=None, pilot=False):
                                   os.environ["GITHUB_RUN_ATTEMPT"]), encoding="utf-8")
     if identity:
         verify_archive(check, receipt(result, record, check["run"], check["attempt"]).encode())
+        if plan:
+            result["selection"] = queue_lanes.plan(pr, repo)
     return dict(**result, **check, **identity)
 
 
@@ -357,17 +374,24 @@ def main():
     choice.add_argument("--check", type=int, metavar="PR", help="verify the required admission before queueing")
     choice.add_argument("--review", action="store_true", help="validate the submitted GitHub review")
     choice.add_argument("--group", action="store_true", help="recheck admission on the active merge group")
+    parser.add_argument("--plan", action="store_true", help="select focused jobs at group creation")
     parser.add_argument("--pilot", action="store_true", help="allow the old PR gate outside queue/ in a group")
     args = parser.parse_args()
     try:
         require(not args.pilot or args.group, "--pilot is for merge groups only")
+        require(not args.plan or (args.group and not args.pilot), "--plan requires a review-admitted group")
         if args.group:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
             number = group_number(event, os.environ)
-            result = verify(number, group=event["merge_group"], pilot=args.pilot)
+            result = verify(number, group=event["merge_group"], pilot=args.pilot, plan=args.plan)
+            # Freeze optional lane selection at the start. Later label changes
+            # do not cancel a running group or become shell input.
+            selection = result.pop("selection") if args.plan else {}
             identity = proof.digest(proof.canonical(result).encode())
             with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 print(f"identity={identity}", file=output)
+                for key, values in selection.items():
+                    print(f"{key}={proof.canonical(values)}", file=output)
         elif args.review:
             event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
             result = verify(event["pull_request"]["number"], event)
