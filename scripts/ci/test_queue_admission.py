@@ -63,9 +63,10 @@ class Admission(unittest.TestCase):
         self.artifacts = dict(total_count=1, artifacts=[self.artifact])
         self.repo = {
             "actions/runs/201/artifacts?name=admission-201-1": self.artifacts,
-            "branches/main": dict(protected=True, commit=dict(sha=base),
+            "branches/main": dict(name="main", protected=True, commit=dict(sha=base),
                                   protection=dict(enabled=True, required_status_checks=self.required)),
             "rules/branches/main": [dict(type="merge_queue", ruleset_id=20, parameters=params,
+                                         ruleset_source_type="Repository",
                                          ruleset_source=proof.REPO)],
             f"compare/{base}...{head}?per_page=1": dict(merge_base_commit=dict(sha=SUBJECT["merge_base"])),
             "collaborators/maintainer/permission": dict(role_name="maintain"),
@@ -76,7 +77,7 @@ class Admission(unittest.TestCase):
                       base=dict(sha=base, ref="main", repo=dict(full_name=proof.REPO)))
         self.event = dict(action="submitted", pull_request=source,
                           review=dict(id=9999, user=dict(login="maintainer"), body=body))
-        self.enterContext(patch.object(gate, "live", return_value=self.data))
+        self.graphql = self.enterContext(patch.object(gate, "api", return_value={"data": {"repository": self.data}}))
         self.enterContext(patch.object(gate, "repo", side_effect=self.repo.__getitem__))
         temp = self.enterContext(tempfile.TemporaryDirectory())
         self.file = Path(temp) / "shipper-admission.json"
@@ -104,6 +105,60 @@ class Admission(unittest.TestCase):
         result = gate.verify(458)
         self.assertEqual(saved["receipt_sha256"], result["receipt_sha256"])
         self.assertEqual((result["run"], result["app"], result["check_id"]), (201, 15368, 301))
+
+    def test_actions_read_effective_rules_and_preflight_cross_checks_configuration(self):
+        queue = self.data["mergeQueue"]
+        config = queue.pop("configuration")
+        self.assertIn("configuration @include(if: $readQueueConfig)", gate.QUERY)
+        self.assertIn("refUpdateRule {", gate.QUERY)
+        with patch.object(gate, "verify_archive") as archive:
+            for options in (dict(event=self.event), dict(group=self.group())):
+                result = gate.verify(458, **options)
+                self.assertEqual((result["ruleset"], result["queue"]), (20, "queue"))
+                self.assertIn("readQueueConfig=false", self.graphql.call_args.args)
+            archive.assert_called_once()
+            self.assertEqual(archive.call_args.args[1], self.file.read_bytes())
+        with self.assertRaises((KeyError, ValueError)):
+            gate.verify(458)
+        self.assertIn("readQueueConfig=true", self.graphql.call_args.args)
+        queue["configuration"] = config
+        self.assertEqual(gate.verify(458)["ruleset"], 20)
+        self.reject(config, "maximumEntriesToBuild", 2, True, 1.0)
+        self.reject(config, "maximumEntriesToMerge", True, 1.0)
+        self.reject(config, "minimumEntriesToMerge", True, 1.0)
+        self.reject(config, "checkResponseTimeout", 6000.0)
+        self.reject(config, "minimumEntriesToMergeWaitTime", 300.0)
+        self.reject(config, "mergingStrategy", "HEADGREEN")
+
+    def test_both_actions_modes_refuse_incomplete_or_wrong_rules(self):
+        queue = self.data["mergeQueue"]
+        queue.pop("configuration")
+        rule, = self.repo["rules/branches/main"]
+        params = rule["parameters"]
+        for options in (dict(event=self.event), dict(group=self.group())):
+            for obj, field, value in (
+                (params, "max_entries_to_build", 2), (params, "max_entries_to_merge", True),
+                (params, "min_entries_to_merge", 0), (params, "check_response_timeout_minutes", 89),
+                (params, "min_entries_to_merge_wait_minutes", -1), (params, "merge_method", "MERGE"),
+                (params, "grouping_strategy", "HEADGREEN"), (rule, "ruleset_source_type", "Organization"),
+                (rule, "ruleset_source", "other/repo"), (rule, "ruleset_id", None),
+                (rule, "parameters", {}), (queue, "id", None), (queue, "id", True), (queue, "id", ["id"]),
+                (self.data["ref"], "refUpdateRule", None),
+                (self.repo["branches/main"], "name", "other"), (self.required, "checks", []),
+                (self.pr, "reviewDecision", "REVIEW_REQUIRED"), (self.pr, "reviewThreads", page(dict(isResolved=False))),
+            ):
+                with self.subTest(field=field, mode=list(options)), patch.dict(obj, {field: value}), \
+                        patch.object(gate, "verify_archive"), self.assertRaises((KeyError, ValueError, TypeError)):
+                    gate.verify(458, **options)
+
+    def test_graphql_errors_never_trigger_a_weaker_retry(self):
+        self.graphql.return_value["errors"] = [
+            dict(type="FORBIDDEN", path=["repository", "mergeQueue", "configuration"])]
+        for options in ({}, dict(event=self.event), dict(group=self.group())):
+            self.graphql.reset_mock()
+            with self.assertRaisesRegex(ValueError, "incomplete GitHub response"):
+                gate.verify(458, **options)
+            self.graphql.assert_called_once()
 
     def test_graphql_timing_must_agree_with_both_rest_settings(self):
         config = self.data["mergeQueue"]["configuration"]

@@ -22,7 +22,7 @@ CHECK = "Shipper Rust Small Result"
 PRODUCER = "Shipper Rust Small (GitHub-hosted)"
 ROUTED = ".github/workflows/em-ci-routed-rust.yml"
 WORKFLOW = ".github/workflows/queue-admission.yml"
-QUERY = """query($number:Int!) {
+QUERY = """query($number:Int!, $readQueueConfig:Boolean!) {
   repository(owner:"EffortlessMetrics", name:"shipper-swarm") {
     ref(qualifiedName:"refs/heads/main") {
       target { oid }
@@ -30,7 +30,7 @@ QUERY = """query($number:Int!) {
     }
     mergeQueue(branch:"main") {
       id
-      configuration {
+      configuration @include(if: $readQueueConfig) {
         mergeMethod mergingStrategy minimumEntriesToMerge maximumEntriesToMerge
         maximumEntriesToBuild checkResponseTimeout minimumEntriesToMergeWaitTime
       }
@@ -84,39 +84,51 @@ def oid(value):
     return value
 
 
-def live(number):
-    response = api("graphql", "-F", f"number={number}", "-f", f"query={QUERY}")
+def live(number, *, actions=False):
+    # The Actions token can read the queue and effective REST rule. GitHub
+    # forbids mergeQueue.configuration for this token. Select the fields
+    # up front and never retry a failed request with fewer checks.
+    response = api("graphql", "-F", f"number={number}", "-F",
+                   "readQueueConfig=" + ("false" if actions else "true"), "-f", f"query={QUERY}")
     require(not response.get("errors"), "incomplete GitHub response")
     return response["data"]["repository"]
 
 
-def check_rules(data, branch, rules):
+def check_rules(data, branch, rules, *, actions=False):
     required = branch["protection"]["required_status_checks"]
     require(branch["protected"] is True and branch["protection"]["enabled"] is True
             and required["enforcement_level"] in ("non_admins", "everyone")
             and required["checks"] == [{"context": CHECK, "app_id": APP}],
             "unknown required check or GitHub Actions provider")
     ref, queue = data["ref"], data["mergeQueue"]
-    require(ref["refUpdateRule"]["pattern"] == "main" and queue and queue["id"]
+    require(branch["name"] == ref["refUpdateRule"]["pattern"] == "main" and queue
+            and isinstance(queue["id"], str) and queue["id"].strip()
             and branch["commit"]["sha"] == ref["target"]["oid"], "main or queue unavailable")
     require(len(rules) == 1 and rules[0]["type"] == "merge_queue"
-            and rules[0]["ruleset_source"] == REPO, "inspect current main rules")
-    params, config = rules[0]["parameters"], queue["configuration"]
-    # REST names its units. GraphQL documents minutes but returned 6000
-    # and 300 for the live 100- and 5-minute settings on 2026-12-23.
-    # Require both clocks to use the same scale and enforce the REST floor.
+            and rules[0]["ruleset_source_type"] == "Repository" and rules[0]["ruleset_source"] == REPO
+            and type(rules[0]["ruleset_id"]) is int and rules[0]["ruleset_id"] > 0, "inspect current main rules")
+    params = rules[0]["parameters"]
     timeout = params["check_response_timeout_minutes"]
     wait = params["min_entries_to_merge_wait_minutes"]
-    require(type(timeout) is int and timeout >= 90 and type(wait) is int and wait >= 0
-            and any((config["checkResponseTimeout"], config["minimumEntriesToMergeWaitTime"])
-                    == (scale * timeout, scale * wait) for scale in (1, 60)),
+    require(type(timeout) is int and timeout >= 90 and type(wait) is int and wait >= 0,
             "unexpected queue timing")
-    require(params["merge_method"] == config["mergeMethod"] == "SQUASH"
-            and params["grouping_strategy"] == config["mergingStrategy"] == "ALLGREEN"
-            and params["max_entries_to_build"] == config["maximumEntriesToBuild"] == 1
-            and params["max_entries_to_merge"] == config["maximumEntriesToMerge"] == 1
-            and params["min_entries_to_merge"] == config["minimumEntriesToMerge"] == 1,
+    limits = ("max_entries_to_build", "max_entries_to_merge", "min_entries_to_merge")
+    require(params["merge_method"] == "SQUASH" and params["grouping_strategy"] == "ALLGREEN"
+            and all(type(params[key]) is int and params[key] == 1 for key in limits),
             "unexpected queue configuration")
+    if not actions or "configuration" in queue:
+        # Maintainer preflight independently checks both APIs. GraphQL
+        # documented minutes but returned seconds for both settings.
+        config = queue["configuration"]
+        caps = ("maximumEntriesToBuild", "maximumEntriesToMerge", "minimumEntriesToMerge")
+        require(config["mergeMethod"] == params["merge_method"]
+                and config["mergingStrategy"] == params["grouping_strategy"]
+                and all(type(config[key]) is int and config[key] == 1 for key in caps)
+                and type(config["checkResponseTimeout"]) is int
+                and type(config["minimumEntriesToMergeWaitTime"]) is int
+                and any((config["checkResponseTimeout"], config["minimumEntriesToMergeWaitTime"])
+                        == (scale * timeout, scale * wait) for scale in (1, 60)),
+                "queue configuration disagrees with effective rules")
     return rules[0]["ruleset_id"]
 
 
@@ -312,8 +324,9 @@ def legacy_check(pr, subject):
 
 
 def verify(number, event=None, *, group=None, pilot=False):
-    data = live(number)
-    rule = check_rules(data, repo("branches/main"), repo("rules/branches/main"))
+    actions = event is not None or group is not None
+    data = live(number, actions=actions)
+    rule = check_rules(data, repo("branches/main"), repo("rules/branches/main"), actions=actions)
     pr = candidate(data)
     require(pr["number"] == number and pr["mergeable"] == "MERGEABLE", "test merge not ready")
     subject = current_subject(pr)

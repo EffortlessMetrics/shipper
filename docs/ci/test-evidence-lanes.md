@@ -193,7 +193,16 @@ merge and tree, queue, ruleset, provider, workflow blob, check, run and
 attempt, artifact ID and archive digest. The Actions run retains the
 compact proof for 30 days. The pre-queue check requires a single live
 artifact belonging to that exact run, commit and attempt.
-Compare it with the reviewed source. The live queue must be a single-PR,
+
+Every check reads the effective merge queue rule from GitHub's
+`rules/branches/main` endpoint. The read-only Actions token can read
+the GraphQL queue ID, entry and branch protection, but GitHub restricts
+`mergeQueue.configuration`. The maintainer's `--check` also reads that
+field and requires agreement with the effective rule. If a requested
+field is inaccessible or either source disagrees, stop before enqueueing.
+Keep the workflow token read-only.
+
+Match the receipt to the reviewed source. The live queue must be a single-PR,
 single-build squash queue requiring every result to pass. The active
 rule allows 100 minutes for the 75-minute build, two five-minute
 admission checks and five-minute result. A missing, ambiguous, edited or stale result leaves
