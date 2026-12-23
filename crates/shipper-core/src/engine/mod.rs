@@ -5684,6 +5684,28 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
         );
     }
 
+    fn uploaded_resume_opts() -> RuntimeOptions {
+        let mut opts = default_opts(PathBuf::from(".shipper"));
+        // Allow both scripted replies to arrive even on a busy runner.
+        opts.readiness.max_total_wait = Duration::from_secs(10);
+        opts
+    }
+
+    fn assert_uploaded_resume(checks: &[ReadinessEvidence], args_log: &Path) {
+        let calls = fs::read_to_string(args_log).expect("read mock Cargo calls");
+        assert!(
+            !calls.contains("publish"),
+            "unexpected Cargo publish on resume from Uploaded: {calls}"
+        );
+        assert_eq!(
+            checks
+                .iter()
+                .map(|e| (e.attempt, e.visible))
+                .collect::<Vec<_>>(),
+            [(1, false), (2, true)]
+        );
+    }
+
     #[test]
     #[serial]
     fn resume_from_uploaded_skips_cargo_publish_and_reaches_published() {
@@ -5691,6 +5713,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let args_log = td.path().join("cargo_args.txt");
+        fs::write(&args_log, "").expect("initialize mock Cargo log");
         let mut env_vars = fake_program_env_vars(&bin);
         env_vars.extend([
             ("SHIPPER_CARGO_EXIT", Some("0".to_string())),
@@ -5700,7 +5723,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
             ),
         ]);
         temp_env::with_vars(env_vars, || {
-            // First request (early check) returns 404, second (readiness) returns 200
+            // An accepted upload is missing on the first poll and visible on the second.
             let server = spawn_registry_server(
                 std::collections::BTreeMap::from([(
                     "/api/v1/crates/demo/0.1.0".to_string(),
@@ -5735,7 +5758,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
             };
             state::save_state(&state_dir, &st).expect("save");
 
-            let opts = default_opts(PathBuf::from(".shipper"));
+            let opts = uploaded_resume_opts();
             let mut reporter = CollectingReporter::default();
             let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
 
@@ -5746,17 +5769,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 "expected Published, got {:?}",
                 receipt.packages[0].state
             );
-
-            // Cargo publish should NOT have been invoked
-            // (args_log should not exist or be empty â€” no cargo publish calls)
-            let cargo_invoked = args_log.exists()
-                && fs::read_to_string(&args_log)
-                    .unwrap_or_default()
-                    .contains("publish");
-            assert!(
-                !cargo_invoked,
-                "cargo publish should not have been invoked on resume from Uploaded"
-            );
+            assert_uploaded_resume(&receipt.packages[0].evidence.readiness_checks, &args_log);
 
             // Verify reporter got the resume message
             assert!(
@@ -8295,6 +8308,7 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let args_log = td.path().join("cargo_args.txt");
+        fs::write(&args_log, "").expect("initialize mock Cargo log");
         with_test_env(
             &bin,
             vec![
@@ -8338,11 +8352,12 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                 };
                 state::save_state(&state_dir, &st).expect("save");
 
-                let opts = default_opts(PathBuf::from(".shipper"));
+                let opts = uploaded_resume_opts();
                 let mut reporter = CollectingReporter::default();
                 let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
 
                 assert!(matches!(receipt.packages[0].state, PackageState::Published));
+                assert_uploaded_resume(&receipt.packages[0].evidence.readiness_checks, &args_log);
                 assert!(
                     reporter
                         .infos
@@ -8350,15 +8365,6 @@ if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\
                         .any(|i| i.contains("resuming from uploaded"))
                 );
 
-                // cargo publish should NOT have been called
-                let cargo_called = args_log.exists()
-                    && fs::read_to_string(&args_log)
-                        .unwrap_or_default()
-                        .contains("publish");
-                assert!(
-                    !cargo_called,
-                    "cargo publish should not run on resume from Uploaded"
-                );
                 server.join();
             },
         );

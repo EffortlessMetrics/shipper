@@ -1497,16 +1497,18 @@ mod tests {
             prefer_index: false,
         };
 
+        let started = Instant::now();
         let (visible, evidence) = cli
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect("backoff");
+        assert!(started.elapsed() >= config.max_total_wait);
         assert!(!visible);
-        assert!(
-            evidence.len() >= 2,
-            "should poll multiple times before timeout"
-        );
+        assert!(!evidence.is_empty());
         assert!(evidence.iter().all(|e| !e.visible));
-        handle.assert_requests(evidence.len());
+        assert_eq!(
+            handle.paths(),
+            vec!["/api/v1/crates/demo/1.0.0"; evidence.len()]
+        );
     }
 
     #[test]
@@ -1867,27 +1869,52 @@ mod tests {
     #[test]
     fn both_mode_both_fail_times_out() {
         let (api_base, handle) = with_statuses([404]);
-
-        let cli = test_registry_client(test_registry_with_index(api_base.clone())).expect("client");
+        let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
         let config = ReadinessConfig {
-            enabled: true,
-            method: ReadinessMethod::Both,
-            initial_delay: Duration::ZERO,
-            max_delay: Duration::from_millis(20),
             max_total_wait: Duration::from_millis(80),
             poll_interval: Duration::from_millis(10),
-            jitter_factor: 0.0,
-            index_path: None,
-            prefer_index: false,
+            ..readiness_config(ReadinessMethod::Both)
+        };
+
+        let started = Instant::now();
+        let (visible, evidence) = cli
+            .is_version_visible_with_backoff("demo", "1.0.0", &config)
+            .expect("backoff");
+
+        // One API/index pair can consume the entire budget on a busy runner.
+        assert!(started.elapsed() >= config.max_total_wait);
+        assert!(!visible);
+        assert!(!evidence.is_empty());
+        assert!(evidence.iter().all(|e| !e.visible));
+        assert_eq!(
+            handle.paths(),
+            ["/api/v1/crates/demo/1.0.0", "/de/mo/demo"].repeat(evidence.len())
+        );
+    }
+
+    #[test]
+    fn both_mode_rechecks_both_sources_until_visible() {
+        let (api_base, handle) = with_statuses([404, 404, 404, 404, 200]);
+        let cli = test_registry_client(test_registry_with_index(api_base)).expect("client");
+        let config = ReadinessConfig {
+            max_total_wait: Duration::from_secs(10),
+            ..readiness_config(ReadinessMethod::Both)
         };
 
         let (visible, evidence) = cli
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect("backoff");
-        assert!(!visible);
-        assert!(evidence.len() >= 2);
-        assert!(evidence.iter().all(|e| !e.visible));
-        handle.assert_requests(2 * evidence.len());
+        assert!(visible);
+        assert_eq!(
+            evidence
+                .iter()
+                .map(|e| (e.attempt, e.visible))
+                .collect::<Vec<_>>(),
+            [(1, false), (2, false), (3, true)]
+        );
+        let api = "/api/v1/crates/demo/1.0.0";
+        let index = "/de/mo/demo";
+        assert_eq!(handle.paths(), [api, index, api, index, api]);
     }
 
     // ── HTTP error code tests ────────────────────────────────────────
@@ -4052,14 +4079,21 @@ mod tests {
             prefer_index: false,
         };
 
+        let started = Instant::now();
         let error = cli
             .is_version_visible_with_backoff("demo", "1.0.0", &config)
             .expect_err("rate limits remain unknown")
             .downcast::<ReadinessObservationError>()
             .expect("typed error");
-        assert!(error.attempts() >= 2, "expected rate limit retries");
+        // The scripted retry test above checks multiple attempts independently.
+        assert!(started.elapsed() >= config.max_total_wait);
+        assert!(error.attempts() >= 1);
+        assert!(error.to_string().contains("429"));
         assert!(error.evidence().is_empty());
-        handle.assert_requests(error.attempts() as usize);
+        assert_eq!(
+            handle.paths(),
+            vec!["/api/v1/crates/demo/1.0.0"; error.attempts() as usize]
+        );
     }
 
     // ── 2. 500/502/503 retry classification ──────────────────────────
