@@ -5,33 +5,7 @@
 name: Fuzz
 
 on:
-  pull_request:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'crates/**'
-      # The fuzz workspace uses the library without the optional CLI.
-      - '!crates/shipper-cli/src/**'
-      - '!crates/shipper-cli/tests/**'
-      - 'fuzz/**'
-      - 'scripts/ci/*fuzz_campaign.py'
-      - '.github/workflows/fuzz.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - '.cargo/**'
-      - 'crates/**'
-      # The fuzz workspace uses the library without the optional CLI.
-      - '!crates/shipper-cli/src/**'
-      - '!crates/shipper-cli/tests/**'
-      - 'fuzz/**'
-      - 'scripts/ci/*fuzz_campaign.py'
-      - '.github/workflows/fuzz.yml'
+  workflow_call:
   schedule:
     # Run nightly at 3 AM UTC
     - cron: '0 3 * * *'
@@ -47,7 +21,7 @@ on:
 
 concurrency:
   group: fuzz-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -100,7 +74,7 @@ jobs:
           import tomllib
           packages = tomllib.loads(Path("fuzz/Cargo.lock").read_text())["package"]
           if any(package["name"] == "shipper-cli" for package in packages):
-              raise SystemExit("Remove the shipper-cli exclusions from both fuzz path filters")
+              raise SystemExit("Remove the shipper-cli exclusions from scripts/ci/queue_lanes.py")
           PY
 
   fuzz:
@@ -109,7 +83,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bound the nightly run. Preserve the hosted six-hour limit for custom durations.
     timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 360 }}
-    # PRs and main pushes compile all targets without running extended campaigns.
+    # Selected queue groups compile all targets. Extended campaigns run separately.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     strategy:
       fail-fast: false

@@ -270,7 +270,7 @@ PROPTEST_CASES=1000 cargo test -p shipper-core --lib property_tests
 
 This filter does not select property tests in other modules or crates; the
 workspace commands above include them. The
-[required PR workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
+[required merge-group workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
 nextest step in [broad CI](../.github/workflows/ci.yml) set `PROPTEST_CASES=16`
 and `PROPTEST_MAX_SHRINK_ITERS=1000`. Broad CI's separate
 `crypto-proptests-heavy` job sets `PROPTEST_CASES=256` only for
@@ -309,7 +309,8 @@ Local runs use `fuzz/artifacts/` and `fuzz/corpus/`. For hosted runs, see the
 
 Mutation testing uses [cargo-mutants](https://mutants.rs/). The
 [mutation workflow](../.github/workflows/mutation.yml) has weekly/manual runs
-over selected crates and a separate label-gated PR lane over changed files.
+over selected crates. Apply `mutation` or `full-ci` before queue entry to
+test changed production files in the merge group.
 
 ```bash
 cargo install cargo-mutants
@@ -549,9 +550,9 @@ open target/llvm-cov/html/index.html
 cargo llvm-cov --workspace --all-features
 ```
 
-The [coverage workflow](../.github/workflows/coverage.yml) selects path-filtered
-main pushes, manual dispatch, and same-repository PRs carrying `coverage` or
-`full-ci` labels. It generates workspace coverage with `PROPTEST_CASES=16` and
+The [coverage workflow](../.github/workflows/coverage.yml) runs for matching
+queue paths, groups with the `coverage` or `full-ci` label, and manual
+dispatch. It generates workspace coverage with `PROPTEST_CASES=16` and
 handles Codecov upload separately. Inspect that run and its artifacts before
 claiming coverage for a candidate.
 
@@ -566,25 +567,30 @@ artifacts when making a proof claim. The
 [Test Evidence Lanes](ci/test-evidence-lanes.md) document owns the detailed lane
 map and manual dispatch procedure.
 
-### PR and broad CI lanes
+### Queue and full CI
+
+Ordinary PR events, including marking a PR ready, launch no CI. Follow the
+[local proof and review procedure](ci/test-evidence-lanes.md#prepare-a-local-review-for-the-merge-queue)
+on the current test merge. The admission check verifies the review record.
+Inspect the separate group result before attributing integration proof.
 
 | Lane and source | Trigger and runner | Configured proof |
 |---|---|---|
-| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Trusted ready PRs, main pushes, merge groups and manual dispatch | GitHub-hosted Ubuntu 24.04 with Rust 1.95.0. Runs fmt, workspace check, Clippy, locked workspace nextest with all targets and features, doc tests, package verification and CLI help. `Shipper Rust Small Result` requires a successful producer. |
-| [CI](../.github/workflows/ci.yml) on PRs and main | Trusted ready PRs to main and main pushes | Seven blocking policy checks and advisory doc contracts. Main also runs `cargo audit`. |
+| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Merge groups and manual dispatch | GitHub-hosted Ubuntu 24.04 with Rust 1.95.0. Runs fmt, workspace check, Clippy, locked workspace nextest with all targets and features, doc tests, package verification and CLI help. `Shipper Rust Small Result` requires a successful producer. |
+| [CI](../.github/workflows/ci.yml) on the queue | Verified merge group | Seven blocking policy checks, advisory doc contracts and `cargo audit`. |
 | [Full CI](ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr) | Sunday 01:17 UTC or manual dispatch | Twelve hosted jobs cover lint, nextest and doc tests, MSRV, policy, audit, documentation, install smoke, BDD, the Linux target, fuzz smoke, a release-profile build and 256-case crypto tests for `shipper-encrypt`. |
 
 Check the run's source SHA, individual jobs and artifacts before attributing
-full CI to a candidate. The ordinary push jobs cover a smaller scope.
+full CI to a candidate. The queue selects a smaller set of jobs.
 
 ### Fuzz and mutation scope
 
 | Source | Trigger | Configured proof |
 |---|---|---|
 | `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Weekly in swarm or manual dispatch in either repository | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. |
-| `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Path-filtered PRs/main pushes, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
+| `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Matching queue groups, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
 | `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly in swarm at 03:00 UTC and manual dispatch in either repository | Three hosted workers run six daily targets and a [weekday rotation](ci/test-evidence-lanes.md#fuzz-campaigns). Use `targets=inventory` for every binary, `targets=all` for the six core targets or an explicit list. |
-| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC in swarm or manual dispatch in either repository; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files and ignores unrelated label applications. |
+| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC in swarm or manual dispatch in either repository; a separate merge group job selected by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The group job targets changed files. Label edits do not launch workflows. |
 
 ### Platform and release-build limits
 

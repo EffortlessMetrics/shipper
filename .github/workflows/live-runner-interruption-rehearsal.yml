@@ -1,19 +1,12 @@
 name: Live runner interruption rehearsal
 
 on:
+  workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/live-runner-interruption-rehearsal.yml"
-      - "scripts/ci/check-live-interruption-routing.py"
-      - "scripts/ci/check-full-ci-hosted.py"
-      - "crates/shipper-cli/tests/e2e_rehearse.rs"
-      - "crates/shipper-core/src/engine/**"
-      - "crates/shipper-core/src/state/**"
 
 concurrency:
-  group: live-interruption-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: live-interruption-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -21,7 +14,6 @@ permissions:
 jobs:
   interrupt:
     name: Interrupt and upload .shipper
-    if: &trusted github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -50,7 +42,9 @@ jobs:
           SHIPPER_LIVE_REHEARSAL_ROOT: ${{ runner.temp }}/shipper-live-interruption
           SHIPPER_LIVE_REHEARSAL_REGISTRY_ADDR: 127.0.0.1:39197
         run: |
-          cargo test -p shipper-cli --test e2e_rehearse live_runner_interruption_seed_uploads_shipper_artifact -- --ignored --exact --nocapture
+          set -euo pipefail
+          cargo test --locked -p shipper-cli --test e2e_rehearse live_runner_interruption_seed_uploads_shipper_artifact -- --ignored --exact --nocapture --color never | tee "$RUNNER_TEMP/rehearsal.log"
+          grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/rehearsal.log"
 
       - name: Upload interrupted .shipper
         if: always()
@@ -59,11 +53,11 @@ jobs:
           name: shipper-live-interruption-seed-${{ github.run_id }}
           path: ${{ runner.temp }}/shipper-live-interruption/.shipper/
           include-hidden-files: true
+          if-no-files-found: error
           retention-days: 30
 
   resume:
     name: Download .shipper and resume
-    if: *trusted
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: interrupt
@@ -100,7 +94,9 @@ jobs:
           SHIPPER_LIVE_REHEARSAL_ROOT: ${{ runner.temp }}/shipper-live-interruption
           SHIPPER_LIVE_REHEARSAL_REGISTRY_ADDR: 127.0.0.1:39197
         run: |
-          cargo test -p shipper-cli --test e2e_rehearse live_runner_interruption_resume_downloaded_artifact_preserves_invariants -- --ignored --exact --nocapture
+          set -euo pipefail
+          cargo test --locked -p shipper-cli --test e2e_rehearse live_runner_interruption_resume_downloaded_artifact_preserves_invariants -- --ignored --exact --nocapture --color never | tee "$RUNNER_TEMP/rehearsal.log"
+          grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/rehearsal.log"
 
       - name: Upload resumed .shipper
         if: always()
@@ -109,4 +105,5 @@ jobs:
           name: shipper-live-interruption-resume-${{ github.run_id }}
           path: ${{ runner.temp }}/shipper-live-interruption/.shipper/
           include-hidden-files: true
+          if-no-files-found: error
           retention-days: 30

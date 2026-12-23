@@ -1,10 +1,6 @@
 name: Routed Rust Small
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   workflow_dispatch:
     # Preserve existing dispatch commands while using a single hosted producer.
@@ -16,8 +12,8 @@ on:
         options: [github]
 
 concurrency:
-  group: repo-workflow-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: rust-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'merge_group' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,8 +44,11 @@ jobs:
       statuses: read
     outputs:
       identity: ${{ steps.verify.outputs.identity }}
-    steps: &queue_steps
-      - name: Load the validator from protected main
+      lanes: ${{ steps.verify.outputs.lanes }}
+      labels: ${{ steps.verify.outputs.labels }}
+    steps:
+      - &validator
+        name: Load the validator from protected main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.merge_group.base_sha }}
@@ -59,17 +58,15 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -IB scripts/ci/queue_admission.py --group --pilot
+        run: python3 -IB scripts/ci/queue_admission.py --group --plan
 
   rust_small_github:
     name: Shipper Rust Small (GitHub-hosted)
     needs: queue
     if: >-
       !cancelled() && (
-        (github.event_name == 'merge_group' && needs.queue.result == 'success' && needs.queue.outputs.identity != '') ||
-        github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
-        (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'queue/') &&
-         github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'merge_group' && needs.queue.result == 'success' && needs.queue.outputs.identity != '')
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -99,10 +96,11 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Restore Cargo
+        id: cargo
+        uses: actions/cache/restore@v6
         with:
-          path: |
+          path: &cargo_paths |
             ~/.cargo/registry
             ~/.cargo/git
             target
@@ -163,10 +161,71 @@ jobs:
           cargo run -p shipper -- plan --help
           cargo run -p shipper -- preflight --help
 
+      # Queue refs are short-lived. Only persist a reusable default-branch
+      # cache on an explicit run after every required command succeeds.
+      - name: Prime the main Cargo cache
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *cargo_paths
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+  baseline:
+    needs: queue
+    if: github.event_name == 'merge_group'
+    uses: ./.github/workflows/ci.yml
+
+  architecture:
+    needs: queue
+    if: github.event_name == 'merge_group' && contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'architecture')
+    uses: ./.github/workflows/architecture-guard.yml
+
+  workflows:
+    needs: queue
+    if: github.event_name == 'merge_group' && contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'workflows')
+    uses: ./.github/workflows/runner-routing-guard.yml
+
+  fuzz:
+    needs: queue
+    if: github.event_name == 'merge_group' && contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'fuzz')
+    uses: ./.github/workflows/fuzz.yml
+
+  interrupt:
+    needs: queue
+    if: github.event_name == 'merge_group' && contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'interrupt')
+    uses: ./.github/workflows/live-runner-interruption-rehearsal.yml
+
+  # Label-driven mutation and the two reports below are advisory.
+  mutation:
+    needs: queue
+    if: >-
+      github.event_name == 'merge_group' && (
+        contains(fromJSON(needs.queue.outputs.labels || '[]'), 'mutation') ||
+        contains(fromJSON(needs.queue.outputs.labels || '[]'), 'full-ci')
+      )
+    uses: ./.github/workflows/mutation.yml
+
+  coverage:
+    needs: queue
+    if: >-
+      github.event_name == 'merge_group' && (
+        contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'coverage') ||
+        contains(fromJSON(needs.queue.outputs.labels || '[]'), 'coverage') ||
+        contains(fromJSON(needs.queue.outputs.labels || '[]'), 'full-ci')
+      )
+    uses: ./.github/workflows/coverage.yml
+
+  ripr:
+    needs: queue
+    if: github.event_name == 'merge_group' && contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'ripr')
+    uses: ./.github/workflows/ripr.yml
+
   recheck:
     name: Recheck review and merge group
-    needs: [queue, rust_small_github]
-    if: github.event_name == 'merge_group'
+    needs: [queue, rust_small_github, baseline, architecture, workflows, fuzz, interrupt]
+    if: >-
+      !cancelled() && !failure() && github.event_name == 'merge_group' &&
+      needs.queue.result == 'success' && needs.rust_small_github.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -177,47 +236,55 @@ jobs:
       statuses: read
     outputs:
       identity: ${{ steps.verify.outputs.identity }}
-    steps: *queue_steps
+    steps:
+      - *validator
+      - name: Revalidate current review, proof and group
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/ci/queue_admission.py --group
 
-  # GitHub accepts skipped checks. On the pilot PR only review admission
-  # owns the required name. Every merge group still gets a real result.
+  # GitHub accepts skipped checks. Always run the result without checkout
+  # or permissions and require the actual selected producers to succeed.
   result:
-    name: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'queue/') && 'Pilot uses review admission' || 'Shipper Rust Small Result' }}
-    needs: [queue, rust_small_github, recheck]
-    if: always() && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'queue/'))
+    name: Shipper Rust Small Result
+    needs: [queue, rust_small_github, baseline, architecture, workflows, fuzz, interrupt, recheck]
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Refuse draft PR without current Rust proof
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft
-        run: |
-          echo '::error::Draft PR is not qualified. Mark ready for review to run required Rust proof.'
-          exit 1
-
-      - name: Refuse untrusted fork PR without current Rust proof
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        run: |
-          echo '::error::Untrusted fork PR has no eligible trusted Rust proof.'
-          exit 1
-
-      - name: Require successful hosted Rust checks
+      - name: Require successful selected checks
         env:
-          RUST_RESULT: ${{ needs.rust_small_github.result }}
-          PREFLIGHT: ${{ needs.queue.result }}
-          RECHECK: ${{ needs.recheck.result }}
-          BEFORE: ${{ needs.queue.outputs.identity }}
-          AFTER: ${{ needs.recheck.outputs.identity }}
+          JOBS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          if [[ "$RUST_RESULT" != success ]]; then
-            echo "::error::Expected successful GitHub-hosted Rust checks, got '$RUST_RESULT'."
-            exit 1
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            if [[ "$PREFLIGHT" != success || "$RECHECK" != success ||
-                  ! "$BEFORE" =~ ^[0-9a-f]{64}$ || "$BEFORE" != "$AFTER" ]]; then
-              echo '::error::Review, admission or merge group changed during verification.'
-              exit 1
-            fi
-          fi
+          python3 -I - <<'PY'
+          import json, os, re
+
+          jobs = json.loads(os.environ["JOBS"])
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit("::error::" + message)
+
+          def expect(job, result="success"):
+              require(jobs[job]["result"] == result, f"Expected {job} to be {result}")
+
+          expect("rust_small_github")
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+              raise SystemExit(0)
+          require(os.environ["GITHUB_EVENT_NAME"] == "merge_group", "Unexpected trigger")
+          for job in ("queue", "baseline", "recheck"):
+              expect(job)
+          before = jobs["queue"]["outputs"]
+          after = jobs["recheck"]["outputs"]
+          require(re.fullmatch("[0-9a-f]{64}", before["identity"]) and before["identity"] == after["identity"],
+                  "Review, admission or merge group changed during verification")
+          baseline = jobs["baseline"]["outputs"]
+          require(baseline["policy"] == baseline["audit"] == "success", "Missing policy or security result")
+          lanes = json.loads(before["lanes"])
+          labels = json.loads(before["labels"])
+          require(isinstance(lanes, list) and isinstance(labels, list), "Missing queue plan")
+          for job in ("architecture", "workflows", "fuzz", "interrupt"):
+              expect(job, "success" if job in lanes else "skipped")
+          PY

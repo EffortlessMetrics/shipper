@@ -121,7 +121,10 @@ fn check_build(root: &Path, target: &Path) {
         let output = fixture_command(env!("CARGO"))
             .current_dir(root)
             .args(["run", "--offline", "--message-format=json"])
+            // Nested Cargo must keep both final and intermediate artifacts in
+            // this fixture, even when the outer build sets a separate build dir.
             .env("CARGO_TARGET_DIR", target)
+            .env("CARGO_BUILD_BUILD_DIR", target)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");

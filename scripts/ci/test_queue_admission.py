@@ -36,7 +36,7 @@ class Admission(unittest.TestCase):
         self.check = dict(name=gate.CHECK, conclusion="SUCCESS", isRequired=True, status="COMPLETED",
                           databaseId=301, checkSuite=dict(app=dict(databaseId=15368),
                                                           workflowRun=self.run_info, commit=dict(oid=head)))
-        self.pr = dict(id="PR", number=458, headRefName="queue/experiment",
+        self.pr = dict(id="PR", number=458, headRefName="topic/ordinary",
                        headRepository=dict(nameWithOwner=proof.REPO), baseRefName="main",
                        baseRefOid=base, headRefOid=head, isDraft=False, state="OPEN", mergeable="MERGEABLE",
                        potentialMergeCommit=dict(oid=merge, tree=dict(oid=SUBJECT["tree"]),
@@ -231,8 +231,6 @@ class Admission(unittest.TestCase):
                 with patch.dict(checks, nodes=[running, self.check]), self.assertRaisesRegex(ValueError, "legacy"):
                     gate.verify(458)
         self.assertFalse(self.file.exists())
-        self.reject(self.pr, "headRefName", "codex/ordinary", "queue-anything", event=self.event)
-        self.reject(self.pr, "headRefName", "codex/ordinary", "queue-anything")
 
     def test_unindexed_pr_check_requires_positive_trigger_evidence(self):
         item = self.repo[f"contents/{gate.ROUTED}?ref={SUBJECT['merge']}"]
@@ -275,7 +273,7 @@ class Admission(unittest.TestCase):
                      "**Candidate result**: NOT_PROVEN", "SUPERSEDED_OR_CLOSE", ""]:
             later = dict(self.review, fullDatabaseId="10000", body=body)
             with self.subTest(body=body), patch.dict(self.pr, reviews=page(self.review, later)):
-                for options in [{}, {"group": group}, {"group": group, "pilot": True}]:
+                for options in [{}, {"group": group}]:
                     with self.assertRaisesRegex(ValueError, "superseded"):
                         gate.verify(458, **options)
         second = dict(self.review, author={"__typename": "User", "login": "other"},
@@ -298,7 +296,7 @@ class Admission(unittest.TestCase):
             self.assertEqual(gate.verify(458)["review"], "9999")
             for edit in ("2026-12-23T00:10:00Z", "2026-12-23T00:11:00Z"):
                 with self.subTest(edit=edit), patch.dict(earlier, lastEditedAt=edit):
-                    for options in [{}, {"event": self.event}, {"group": group}, {"group": group, "pilot": True}]:
+                    for options in [{}, {"event": self.event}, {"group": group}]:
                         with self.assertRaisesRegex(ValueError, "superseded"):
                             gate.verify(458, **options)
             earlier.update(body="Thanks", lastEditedAt="2026-12-23T00:11:00Z")
@@ -339,7 +337,7 @@ class Admission(unittest.TestCase):
 
     def group(self):
         sha, tree, base = "9" * 40, SUBJECT["tree"], SUBJECT["base"]
-        self.pr["headRefName"] = "queue/experiment"
+        self.pr["headRefName"] = "topic/ordinary"
         self.pr["mergeQueueEntry"] = dict(id="entry", position=1, state="AWAITING_CHECKS",
                                           headCommit=dict(oid=sha), baseCommit=dict(oid=base))
         self.repo[f"git/commits/{sha}"] = dict(sha=sha, tree=dict(sha=tree), parents=[dict(sha=base)])
@@ -388,30 +386,25 @@ class Admission(unittest.TestCase):
                     gate.verify(458, group=group)
             archive.assert_called_once()
 
-    def test_bridge_is_explicit_and_ineligible_on_pilot_branches(self):
+    def test_previous_pull_request_workflow_cannot_admit_a_group(self):
         group = self.group()
         self.run_info.update(event="pull_request", file=dict(path=".github/workflows/em-ci-routed-rust.yml"))
-        self.pr["reviews"] = page()
-        with self.assertRaises(ValueError):
-            gate.verify(458, group=group, pilot=True)
-        self.pr["headRefName"] = "codex/ordinary"
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "unexpected admission"):
             gate.verify(458, group=group)
-        with self.assertRaisesRegex(ValueError, "successful PR producer"):
-            gate.verify(458, group=group, pilot=True)
-        producer = dict(self.producer, conclusion="SUCCESS", checkSuite=self.check["checkSuite"])
-        self.pr["statusCheckRollup"]["contexts"]["nodes"].append(producer)
-        for status in ("SKIPPED", "FAILURE", "CANCELLED"):
-            with patch.dict(producer, conclusion=status), self.assertRaisesRegex(ValueError, "successful PR producer"):
-                gate.verify(458, group=group, pilot=True)
-        different = dict(producer["checkSuite"], workflowRun=dict(self.run_info, databaseId=202))
-        with patch.dict(producer, checkSuite=different), self.assertRaisesRegex(ValueError, "successful PR producer"):
-            gate.verify(458, group=group, pilot=True)
-        result = gate.verify(458, group=group, pilot=True)
-        self.assertEqual(result["group"], group["head_sha"])
-        self.check["conclusion"] = "SKIPPED"
-        with self.assertRaises(ValueError):
-            gate.verify(458, group=group, pilot=True)
+
+    def test_group_plan_is_only_available_after_admission(self):
+        group = self.group()
+        self.pr.update(changedFiles=1, labels=page(dict(name="mutation")))
+        self.repo["pulls/458/files?per_page=100&page=1"] = [dict(filename="xtask/src/main.rs")]
+        with patch.object(gate, "verify_archive") as archive:
+            first = gate.verify(458, group=group, plan=True)
+            self.assertEqual(first.pop("selection"), dict(lanes=["ripr"], labels=["mutation"]))
+            self.pr.update(labels=page())
+            self.assertEqual(first, gate.verify(458, group=group))
+            archive.side_effect = ValueError("tampered receipt")
+            with patch.object(gate.queue_lanes, "plan") as plan, self.assertRaises(ValueError):
+                gate.verify(458, group=group, plan=True)
+            plan.assert_not_called()
 
     def test_workflow_trust_boundary(self):
         source = (Path(__file__).resolve().parents[2] / gate.WORKFLOW).read_text()

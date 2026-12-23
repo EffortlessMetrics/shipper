@@ -15,7 +15,7 @@ and the [CI guide](../ci/test-evidence-lanes.md).
 
 - **Source of truth during migration:** `EffortlessMetrics/shipper` remains the release authority until explicitly moved.
 - **Swarm repo shape:** create **public** `EffortlessMetrics/shipper-swarm` with default branch `main`.
-- Run the required Rust producer only on trusted, ready same-repository PRs, main pushes, merge groups and manual dispatch. The required result refuses drafts and forks.
+- Run hosted integration on merge groups. Keep explicit Rust dispatch for diagnostics. Only a reviewed, ready same-repository PR with verified local evidence can enter the queue.
 - **Gate style:** branch protection should require only a **normalized result check** after proof sequence passes.
 - **Credential boundary:** do not place publish/signing credentials in `shipper-swarm` during initial migration.
 
@@ -31,7 +31,7 @@ and the [CI guide](../ci/test-evidence-lanes.md).
 | Required check | `Shipper Rust Small Result` only |
 | Release authority | Keep release/publish/signing in `shipper` initially |
 | Development CI | GitHub-hosted runners. The required Rust producer uses Ubuntu 24.04. |
-| Fork PR policy | Review the changes before moving them to a trusted branch. The required result fails without a trusted build. |
+| Fork PR policy | Review the changes before moving them to a trusted branch. A fork cannot request admission. |
 
 ## Phase 1 — Create and seed `shipper-swarm`
 
@@ -132,19 +132,21 @@ cargo test --locked -p xtask --test routed_draft_admission --test runner_guard_r
 ```
 
 Record the source commit, workflow run ID, selected jobs, conclusions and
-artifact names. The required result runs without a checkout and refuses
+artifact names. The group result runs without a checkout and refuses
 any producer status other than success. The separate release workflow
 remains restricted to `EffortlessMetrics/shipper`.
 
 ## Phase 4 — Verify branch protection
 
-1. Confirm a trusted ready PR runs both Rust jobs and the policy job.
+1. Confirm that draft, ready and edit events launch no jobs. Verify the
+   [review receipt](../ci/test-evidence-lanes.md#verify-admission-before-queueing)
+   before enqueueing a ready, same-repository PR.
 2. Verify the exact source and selected commands, including the nonzero
    outcome on a skipped, failed or cancelled producer in the regression tests.
 3. Check the protected context and its GitHub Actions provider on `main`.
    A manual workflow run alone cannot establish a PR result.
-4. Verify the post-merge Rust, policy and audit jobs. For a reviewed runner
-   change, use the [manual full suite](../ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr).
+4. Verify the group Rust, policy and audit jobs, then compare the landed
+   tree with the group. For a reviewed runner change, use the [manual full suite](../ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr).
 
 Check the live rules before changing when PR checks run. These commands
 read the required context and provider, applicable rulesets and the queue
@@ -165,9 +167,9 @@ gh api graphql -f query='
 Look for `Shipper Rust Small Result` from GitHub Actions (app ID `15368`).
 A null `mergeQueue` means that declaring a `merge_group` event in YAML
 alone cannot admit a PR. A failed query leaves the rule state unknown.
-Keep PR checks active until a trusted provider has admitted independently
-reviewed evidence for the exact head, base and combined tree, rejected stale
-or missing evidence and passed the required job on a real merge group.
+If the expected queue or protection is missing, stop. Verify the rules with
+the repository owner. Never substitute a manual run, skipped check or
+administrator merge for a successful queue entry and actual group.
 See [the queue transition](https://github.com/EffortlessMetrics/shipper-swarm/issues/458).
 
 ## Phase 5 — Cut over active development
@@ -178,7 +180,8 @@ Operator instruction to contributors:
 - Clone side-by-side; do not retarget existing clones in place.
 - Do not push to `main` directly.
 - Open PRs against `shipper-swarm/main`.
-- Wait for `Shipper Rust Small Result`.
+- Verify local evidence, submit the independent review record and confirm
+  `Shipper Rust Small Result` at admission and on the merge group.
 - Do not add publish/signing credentials.
 - Do not run real publish flows in swarm PR CI.
 
@@ -188,7 +191,7 @@ applies to new versions, so an eligible update can wait until the next
 weekly check. Security updates are exempt. This setting governs Dependabot
 PRs only. It leaves Cargo resolution and the Rust 1.95 baseline unchanged.
 
-Dependabot uses the same trusted PR checks as human-authored changes.
+Dependabot needs the same independent review and admission as human changes.
 It needs no additional access to secrets.
 
 Use a maintainer refresh only when the normalized gate actually fails or the

@@ -1,11 +1,12 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    outputs:
+      policy:
+        value: ${{ jobs.policy.outputs.verified }}
+      audit:
+        value: ${{ jobs.security.outputs.verified }}
   workflow_dispatch:
     # Older dispatch clients pass -f runner_route=github-hosted.
     inputs:
@@ -19,7 +20,7 @@ on:
     - cron: '17 1 * * 0'
 
 concurrency:
-  # A push cannot cancel an explicit or scheduled qualification run.
+  # Keep weekly and explicit qualification separate from queue runs.
   group: ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && '-manual-hosted' || github.event_name == 'schedule' && '-weekly' || '' }}
   cancel-in-progress: true
 
@@ -36,8 +37,8 @@ permissions:
   contents: read
 
 jobs:
-  # The required Rust workflow already checks every main push and trusted
-  # review-ready PR. Reserve this second build and the deeper jobs for full CI.
+  # The queue runs policy and audit beside the required Rust workflow.
+  # Reserve the remaining jobs for explicit or weekly qualification.
   lint:
     name: Lint (fmt + clippy)
     if: &full_suite >-
@@ -76,13 +77,9 @@ jobs:
     # Document contracts remain advisory. Always upload the available
     # reports, including when a check fails. See docs/policy/NON_RUST_ROLLOUT.md.
     name: Policy
-    if: >-
-      github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm') ||
-      (github.event_name == 'pull_request' &&
-       (github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') &&
-       github.event.pull_request.draft == false &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+    outputs:
+      verified: ${{ steps.enforce.outcome }}
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -129,6 +126,7 @@ jobs:
         run: cargo xtask check-process-policy --mode blocking-allowlist
 
       - name: check-network-policy (blocking-allowlist)
+        id: enforce
         run: cargo xtask check-network-policy --mode blocking-allowlist
 
       - name: check-doc-contracts (advisory)
@@ -316,7 +314,9 @@ jobs:
 
   security:
     name: Security Audit
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
+    outputs:
+      verified: ${{ steps.audit.outcome }}
+    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.repository == 'EffortlessMetrics/shipper-swarm')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -331,6 +331,7 @@ jobs:
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run security audit
+        id: audit
         run: cargo audit
 
   docs:

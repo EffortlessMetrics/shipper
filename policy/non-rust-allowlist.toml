@@ -525,6 +525,17 @@ created = "2026-12-22"
 review_after = "2027-03-22"
 
 [[file]]
+path = "scripts/ci/test_queue_workflows.py"
+kind = "ci_policy_script"
+surface = "ci"
+classification = "script"
+owner = "release/ci"
+reason = "Assert zero PR event jobs, verify every queue caller and run the actual result script against missing and unsuccessful inputs."
+covered_by = ["python3 -IB -m unittest discover -s scripts/ci -p 'test_queue_*.py'"]
+created = "2026-12-22"
+review_after = "2027-03-22"
+
+[[file]]
 path = "scripts/ci/queue_proof.py"
 kind = "ci_policy_script"
 surface = "ci"

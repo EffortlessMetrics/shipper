@@ -13,13 +13,13 @@ import sys
 
 LAYOUT = runpy.run_path(str(Path(__file__).with_name("check-full-ci-hosted.py")))
 sections = LAYOUT["sections"]
-TRUSTED = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
 CACHE = "hosted-"
 ROOT = "${{ runner.temp }}/shipper-live-interruption"
 SEED = "shipper-live-interruption-seed-${{ github.run_id }}"
 RESUMED = "shipper-live-interruption-resume-${{ github.run_id }}"
-TEST_PREFIX = "cargo test -p shipper-cli --test e2e_rehearse "
-TEST_SUFFIX = " -- --ignored --exact --nocapture"
+TEST_PREFIX = "cargo test --locked -p shipper-cli --test e2e_rehearse "
+TEST_SUFFIX = ' -- --ignored --exact --nocapture --color never | tee "$RUNNER_TEMP/rehearsal.log"'
+ONE_PASS = r'''grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/rehearsal.log"'''
 TESTS = {
     "interrupt": "live_runner_interruption_seed_uploads_shipper_artifact",
     "resume": "live_runner_interruption_resume_downloaded_artifact_preserves_invariants",
@@ -38,19 +38,15 @@ def check(text):
     require(set(jobs) == set(TESTS), "exactly one hosted interrupt/resume pair is required")
     require(document.get("permissions", "").strip() == "contents: read", "permissions must remain read-only")
     require("secrets." not in text and "continue-on-error:" not in text, "rehearsal must not receive secrets or waive failures")
-    trigger = document.get("on", "")
-    for path in [".github/workflows/live-runner-interruption-rehearsal.yml", "scripts/ci/check-live-interruption-routing.py", "scripts/ci/check-full-ci-hosted.py", "crates/shipper-cli/tests/e2e_rehearse.rs", "crates/shipper-core/src/engine/**", "crates/shipper-core/src/state/**"]:
-        require(f'      - "{path}"' in trigger, f"missing proof trigger: {path}")
-    require(set(sections(trigger, 2)) == {"workflow_dispatch", "pull_request"}, "rehearsal triggers must remain dispatch and path-scoped PR")
+    require(sections(document.get("on", ""), 2) == {"workflow_dispatch": "", "workflow_call": ""},
+            "rehearsal runs only by explicit dispatch or through the verified queue")
     for phase in TESTS:
         fields = sections(jobs.get(phase, ""), 4)
-        guard = "&trusted " + TRUSTED if phase == "interrupt" else "*trusted"
-        require(fields.get("if") == guard, f"{phase}: same-repository PR guard changed")
         require(fields.get("runs-on") == "ubuntu-24.04", f"{phase}: hosted runner changed")
         require(fields.get("timeout-minutes") == "30", f"{phase}: hosted runtime must be bounded")
         require(fields.get("needs") == ("interrupt" if phase == "resume" else None),
                 f"{phase}: resume must depend on this run's interrupt")
-        expected_fields = {"name", "if", "runs-on", "steps", "timeout-minutes"}
+        expected_fields = {"name", "runs-on", "steps", "timeout-minutes"}
         if phase == "resume":
             expected_fields.add("needs")
         require(set(fields) == expected_fields, f"{phase}: unexpected override")
@@ -66,7 +62,9 @@ def check(text):
         test_name = "Create interrupted .shipper artifact" if phase == "interrupt" else "Resume from downloaded .shipper"
         test = sections(named_steps.get(test_name, ""), 8)
         require(set(test) == {"env", "run"}, f"{phase}: test must execute without a condition or error waiver")
-        require(test.get("run", "").removeprefix("|").strip() == TEST_PREFIX + TESTS[phase] + TEST_SUFFIX, f"{phase}: complete run block must execute only the required Cargo test")
+        commands = [line.strip() for line in test.get("run", "").removeprefix("|").strip().splitlines()]
+        require(commands == ["set -euo pipefail", TEST_PREFIX + TESTS[phase] + TEST_SUFFIX, ONE_PASS],
+                f"{phase}: require successful Cargo and exactly one passing test")
         require(sections(test.get("env", ""), 10) == {"SHIPPER_LIVE_REHEARSAL_ROOT": ROOT, "SHIPPER_LIVE_REHEARSAL_REGISTRY_ADDR": "127.0.0.1:39197"}, f"{phase}: test must use the retained root and mock registry")
 
         uploads = [("Upload interrupted .shipper", SEED)] if phase == "interrupt" else [("Upload resumed .shipper", RESUMED)]
@@ -74,7 +72,7 @@ def check(text):
             upload = sections(named_steps.get(name, ""), 8)
             require(set(upload) == {"if", "uses", "with"} and upload.get("if") == "always()", f"{phase}: evidence upload must run even after test failure")
             require(upload.get("uses", "").startswith("actions/upload-artifact@"), f"{phase}: real artifact upload action missing")
-            require(sections(upload.get("with", ""), 10) == {"name": artifact, "path": ROOT + "/.shipper/", "include-hidden-files": "true", "retention-days": "30"}, f"{phase}: hidden artifact upload contract changed")
+            require(sections(upload.get("with", ""), 10) == {"name": artifact, "path": ROOT + "/.shipper/", "include-hidden-files": "true", "retention-days": "30", "if-no-files-found": "error"}, f"{phase}: hidden artifact upload contract changed")
         if phase == "resume":
             download = sections(named_steps.get("Download interrupted .shipper", ""), 8)
             require(set(download) == {"uses", "with"} and download.get("uses", "").startswith("actions/download-artifact@"), "resume must execute real download without a condition")
@@ -87,8 +85,9 @@ def check(text):
 
 def test_mutations(text):
     mutants = [
-        ("missing guard", "if: *trusted", "if: always()"),
-        ("fork execution", TRUSTED, "true"),
+        ("unverified PR execution", "  workflow_call:", "  pull_request:"),
+        ("missing call", "  workflow_call:", ""),
+        ("conditional resume", "    needs: interrupt", "    if: false\n    needs: interrupt"),
         ("unselected dependency", "needs: interrupt", "needs: other"),
         ("persisted credentials", "persist-credentials: false", "persist-credentials: true"),
         ("wrong runner", "runs-on: ubuntu-24.04", "runs-on: self-hosted"),
@@ -97,6 +96,9 @@ def test_mutations(text):
         ("wrong test", TESTS["resume"], TESTS["interrupt"]),
         ("early interrupt success", "          " + TEST_PREFIX + TESTS["interrupt"], "          exit 0\n          " + TEST_PREFIX + TESTS["interrupt"]),
         ("early resume success", "          " + TEST_PREFIX + TESTS["resume"], "          exit 0\n          " + TEST_PREFIX + TESTS["resume"]),
+        ("empty filter accepted", ONE_PASS, "true"),
+        ("masked Cargo failure", "set -euo pipefail", "set -eu"),
+        ("empty upload", "if-no-files-found: error", "if-no-files-found: warn"),
         ("missing hidden evidence", "include-hidden-files: true", "include-hidden-files: false"),
         ("unrelated seed artifact", "name: " + SEED, "name: unrelated-seed"),
         ("cross-run download", "uses: actions/download-artifact@v8", "uses: actions/upload-artifact@v8"),

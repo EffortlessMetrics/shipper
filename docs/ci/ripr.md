@@ -2,13 +2,13 @@
 
 This document describes the `ripr` advisory lane for `shipper`: what it does, when it runs, what it means, and how to act on its findings.
 
-`ripr` is the external [EffortlessMetrics/ripr](https://github.com/EffortlessMetrics/ripr) CLI (`crates.io/crates/ripr`). Shipper consumes ripr as an advisory PR lane; Shipper does not embed ripr's analysis. The configuration lives in `ripr.toml` at the workspace root, and the wrapper subcommand is `cargo xtask ripr-pr`.
+`ripr` is the external [EffortlessMetrics/ripr](https://github.com/EffortlessMetrics/ripr) CLI (`crates.io/crates/ripr`). Selected merge groups and manual runs use it for advisory analysis. The configuration lives in `ripr.toml` at the workspace root, and the wrapper subcommand is `cargo xtask ripr-pr`.
 
 ## What ripr Does
 
 `ripr` is **static mutation-exposure analysis**. The pinned 0.5.0 pilot reads the checked-out repository and checks whether tests could detect changes to the behavior it finds. Its report can include code untouched by the PR. It does **not** find or run actual mutants — mutation testing remains the runtime backstop, scoped to targeted/nightly/release lanes.
 
-The question ripr answers at draft time:
+During drafting, run `cargo xtask ripr-pr` locally to check the following.
 
 ```text
 For this behavior, do the current tests include
@@ -33,7 +33,7 @@ Suppressions for findings that are intentionally untested are receipted in `poli
 
 ## When ripr Runs
 
-The `ripr` workflow triggers on PRs that touch:
+The queue selects `ripr` when the reviewed PR changes any of these paths.
 
 ```
 crates/**
@@ -45,7 +45,7 @@ policy/ripr-suppressions.toml
 .github/workflows/ripr.yml
 ```
 
-It also runs on `workflow_dispatch`. Only same-repository PRs can run the job.
+It also runs on `workflow_dispatch`. Only verified same-repository PRs reach the queue.
 The pilot runs on GitHub-hosted Ubuntu 24.04.
 The job has 30 minutes for installation, analysis and artifact upload.
 
@@ -54,7 +54,7 @@ cache keyed by Ubuntu image, architecture and version. A miss or version
 mismatch builds from the tool's own lockfile. Every run checks the version,
 analyzes the current checkout and compares both projections with the native
 summary. After a version bump, a manual run on `main` can populate the
-cache for subsequent same-repository PRs. A cache miss needs no intervention.
+cache for subsequent groups. A cache miss needs no intervention.
 
 The pilot analyzes the full checkout. `--base origin/main` is accepted for
 compatibility and has no effect on the analysis. Compare a finding with the
@@ -62,7 +62,7 @@ actual patch before attributing it to the PR.
 
 ## Concurrency
 
-The ripr job cancels in-progress runs for the same PR when a new commit is pushed. A new commit supersedes the old report.
+A new run on the same ref cancels the previous analysis. A push to a PR does not start a job. Match the report to the group SHA under review.
 
 ## How to Read a ripr Report
 
@@ -74,7 +74,8 @@ incomplete evidence. The workflow retains partial output for diagnosis.
 
 The pilot writes its output under `target/ripr/pilot/`. The wrapper copies
 its JSON and Markdown summaries to `target/policy/ripr-report.*`. CI checks
-both copies against the originals and caches only Cargo downloads.
+both copies against the originals. Cargo downloads and the pinned ripr
+executable have separate caches.
 
 Findings classify each probe's evidence via `[severity.findings]` in `ripr.toml`. The canonical severity assignments (out of the box):
 
@@ -100,7 +101,7 @@ ripr also classifies seam-level grip via `[severity.seams]` (off/info/warning/no
 
 ## Triggering Full Mutation
 
-If `ripr` raises a `warning`-level finding in a trust-critical crate that you want execution-backed confirmation for, add the `mutation` label to the PR to trigger targeted mutation testing. Trust-critical crates are:
+If `ripr` raises a `warning`-level finding in a trust-critical crate that you want execution-backed confirmation for, add the `mutation` label before the next queue entry or run `cargo xtask mutants-pr --changed` locally. Trust-critical crates are:
 
 - `shipper-core` (publish, reconcile, readiness, state)
 - `shipper-encrypt`

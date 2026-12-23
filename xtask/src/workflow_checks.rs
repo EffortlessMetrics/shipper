@@ -1335,7 +1335,7 @@ fn workflow_name(yaml_text: &str) -> Option<String> {
     })
 }
 
-fn workflow_trigger_names(yaml_text: &str) -> BTreeSet<String> {
+pub(crate) fn workflow_trigger_names(yaml_text: &str) -> BTreeSet<String> {
     let mut triggers = BTreeSet::new();
     let mut in_on = false;
     let mut types_indent = None;

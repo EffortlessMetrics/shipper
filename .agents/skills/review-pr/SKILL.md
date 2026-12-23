@@ -167,6 +167,15 @@ Independence posture:
 Candidate result: REVIEW_CURRENT
 ```
 
+For a swarm queue candidate, use the [local proof and admission procedure](../../../docs/ci/test-evidence-lanes.md#prepare-a-local-review-for-the-merge-queue).
+Complete the independent review first. The maintainer appends the exact
+receipt after the final candidate decision in one submission on the
+reviewed head. Include a single verdict token in the narrative. A later
+coordinator review supersedes the record. A comment by the author does
+not grant approval.
+Only the [combined rollback](../../../docs/ci/test-evidence-lanes.md#bounded-recovery)
+uses the restored hosted PR check in place of review admission.
+
 ### 6. Return the substantive result
 
 Return exactly one candidate judgment:

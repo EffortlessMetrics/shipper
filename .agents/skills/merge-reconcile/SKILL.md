@@ -24,7 +24,14 @@ subject. Return changed evidence to the same thread before proceeding.
 
 ## Merge
 
-- Squash-merge normal development PRs into `shipper-swarm/main`.
+- Use the [swarm queue](../../../docs/ci/test-evidence-lanes.md#enter-and-verify-the-queue)
+  for ordinary development PRs. Revalidate admission and enqueue with
+  `expectedHeadOid` set to the reviewed head. Never override protection.
+  Observe the active entry and successful Actions result on its actual
+  synthetic group. After squash, compare the landed parent and tree with
+  that group. If the entry is removed or rebuilt, recheck the new subject.
+  Only the [combined rollback](../../../docs/ci/test-evidence-lanes.md#bounded-recovery)
+  uses the restored hosted PR check in place of review admission.
 - Do not squash or rebase a history-preserving source/swarm synchronization PR.
 - Preserve the PR’s actual claim and issue references in the squash title/body.
 - Do not enable tag, publish, signing, deployment, credential, GitHub Release, or release-authority operations.

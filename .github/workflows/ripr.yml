@@ -1,4 +1,4 @@
-# ripr — advisory PR-time exposure lane (#182).
+# ripr — advisory queue exposure lane (#182).
 #
 # ripr is static mutation-exposure analysis: it inspects the checkout and reports
 # whether existing tests appear to observe the changed behavior through a
@@ -12,33 +12,19 @@
 name: ripr (advisory)
 
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "xtask/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "ripr.toml"
-      - "policy/ripr-suppressions.toml"
-      - ".github/workflows/ripr.yml"
-  workflow_dispatch: {}
+  workflow_call:
+  workflow_dispatch:
 
-# A newer commit on the same PR supersedes the prior ripr report. ripr is
-# cheap to re-run and the older artifact is no longer interesting, so
-# cancelling in-progress runs is the right call here (unlike Droid review,
-# which carries human-facing comment side effects).
 concurrency:
-  group: ripr-${{ github.event.pull_request.number || github.ref }}
+  group: ripr-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   ripr-pilot:
     name: ripr pilot (advisory)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     # Belt-and-braces: even if ripr exits non-zero, the workflow itself
     # succeeds. Findings live in the uploaded artifact, not the status.
@@ -52,8 +38,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          # Keep the PR base available. The pinned pilot analyzes the checkout.
-          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -68,7 +52,7 @@ jobs:
           restore-keys: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-
 
       # This executable depends on ripr's own lock, independent of Shipper's.
-      # Use only an exact match. A dispatch on main can prime the cache for PRs.
+      # Use only an exact match. A dispatch on main can prime the cache.
       - name: Cache the pinned ripr executable
         uses: actions/cache@v6
         with:

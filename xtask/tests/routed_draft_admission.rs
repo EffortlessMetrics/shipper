@@ -1,4 +1,4 @@
-//! Review-forward admission proof for the GitHub-hosted Rust workflow.
+//! Queue-only integration proof for the GitHub-hosted Rust workflow.
 //! This test uses the repo-owned YAML text and exact supported expression
 //! shape; it is not a general GitHub Actions interpreter.
 
@@ -49,46 +49,48 @@ fn job_section<'a>(source: &'a str, job: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
-const ADMISSION: &str = r#"    needs: queue
+const PRODUCER: &str = r#"    name: Shipper Rust Small (GitHub-hosted)
+    needs: queue
     if: >-
       !cancelled() && (
-        (github.event_name == 'merge_group' && needs.queue.result == 'success' && needs.queue.outputs.identity != '') ||
-        github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
-        (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'queue/') &&
-         github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository)
-      )"#;
-const RESULT_STEP: &str = concat!(
-    "      - name: Require successful hosted Rust checks\n",
-    "        env:\n",
-    "          RUST_RESULT: ${{ needs.rust_small_github.result }}\n",
-    "          PREFLIGHT: ${{ needs.queue.result }}\n",
-    "          RECHECK: ${{ needs.recheck.result }}\n",
-    "          BEFORE: ${{ needs.queue.outputs.identity }}\n",
-    "          AFTER: ${{ needs.recheck.outputs.identity }}\n",
-    "        run: |\n",
-);
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'merge_group' && needs.queue.result == 'success' && needs.queue.outputs.identity != '')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the synthetic checkout
+        if: github.event_name == 'merge_group'
+        env:
+          GROUP_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_TREE: ${{ github.event.merge_group.head_commit.tree_id }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GROUP_SHA" && "$GROUP_SHA" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$GROUP_TREE" ]]
+"#;
+
+const RESULT: &str = r#"    name: Shipper Rust Small Result
+    needs: [queue, rust_small_github, baseline, architecture, workflows, fuzz, interrupt, recheck]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require successful selected checks
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+"#;
 
 fn admission_correct(source: &str) -> bool {
-    let Some((header, jobs)) = source.split_once("\njobs:\n") else {
+    let Some((header, _)) = source.split_once("\njobs:\n") else {
         return false;
     };
-    if !header.contains(concat!(
-        "\non:\n  push:\n    branches: [main]\n",
-        "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n",
-        "  merge_group:\n  workflow_dispatch:\n",
-    )) || !header.ends_with("\npermissions:\n  contents: read\n")
-        || source.contains("continue-on-error:")
-        || source.contains("secrets.")
-        || jobs
-            .lines()
-            .filter(|line| {
-                line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':')
-            })
-            .count()
-            != 4
-    {
-        return false;
-    }
     let (Some(queue), Some(recheck), Some(producer), Some(result)) = (
         job_section(source, "queue"),
         job_section(source, "recheck"),
@@ -97,174 +99,63 @@ fn admission_correct(source: &str) -> bool {
     ) else {
         return false;
     };
-    if !queue.starts_with(concat!(
-        "    name: Validate merge group\n",
-        "    if: github.event_name == 'merge_group'\n",
-        "    runs-on: ubuntu-24.04\n",
-        "    timeout-minutes: 5\n",
-        "    permissions:\n",
-    )) || !queue.contains("ref: ${{ github.event.merge_group.base_sha }}\n          persist-credentials: false")
-        || !queue.contains("\n    steps: &queue_steps\n")
-        || !queue.trim_end().ends_with("run: python3 -IB scripts/ci/queue_admission.py --group --pilot")
-        || !recheck.starts_with(concat!(
-            "    name: Recheck review and merge group\n",
-            "    needs: [queue, rust_small_github]\n",
+    header.contains("\non:\n  merge_group:\n  workflow_dispatch:\n")
+        && header.ends_with("\npermissions:\n  contents: read\n")
+        && !source.contains("pull_request")
+        && !source.contains("continue-on-error:")
+        && !source.contains("secrets:")
+        && !source.contains("secrets.")
+        && !source.contains(": write")
+        && queue.starts_with(concat!(
+            "    name: Validate merge group\n",
             "    if: github.event_name == 'merge_group'\n",
             "    runs-on: ubuntu-24.04\n",
             "    timeout-minutes: 5\n",
-            "    permissions:\n      actions: read\n      checks: read\n      contents: read\n      pull-requests: read\n      statuses: read\n",
-            "    outputs:\n",
-            "      identity: ${{ steps.verify.outputs.identity }}\n",
-            "    steps: *queue_steps\n",
+            "    permissions:\n",
         ))
-        || source.contains(": write")
-        || !producer.contains("GROUP_SHA: ${{ github.event.merge_group.head_sha }}")
-        || !producer.contains("GROUP_TREE: ${{ github.event.merge_group.head_commit.tree_id }}")
-        || !producer.starts_with(&format!(
-        "    name: Shipper Rust Small (GitHub-hosted)\n{ADMISSION}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 75\n    steps:\n      - uses: actions/checkout@v7.0.1\n        with:\n          persist-credentials: false\n"
-    )) || !result.starts_with(concat!(
-        "    name: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'queue/') && 'Pilot uses review admission' || 'Shipper Rust Small Result' }}\n",
-        "    needs: [queue, rust_small_github, recheck]\n",
-        "    if: always() && (github.event_name != 'pull_request' || !startsWith(github.head_ref, 'queue/'))\n",
-        "    runs-on: ubuntu-24.04\n",
-        "    timeout-minutes: 5\n",
-        "    permissions: {}\n",
-        "    steps:\n",
-    )) || result.contains("uses:") || result.matches("      - name:").count() != 3
-        || !result.contains(RESULT_STEP)
-    {
-        return false;
-    }
-    // A skipped required check counts as success. Both untrusted paths
-    // must fail before the producer result is considered.
-    for (step, condition) in [
-        (
-            "Refuse draft PR without current Rust proof",
-            "github.event_name == 'pull_request' && github.event.pull_request.draft",
-        ),
-        (
-            "Refuse untrusted fork PR without current Rust proof",
-            "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository",
-        ),
-    ] {
-        let marker = format!("      - name: {step}\n        if: {condition}\n        run: |\n");
-        let Some((_, rest)) = result.split_once(&marker) else {
-            return false;
-        };
-        let body = rest.split("\n      - ").next().unwrap().trim();
-        if !body.starts_with("echo '::error::")
-            || body.lines().count() != 2
-            || !body.ends_with("\n          exit 1")
-        {
-            return false;
-        }
-    }
-    true
+        && queue.contains("ref: ${{ github.event.merge_group.base_sha }}\n          persist-credentials: false")
+        && queue.contains("\n      - &validator\n")
+        && queue.trim_end().ends_with("run: python3 -IB scripts/ci/queue_admission.py --group --plan")
+        && recheck.starts_with(concat!(
+            "    name: Recheck review and merge group\n",
+            "    needs: [queue, rust_small_github, baseline, architecture, workflows, fuzz, interrupt]\n",
+        ))
+        && recheck.contains("    permissions:\n      actions: read\n      checks: read\n      contents: read\n      pull-requests: read\n      statuses: read\n")
+        && recheck.contains("    steps:\n      - *validator\n")
+        && recheck.contains("run: python3 -IB scripts/ci/queue_admission.py --group\n")
+        && producer.starts_with(PRODUCER)
+        && producer.contains("uses: actions/cache/restore@v6")
+        && producer.contains("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true'\n        uses: actions/cache/save@v6")
+        && result.starts_with(RESULT)
+        && result.matches("      - name:").count() == 1
+        && !result.contains("uses:")
 }
 
 #[test]
-fn draft_admission_matches_review_forward_contract() {
+fn queue_admission_checks_the_reviewed_group_and_always_reports() {
     assert!(admission_correct(WORKFLOW));
-}
-
-#[test]
-fn draft_admission_tests_reject_realistic_regressions() {
     for (original, replacement) in [
-        (", ready_for_review", ""),
-        ("  merge_group:\n", ""),
-        ("github.event.pull_request.draft == false && ", ""),
-        (
-            "github.event.pull_request.head.repo.full_name == github.repository",
-            "true",
-        ),
-        ("          exit 1", "          exit 0"),
-        ("Refuse untrusted fork PR", "Skip untrusted fork PR"),
-        ("if: always()", "if: success()"),
-        ("Shipper Rust Small Result", "Rust Result"),
-        ("needs: [queue, rust_small_github, recheck]", "needs: []"),
-        ("--group --pilot", "--check 123"),
+        ("  merge_group:\n", "  pull_request:\n"),
+        (" --group --plan", " --check 123"),
         ("github.event.merge_group.base_sha", "github.sha"),
         ("needs.queue.result == 'success'", "true"),
-        ("!startsWith(github.head_ref, 'queue/')", "true"),
-        (
-            "needs.recheck.outputs.identity",
-            "needs.queue.outputs.identity",
-        ),
-        ("steps: *queue_steps", "steps: []"),
-        ("needs.rust_small_github.result", "'success'"),
+        ("github.event.merge_group.head_commit.tree_id", "github.sha"),
+        ("[[ \"$(git rev-parse HEAD)\"", "[[ \"$GROUP_SHA\""),
+        ("if: always()", "if: success()"),
+        ("Shipper Rust Small Result", "Rust Result"),
+        ("interrupt, recheck]", "interrupt]"),
+        ("toJSON(needs)", "'{}'"),
         ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
         ("permissions: {}", "permissions: write-all"),
-        (
-            "        env:\n          RUST_RESULT",
-            "        if: false\n        env:\n          RUST_RESULT",
-        ),
+        ("      - *validator", "      - run: true"),
         ("    steps:\n", "    continue-on-error: true\n    steps:\n"),
+        ("github.ref == 'refs/heads/main'", "true"),
     ] {
         assert!(WORKFLOW.contains(original));
         assert!(
             !admission_correct(&WORKFLOW.replacen(original, replacement, 1)),
             "accepted change to {original}"
         );
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn required_job_accepts_only_success_from_the_actual_producer() {
-    let result = job_section(WORKFLOW, "result").unwrap();
-    let script = result.split_once(RESULT_STEP).unwrap().1;
-    for status in [
-        "success",
-        "failure",
-        "cancelled",
-        "skipped",
-        "",
-        "unknown",
-        "success-with-warnings",
-    ] {
-        let output = std::process::Command::new("bash")
-            .args(["--noprofile", "--norc", "-e", "-c", script])
-            .env("GITHUB_EVENT_NAME", "workflow_dispatch")
-            .env("RUST_RESULT", status)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.success(), status == "success", "{status:?}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn regenerated_groups_and_missing_producers_never_qualify() {
-    let result = job_section(WORKFLOW, "result").unwrap();
-    let script = result.split_once(RESULT_STEP).unwrap().1;
-    let run = |stage: &str, value: &str| {
-        std::process::Command::new("bash")
-            .args(["--noprofile", "--norc", "-e", "-c", script])
-            .env("GITHUB_EVENT_NAME", "merge_group")
-            .env("RUST_RESULT", "success")
-            .env("PREFLIGHT", "success")
-            .env("RECHECK", "success")
-            .env("BEFORE", "7".repeat(64))
-            .env("AFTER", "7".repeat(64))
-            .env(stage, value)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    };
-    for stage in ["PREFLIGHT", "RUST_RESULT", "RECHECK"] {
-        for status in ["success", "failure", "cancelled", "skipped", "", "unknown"] {
-            assert_eq!(
-                run(stage, status),
-                status == "success",
-                "{stage} / {status:?}"
-            );
-        }
-    }
-    for stage in ["BEFORE", "AFTER"] {
-        for id in ["", "short", &"8".repeat(64)] {
-            assert!(!run(stage, id), "{stage} / {id:?}");
-        }
     }
 }
 
@@ -289,7 +180,7 @@ fn verification_script(source: &str) -> &str {
     script
 }
 
-// A condition on a build step can remove required checks from a PR
+// A condition on a build step can remove required checks from a group
 // without changing a single command. Permit unrelated cleanup conditions.
 fn checked_commands(job: &str) -> Option<Vec<&str>> {
     let mut commands = Vec::new();
@@ -333,7 +224,7 @@ fn checked_commands(job: &str) -> Option<Vec<&str>> {
 }
 
 #[test]
-fn conditional_routed_builds_do_not_count_as_pr_checks() {
+fn conditional_routed_builds_do_not_count_as_group_checks() {
     let job = job_section(WORKFLOW, "rust_small_github").unwrap();
     let changed = job.replace(
         "name: Test workspace\n",

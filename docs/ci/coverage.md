@@ -26,8 +26,7 @@ without a product coverage rebuild.
 
 | Event | When the coverage job runs |
 |---|---|
-| Push to `main` | At least one of those paths changed. |
-| Same-repository PR targeting `main` | The PR touches a listed path and carries `coverage` or `full-ci` when opened, synchronized or reopened. |
+| Verified merge group | At least one listed path changed or the PR carried `coverage` or `full-ci` at group creation. |
 | Manual dispatch (`workflow_dispatch`) | Runs on the selected ref regardless of changed paths or labels. |
 
 Applying a label alone neither starts nor cancels a run. For an immediate
@@ -51,10 +50,11 @@ and the files in the archive. A failed job can still upload partial results.
 - `lcov.info` supplies LCOV data for external tools.
 - `target/coverage/coverage-receipt.json` records which reports were present.
 
-The upload step checks for `lcov.info` and a configured `CODECOV_TOKEN`.
+Only an explicit dispatch on `main` can upload to Codecov. It requires
+`lcov.info` and a configured `CODECOV_TOKEN`. The queue receives no token.
 Check **Upload coverage to Codecov** before relying on the dashboard.
-An upload error fails the push job on `main`. On PRs and manual runs the
-upload is advisory.
+An upload error fails the explicit main job. The queue retains the reports
+through GitHub Actions.
 
 ## Configuration
 

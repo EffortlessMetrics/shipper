@@ -16,13 +16,7 @@ from tempfile import TemporaryDirectory
 
 SWARM = "github.repository == 'EffortlessMetrics/shipper-swarm'"
 FULL = f"github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && {SWARM})"
-SECURITY = "github.event_name == 'push' || " + FULL
-POLICY = (
-    f"{SECURITY} || (github.event_name == 'pull_request' && "
-    "(github.repository == 'EffortlessMetrics/shipper' || github.repository == 'EffortlessMetrics/shipper-swarm') && "
-    "github.event.pull_request.draft == false && "
-    "github.event.pull_request.head.repo.full_name == github.repository)"
-)
+BASELINE = "github.event_name == 'merge_group' || " + FULL
 JOBS = {
     "lint": 30,
     "policy": 20,
@@ -98,15 +92,16 @@ def check(text):
     jobs = sections(document.get("jobs", ""), 2)
     require(set(jobs) == set(JOBS), "full CI must retain exactly twelve hosted jobs")
     events = sections(document.get("on", ""), 2)
-    require(set(events) == {"push", "pull_request", "workflow_dispatch", "schedule"},
-            "only main, review, manual and weekly events are allowed")
-    require(sections(events.get("push", ""), 4) == {"branches": "[main]"}, "main checks must run on every push")
+    require(set(events) == {"workflow_call", "workflow_dispatch", "schedule"},
+            "expect reusable queue checks, explicit dispatch and weekly runs")
     require(events.get("schedule", "").strip() == "- cron: '17 1 * * 0'", "full suite must run weekly")
-    pull_request = sections(events.get("pull_request", ""), 4)
-    require(pull_request == {
-        "branches": "[main]",
-        "types": "[opened, synchronize, reopened, ready_for_review]",
-    }, "review-ready policy filters must belong to pull_request without narrowing paths")
+    call = sections(events.get("workflow_call", ""), 4)
+    results = sections(call.get("outputs", ""), 6)
+    require(set(call) == {"outputs"} and set(results) == {"policy", "audit"},
+            "the queue must receive two results without workflow inputs or secrets")
+    for key, job in [("policy", "policy"), ("audit", "security")]:
+        require(sections(results.get(key, ""), 8) == {"value": "${{ jobs." + job + ".outputs.verified }}"},
+                f"missing {key} job result")
     inputs = sections(sections(events.get("workflow_dispatch", ""), 4).get("inputs", ""), 6)
     route = sections(inputs.get("runner_route", ""), 8)
     require(set(inputs) == {"runner_route"} and route.get("type") == "choice"
@@ -116,12 +111,12 @@ def check(text):
     expected_group = ("ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && "
                       "'-manual-hosted' || github.event_name == 'schedule' && '-weekly' || '' }}")
     concurrency = sections(document.get("concurrency", ""), 2)
-    require(concurrency.get("group") == expected_group, "keep manual and weekly runs isolated from pushes")
+    require(concurrency.get("group") == expected_group, "keep manual and weekly runs isolated from queue groups")
     require(concurrency.get("cancel-in-progress") == "true", "repeated runs must remain cancellable")
     require("continue-on-error:" not in text, "full CI must not waive failed checks")
     for job, timeout in JOBS.items():
         fields = sections(jobs.get(job, ""), 4)
-        gate = {"policy": POLICY, "security": SECURITY}.get(job, FULL)
+        gate = BASELINE if job in ("policy", "security") else FULL
         condition = fields.get("if", "")
         require(scalar(condition, {"full_suite": FULL}) == gate, f"{job}: event or trust boundary changed")
         if job == "lint":
@@ -137,6 +132,11 @@ def check(text):
         require(fields.get("needs") == ("[" + ", ".join(deps) + "]" if deps else None),
                 f"{job}: dependencies changed")
         allowed = {"name", "if", "runs-on", "timeout-minutes", "steps"}
+        if job in ("policy", "security"):
+            allowed.add("outputs")
+            step = "enforce" if job == "policy" else "audit"
+            require(sections(fields.get("outputs", ""), 6) ==
+                    {"verified": "${{ steps." + step + ".outcome }}"}, f"{job}: proof output changed")
         if deps:
             allowed.add("needs")
         if job == "cross-platform":
@@ -154,7 +154,11 @@ def check(text):
     steps = job_steps(jobs, "policy")
     for command in POLICY_CHECKS:
         matching = [step for step in steps if step.get("run") == command]
-        require(len(matching) == 1 and set(matching[0]) == {"name", "run"},
+        fields = {"name", "run"}
+        if command == "cargo xtask check-network-policy --mode blocking-allowlist":
+            fields.add("id")
+            require(matching and matching[0].get("id") == "enforce", "misbound policy result")
+        require(len(matching) == 1 and set(matching[0]) == fields,
                 f"policy check must be one unconditional exact command: {command}")
 
     reports = [step for step in steps if step.get("run") == "cargo xtask policy-report"]
@@ -232,7 +236,11 @@ cargo +1.95.0 check --workspace --locked""".splitlines(),
         ("cross-platform", "cargo check --workspace --target ${{ matrix.target }}"),
     ]:
         matching = [step for step in job_steps(jobs, job) if step.get("run") == command]
-        require(len(matching) == 1 and set(matching[0]) <= {"name", "run", "env"},
+        fields = {"name", "run", "env"}
+        if job == "security":
+            fields = {"name", "run", "id"}
+            require(matching and matching[0].get("id") == "audit", "misbound audit result")
+        require(len(matching) == 1 and set(matching[0]) <= fields,
                 f"{job}: missing unconditional proof: {command}")
         if job == "crypto-proptests-heavy" and matching:
             require(sections(matching[0].get("env", ""), 10).get("PROPTEST_CASES") == '"256"',
@@ -269,14 +277,7 @@ def check_schedules(workflows):
         },
         "mutation": {
             "mutants-weekly": FULL,
-            "mutants-pr": (
-                "github.event_name == 'pull_request' && "
-                "(github.event.action != 'labeled' || github.event.label.name == 'mutation' || "
-                "github.event.label.name == 'full-ci') && "
-                "github.event.pull_request.head.repo.full_name == github.repository && ( "
-                "contains(github.event.pull_request.labels.*.name, 'mutation') || "
-                "contains(github.event.pull_request.labels.*.name, 'full-ci') )"
-            ),
+            "mutants-pr": "github.event_name == 'merge_group'",
         },
     }.items():
         jobs = sections(sections(workflows[name], 0)["jobs"], 2)
@@ -297,7 +298,7 @@ def test_schedules(workflows):
         ("fuzz", "fuzz", SWARM),
         ("fuzz", "fuzz-summary", SWARM),
         ("mutation", "mutants-weekly", SWARM),
-        ("mutation", "mutants-pr", "github.event_name == 'pull_request'"),
+        ("mutation", "mutants-pr", "github.event_name == 'merge_group'"),
     ]:
         original = workflows[name]
         start = original.index(f"\n  {job}:\n")
@@ -311,18 +312,22 @@ def test_schedules(workflows):
 def test_mutations(text):
     # These mutations change the actual workflow, not a mock expression.
     mutants = [
-        ("readiness event removed", "ready_for_review", "converted_to_draft"),
-        ("full suite on push", FULL, FULL.replace("'schedule'", "'push'")),
+        ("direct PR trigger", "  workflow_call:", "  pull_request:\n  workflow_call:"),
+        ("redundant main build", "  workflow_call:", "  push:\n  workflow_call:"),
+        ("no queue invocation", "  workflow_call:", "  merge_group:"),
+        ("queue secrets", "  workflow_call:", "  workflow_call:\n    secrets: inherit"),
+        ("full suite on group", FULL, FULL.replace("'schedule'", "'merge_group'")),
         ("full suite on PRs", "if: *full_suite", "if: always()"),
         ("no weekly checks", "'17 1 * * 0'", "'17 1 * * *'"),
-        ("shipper policy disabled", "github.repository == 'EffortlessMetrics/shipper' || ", ""),
-        ("swarm policy disabled", " || github.repository == 'EffortlessMetrics/shipper-swarm'", ""),
-        ("draft policy allowed", "github.event.pull_request.draft == false", "true"),
-        ("fork policy allowed", "github.event.pull_request.head.repo.full_name == github.repository", "true"),
+        ("wrong policy output", "jobs.policy.outputs.verified", "jobs.security.outputs.verified"),
+        ("skipped policy", "steps.enforce.outcome", "'success'"),
+        ("unbound audit", "id: audit", "id: other"),
+        ("unbound policy", "id: enforce", "id: other"),
         ("policy check removed", "run: cargo xtask check-process-policy --mode blocking-allowlist", "run: true"),
         ("public schedule enabled", FULL, FULL.replace(SWARM, "true")),
-        ("review policy disabled", "||\n      (github.event_name == 'pull_request'", "||\n      (false"),
-        ("security not run on push", "if: " + SECURITY, "if: *full_suite"),
+        ("no group policy", "if: " + BASELINE, "if: *full_suite"),
+        ("no group audit", "verified: ${{ steps.audit.outcome }}\n    if: " + BASELINE,
+         "verified: ${{ steps.audit.outcome }}\n    if: *full_suite"),
         ("skipped audit", "run: cargo audit", "if: false\n        run: cargo audit"),
         ("retired default", "default: github-hosted", "default: self-hosted"),
         ("retired option", "options: [github-hosted]", "options: [github-hosted, self-hosted]"),
@@ -358,9 +363,6 @@ def test_mutations(text):
         ("waived failure", "    steps:", "    continue-on-error: true\n    steps:"),
     ]
     mutants.extend([
-        ("wrong PR target", "  pull_request:\n    branches: [main]", "  pull_request:\n    branches: [never-policy-target]"),
-        ("missing PR target", "  pull_request:\n    branches: [main]", "  pull_request:"),
-        ("narrowed PR paths", "  pull_request:\n    branches: [main]", "  pull_request:\n    paths: [only-this-path]\n    branches: [main]"),
         ("disabled report", "name: Unified policy report\n        if: always()", "name: Unified policy report\n        if: false"),
         ("success-only report", "name: Unified policy report\n        if: always()", "name: Unified policy report\n        if: success()"),
         ("masked report failure", "run: cargo xtask policy-report", "run: cargo xtask policy-report || true"),

@@ -3,7 +3,7 @@
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/runner-routing-guard.yml");
 const RUNNER_CONFIG: &str = include_str!("../../.github/actionlint.yaml");
-const TRUST: &str = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
+const CALL: &str = "  workflow_call:";
 
 fn has_line(text: &str, expected: &str) -> bool {
     text.lines().any(|line| line == expected)
@@ -58,21 +58,13 @@ fn guard_contract(source: &str) -> bool {
     let Some((_, permission)) = global.split_once("\npermissions:\n") else {
         return false;
     };
-    let Some((_, events)) = global.split_once("\n  pull_request:\n") else {
-        return false;
-    };
-    let Some((pull_request, remaining_events)) = events.split_once("\n  push:\n") else {
-        return false;
-    };
-    let Some((push, _)) = remaining_events.split_once("\n  workflow_dispatch:") else {
-        return false;
-    };
-    if permission.trim() != "contents: read"
+    if !global.contains("\non:\n  workflow_call:\n  workflow_dispatch:\n\npermissions:\n")
+        || permission.trim() != "contents: read"
         || !jobs.starts_with("  hosted-runners:\n")
         || jobs.contains("\n    permissions:")
         || jobs.contains("continue-on-error:")
         || !has_line(jobs, "    runs-on: ubuntu-24.04")
-        || !has_line(jobs, &format!("    if: {TRUST}"))
+        || jobs.contains("\n    if:")
         || !has_line(jobs, "    timeout-minutes: 5")
         || !has_line(jobs, "    steps:")
         || jobs.matches("    steps:").count() != 1
@@ -88,29 +80,7 @@ fn guard_contract(source: &str) -> bool {
         "        run: jactionlint --profile correctness --no-online --shellcheck=\"\"",
         "        run: scripts/ci/no-bare-self-hosted.sh",
     ];
-    let paths = [
-        ".github/workflows/**",
-        ".github/actionlint.yaml",
-        ".github/actionlint.yml",
-        ".github/jactionlint.*",
-        ".github/dependabot.*",
-        "**/action.yml",
-        "**/action.yaml",
-        "scripts/ci/no-bare-self-hosted.sh",
-        "scripts/ci/check-source-guards.py",
-        "xtask/tests/routed_draft_admission.rs",
-        "xtask/tests/runner_guard_routing.rs",
-    ];
     checks.iter().all(|line| has_line(jobs, line))
-        && [pull_request, push]
-            .iter()
-            .all(|event| has_line(event, "    branches: [main]") && has_line(event, "    paths:"))
-        && paths.iter().all(|path| {
-            let entry = format!("      - \"{path}\"");
-            [pull_request, push]
-                .iter()
-                .all(|event| event.lines().filter(|line| *line == entry.as_str()).count() == 1)
-        })
 }
 
 #[test]
@@ -122,7 +92,7 @@ fn hosted_guard_runs_all_governed_checks() {
 fn guard_contract_rejects_lost_checks_or_weakened_routes() {
     let mutations = [
         ("    runs-on: ubuntu-24.04", "    runs-on: self-hosted"),
-        (TRUST, "true"),
+        (CALL, "  pull_request:"),
         ("contents: read", "contents: write"),
         ("    steps:\n", "    steps: []\n"),
         ("    timeout-minutes: 5", "    timeout-minutes: 360"),
@@ -160,48 +130,16 @@ fn guard_contract_rejects_disabled_proof_steps() {
 }
 
 #[test]
-fn guard_contract_rejects_paths_moved_between_events() {
-    let (before_push, after_push) = WORKFLOW.split_once("\n  push:\n").expect("push event");
-    for path in [
-        ".github/actionlint.yaml",
-        "scripts/ci/check-source-guards.py",
-        "xtask/tests/routed_draft_admission.rs",
-        "xtask/tests/runner_guard_routing.rs",
-    ] {
-        let entry = format!("      - \"{path}\"");
-        let doubled = format!("{entry}\n{entry}");
-        for (remove_from, add_to, removing_from_push) in [
-            (after_push, before_push, true),
-            (before_push, after_push, false),
-        ] {
-            assert!(remove_from.contains(entry.as_str()));
-            assert!(add_to.contains(entry.as_str()));
-            let removed = remove_from.replacen(entry.as_str(), "", 1);
-            let added = add_to.replacen(entry.as_str(), doubled.as_str(), 1);
-            let changed = if removing_from_push {
-                format!("{added}\n  push:\n{removed}")
-            } else {
-                format!("{removed}\n  push:\n{added}")
-            };
-            assert_eq!(changed.matches(entry.as_str()).count(), 2);
-            assert!(!guard_contract(&changed), "misplaced path: {path}");
-        }
+fn no_direct_guard_triggers_or_skipped_jobs() {
+    for event in ["pull_request", "pull_request_target", "push", "merge_group"] {
+        let changed = WORKFLOW.replacen(CALL, &format!("  {event}:\n{CALL}"), 1);
+        assert!(!guard_contract(&changed), "unexpected event {event}");
     }
-}
-
-#[test]
-fn guard_contract_rejects_changed_event_filters() {
-    for event in ["pull_request", "push"] {
-        let header = format!("  {event}:\n    branches: [main]\n    paths:\n");
-        assert!(WORKFLOW.contains(header.as_str()));
-        for replacement in [
-            format!("  {event}:\n    branches: [never-guard-target]\n    paths:\n"),
-            format!("  {event}:\n    branches: [main]\n    paths-ignore:\n"),
-        ] {
-            let changed = WORKFLOW.replacen(header.as_str(), replacement.as_str(), 1);
-            assert!(!guard_contract(&changed), "changed event filter: {event}");
-        }
-    }
+    assert!(!guard_contract(&WORKFLOW.replacen(
+        "    steps:\n",
+        "    if: false\n    steps:\n",
+        1,
+    )));
 }
 
 // Only the advisory pilot can tolerate an analysis failure.
@@ -210,18 +148,14 @@ fn review_steps(workflow: &str, job: &str, budget: u32) -> bool {
         return false;
     };
     let pilot = job == "ripr-pilot";
-    let permissions = if pilot {
-        "  contents: read\n  pull-requests: read"
-    } else {
-        "  contents: read"
-    };
-    header.ends_with(&format!("\npermissions:\n{permissions}\n"))
+    header.ends_with("\npermissions:\n  contents: read\n")
+        && has_line(header, CALL)
         && !jobs.contains("\n    permissions:")
         && jobs.starts_with(&format!("  {job}:\n"))
         && has_line(jobs, "    steps:")
         && jobs.matches("    steps:").count() == 1
         && has_line(jobs, "    runs-on: ubuntu-24.04")
-        && has_line(jobs, &format!("    if: {TRUST}"))
+        && !jobs.contains("\n    if:")
         && has_line(jobs, &format!("    timeout-minutes: {budget}"))
         && has_line(jobs, "    continue-on-error: true") == pilot
         && !jobs
@@ -230,14 +164,14 @@ fn review_steps(workflow: &str, job: &str, budget: u32) -> bool {
 }
 
 #[test]
-fn trusted_review_routes_preserve_analysis_and_runner_scope() {
+fn queue_routes_preserve_analysis_and_runner_scope() {
     let layers = include_str!("../../.github/workflows/architecture-guard.yml");
     let pilot = include_str!("../../.github/workflows/ripr.yml");
     for (workflow, job, budget) in [(layers, "layer-imports", 5), (pilot, "ripr-pilot", 30)] {
         let valid = |source: &str| review_steps(source, job, budget);
         assert!(valid(workflow));
         for (from, to) in [
-            (TRUST, "true"),
+            (CALL, "  pull_request:"),
             ("contents: read", "contents: write"),
             ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
             ("    steps:\n", "    steps: []\n"),

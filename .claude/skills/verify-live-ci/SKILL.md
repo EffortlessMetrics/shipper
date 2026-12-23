@@ -30,6 +30,22 @@ progress is `PR_IN_FLIGHT` unless a separate blocker already prevents merge.
 If substantive review is unavailable, return to `review-pr` before evaluating
 integration. In directed review take changed facts back to the same thread.
 
+## Swarm merge queue
+
+Draft, ready, edit and synchronize events launch no CI. A submitted review
+with independently verified local evidence must produce the native
+`Shipper Rust Small Result` from Actions app 15368. From protected main
+run `python3 -IB scripts/ci/queue_admission.py --check "$pr"`. Compare
+the result with the reviewed subject and inspect the live rules, review,
+conversations, check and retained artifact. Follow the
+[queue procedure](../../../docs/ci/test-evidence-lanes.md#verify-admission-before-queueing).
+A successful admission makes the PR eligible for queue entry only.
+The same required name on a merge group has a distinct producer. Check
+the actual group SHA, base, tree, selected jobs and native result. Never
+reuse proof for an earlier or regenerated group.
+Only the [combined rollback](../../../docs/ci/test-evidence-lanes.md#bounded-recovery)
+uses the restored hosted PR check in place of review admission.
+
 ## Check classification
 
 Follow [the changelog fragment guide](../../../docs/how-to/manage-changelog-fragments.md#why-this-is-not-ci) for staged `cargo precommit`. Classify a missing
