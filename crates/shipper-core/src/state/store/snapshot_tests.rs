@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 
 use crate::state::events::EventLog;
 use crate::types::{
@@ -15,8 +15,8 @@ use crate::types::{
 
 use super::*;
 
-fn fixed_time() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap()
+fn fixed_time() -> Timestamp {
+    "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
 }
 
 // â”€â”€ ExecutionState snapshots â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

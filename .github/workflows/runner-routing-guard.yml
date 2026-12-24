@@ -1,34 +1,7 @@
 name: Runner Routing Guard
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - ".github/workflows/**"
-      - ".github/actionlint.yaml"
-      - ".github/actionlint.yml"
-      - ".github/jactionlint.*"
-      - ".github/dependabot.*"
-      - "**/action.yml"
-      - "**/action.yaml"
-      - "scripts/ci/no-bare-self-hosted.sh"
-      - "scripts/ci/check-source-guards.py"
-      - "xtask/tests/routed_draft_admission.rs"
-      - "xtask/tests/runner_guard_routing.rs"
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/**"
-      - ".github/actionlint.yaml"
-      - ".github/actionlint.yml"
-      - ".github/jactionlint.*"
-      - ".github/dependabot.*"
-      - "**/action.yml"
-      - "**/action.yaml"
-      - "scripts/ci/no-bare-self-hosted.sh"
-      - "scripts/ci/check-source-guards.py"
-      - "xtask/tests/routed_draft_admission.rs"
-      - "xtask/tests/runner_guard_routing.rs"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -37,7 +10,6 @@ permissions:
 jobs:
   hosted-runners:
     name: Hosted runners and workflow syntax
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

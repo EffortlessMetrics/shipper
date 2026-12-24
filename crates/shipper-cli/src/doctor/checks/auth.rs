@@ -15,15 +15,6 @@ pub(in crate::doctor) struct AuthCheck {
     pub findings: Vec<Finding>,
 }
 
-pub(in crate::doctor) fn check(
-    ws: &plan::PlannedWorkspace,
-    opts: &RuntimeOptions,
-) -> Result<AuthCheck> {
-    let check = inspect(ws, opts)?;
-    println!("auth_type: {}", check.auth_type);
-    Ok(check)
-}
-
 pub(in crate::doctor) fn inspect(
     ws: &plan::PlannedWorkspace,
     opts: &RuntimeOptions,

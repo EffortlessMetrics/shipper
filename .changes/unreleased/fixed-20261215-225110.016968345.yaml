@@ -1,0 +1,6 @@
+kind: fixed
+body: Rehearsal refuses a library-only install before CLI uploads and checks that Cargo installed an executable. Keep a v2 rehearsal receipt and the matching journal when requiring an install for publish or resume.
+time: 2026-12-15T22:51:10.016968345-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

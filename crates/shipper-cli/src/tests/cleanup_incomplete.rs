@@ -14,12 +14,12 @@ fn progress(name: &str, state: PackageState) -> PackageProgress {
         version: "0.1.0".into(),
         attempts: 1,
         state,
-        last_updated_at: Utc::now(),
+        last_updated_at: Timestamp::now(),
     }
 }
 
 fn receipt_for(progress: &[&PackageProgress]) -> Receipt {
-    let now = Utc::now();
+    let now = Timestamp::now();
     Receipt {
         receipt_version: "shipper.receipt.v2".into(),
         plan_id: "cleanup-plan".into(),
@@ -61,7 +61,7 @@ fn receipt_for(progress: &[&PackageProgress]) -> Receipt {
 
 fn cleanup_event(package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: package.into(),
         event_type: EventType::PackageCleanupIncomplete {
             message: "owned process cleanup could not be confirmed".into(),
@@ -143,7 +143,7 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
     let mut log = EventLog::new();
     log.record(cleanup_event("retained-outside-plan@0.1.0"));
     log.write_to_file(&events_path(td.path()))?;
-    for command in [CleanupCommand::Publish, CleanupCommand::Resume] {
+    for command in [ExecutionCommand::Publish, ExecutionCommand::Resume] {
         let error = engine::validate_publish_cleanup_safety(td.path())
             .expect_err("event-only hold must refuse admission");
         assert!(engine::is_publish_admission_error(&error));
@@ -153,15 +153,11 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
                 "cleanup evidence could not be recorded reliably; no safe rerun is established",
             );
         let marked = match command {
-            CleanupCommand::Publish => {
-                mark_publish_engine_error(error, "json", td.path(), td.path())
-            }
-            CleanupCommand::Resume => {
-                mark_resume_engine_error(error, "json", td.path(), td.path(), None)
-            }
+            ExecutionCommand::Publish => mark_publish_engine_error(error, "json", td.path()),
+            ExecutionCommand::Resume => mark_resume_engine_error(error, "json", td.path(), None),
         };
         let held = marked
-            .downcast_ref::<CleanupIncompleteError>()
+            .downcast_ref::<StoppedExecutionError>()
             .context("typed CLI cleanup stop")?;
         assert!(!held.rendered_error.contains("CLEANUP_ERROR_SECRET"));
         assert!(!held.rendered_error.contains("shipper publish"));
@@ -183,8 +179,8 @@ fn cleanup_incomplete_errors_survive_admission_context_without_retry_advice() ->
         assert_eq!(json["next_action"]["kind"], "stop_and_investigate");
         assert!(json["next_action"].get("command").is_none());
         let (name, safety, absent_safety) = match command {
-            CleanupCommand::Publish => ("publish", "safe_to_rerun", "safe_to_resume"),
-            CleanupCommand::Resume => ("resume", "safe_to_resume", "safe_to_rerun"),
+            ExecutionCommand::Publish => ("publish", "safe_to_rerun", "safe_to_resume"),
+            ExecutionCommand::Resume => ("resume", "safe_to_resume", "safe_to_rerun"),
         };
         assert_eq!(json["command"], name);
         assert_eq!(json[safety]["value"], false);
@@ -211,13 +207,13 @@ fn cleanup_incomplete_event_clears_schedules_even_before_later_peer_events() {
     assert!(event_type_clears_next_action(&hold.event_type));
     assert!(!event_type_is_active_progress(&hold.event_type));
     let scheduled = PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: "peer@0.1.0".into(),
         event_type: EventType::RetryScheduled {
             attempt: 1,
             max_attempts: 3,
             delay_ms: 5_000,
-            next_attempt_at: Utc::now() + chrono::Duration::seconds(5),
+            next_attempt_at: Timestamp::now() + std::time::Duration::from_secs(5),
             reason: ErrorClass::Retryable,
             message: "retryable peer".into(),
         },
@@ -234,7 +230,7 @@ fn cleanup_incomplete_event_clears_schedules_even_before_later_peer_events() {
 #[serial]
 fn cleanup_incomplete_watch_is_global_with_or_without_state_projection() -> Result<()> {
     let td = tempdir()?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let ws = plan::PlannedWorkspace {
         workspace_root: td.path().into(),
         plan: ReleasePlan {

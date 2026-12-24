@@ -13,14 +13,13 @@ This document describes the policy for non-Rust files in the `shipper` repositor
 
 | Surface | Location | Policy file |
 |---|---|---|
-| GitHub Actions workflows | `.github/workflows/*.yml` | `policy/workflow-allowlist.toml` |
+| GitHub Actions workflows | `.yml` and `.yaml` files under `.github/workflows/` | `policy/workflow-allowlist.toml` |
 | Dependabot config | `.github/dependabot.yml` | `policy/workflow-allowlist.toml` |
 | Codecov config | `codecov.yml` | `policy/non-rust-allowlist.toml` |
-| Cargo deny config | `deny.toml` | `policy/dependency-surface-allowlist.toml` |
+| Cargo manifests and tracked lockfiles | Workspace, crates, `xtask`, `fuzz` and `fixtures/embedding` | `policy/dependency-surface-allowlist.toml` |
 | Toolchain file | `rust-toolchain.toml` | `policy/non-rust-allowlist.toml` |
 | Clippy config | `clippy.toml` | `policy/non-rust-allowlist.toml` |
 | Documentation | `README.md`, `CHANGELOG.md`, `docs/**` | `policy/non-rust-allowlist.toml` |
-| Fuzz harness | `fuzz/**` | `policy/non-rust-allowlist.toml` |
 | BDD features | `features/**` | `policy/non-rust-allowlist.toml` |
 | CI templates | `templates/**` | `policy/non-rust-allowlist.toml` |
 | Snapshot files | `**/*.snap` | `policy/generated-allowlist.toml` |
@@ -48,6 +47,8 @@ The `policy/process-allowlist.toml` receipts which shell commands and subprocess
 
 The `policy/network-allowlist.toml` applies the same lifecycle metadata to the external endpoints each workflow may contact. The release workflow's permitted endpoints include: `crates.io`, `static.crates.io`, GitHub Actions OIDC endpoint, GitHub API.
 
+These checks inspect recognized command names in `run:` blocks and literal HTTP(S) hostnames. An allowed hostname also covers its subdomains. Allowing `api.example.org` does not allow `example.org` or `other.example.org`. Review action internals, scripts and computed destinations separately. The workflow, process and network checks stop if a workflow they need to read is missing or invalid UTF-8.
+
 Process and network checkers fail closed on duplicate profile names and invalid lifecycle metadata. They reconcile orphan profiles only against tracked workflow files, excluding Dependabot configuration and removed workflow receipts. Their mode behavior is:
 
 | Finding | `advisory` | `blocking-allowlist` | `blocking-strict` |
@@ -58,7 +59,7 @@ Process and network checkers fail closed on duplicate profile names and invalid 
 
 ## Generated Files
 
-Snapshot files and the no-panic baseline are machine-generated. They are listed in `policy/generated-allowlist.toml` and marked `linguist-generated=true` in `.gitattributes`. Generated files must not be edited by hand; regeneration commands are documented in the relevant policy docs.
+[The generated file ledger](../policy/generated-allowlist.toml) records the generator and regeneration command for snapshots, the no-panic baseline and badge JSON. The count in `check-generated` is the number of distinct tracked files matching at least one entry. New kinds of generated files need an explicit entry. Review regenerated changes before committing them. GitHub's [generated file attributes](../.gitattributes) cover the baseline and badges.
 
 ## Executable Files
 
@@ -66,34 +67,34 @@ Shell scripts and executable files must be listed in `policy/executable-allowlis
 
 ## Dependency Surfaces
 
-`deny.toml` (cargo-deny configuration), `Cargo.lock`, and any dependency metadata files are receipted in `policy/dependency-surface-allowlist.toml`. Changes to these files are reviewed with supply-chain awareness.
+Review edits to Cargo manifests and tracked lockfiles for changes to dependency sources, checksums, versions and enabled features. The [dependency ledger](../policy/dependency-surface-allowlist.toml) covers the root, workspace members and the separate embedding and fuzz projects. The fuzz lockfile is generated locally.
 
 ## Commands
 
-```bash
-# Inventory all non-Rust files in the repo.
+Start from the workspace root. To investigate a new non-Rust file, stage the
+file so that Git lists it, then run the inventory and proposal commands.
+
+```sh
 cargo xtask non-rust inventory
-
-# Propose initial allowlist entries for unreceipted files.
 cargo xtask non-rust propose
-
-# Check all files against their allowlists (advisory mode — no CI failure).
-cargo xtask check-file-policy --mode advisory
-
-# Check all files against their allowlists (blocking mode — fails if unreceipted).
-cargo xtask check-file-policy --mode blocking-allowlist
-
-# Specific surface checks.
-cargo xtask check-generated
-cargo xtask check-executable-files
-cargo xtask check-dependency-surfaces
-cargo xtask check-workflow-surfaces
-cargo xtask check-process-policy
-cargo xtask check-network-policy
-
-# Full policy report.
-cargo xtask policy-report
 ```
+
+Inspect `target/policy/non-rust-proposal.md` and
+`target/policy/non-rust-proposed-allowlist.toml`. The proposal lists the same unreceipted
+paths as `check-file-policy`. Files covered by a dedicated ledger are
+excluded. For a new workflow, generated artifact, executable or dependency
+file, edit the corresponding ledger. For other files, replace each
+placeholder before copying the entry into the general allowlist.
+The proposal writes only under `target/policy/` and preserves the last
+file-policy report.
+
+```sh
+cargo xtask check-file-policy --mode blocking-allowlist
+```
+
+Read `target/policy/file-policy-report.md` for the result. Use the
+[full policy sequence](POLICY_ALLOWLISTS.md#full-policy-report) to run
+the dedicated checks in CI order.
 
 ## Rollout
 

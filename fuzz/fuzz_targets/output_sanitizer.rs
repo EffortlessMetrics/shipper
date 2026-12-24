@@ -14,32 +14,21 @@ fuzz_target!(|data: &[u8]| {
     let twice = redact_sensitive(&once);
     assert_eq!(once, twice, "redact_sensitive must be idempotent");
 
-    // No sensitive pattern should survive redaction
-    if input.contains("CARGO_REGISTRY_TOKEN=") {
-        assert!(once.contains("[REDACTED]") || !input.contains("CARGO_REGISTRY_TOKEN="));
-    }
+    // Redact a known assignment inside the selected tail. An arbitrary
+    // mention of the variable name need not have a value to redact.
+    let tagged = format!("{input}\nCARGO_REGISTRY_TOKEN=synthetic-fuzz-marker");
+    assert_eq!(tail_lines(&tagged, 1), "CARGO_REGISTRY_TOKEN=[REDACTED]");
 
-    // tail_lines at various counts must never panic
-    for n in [0, 1, 2, 5, 10, 100, usize::MAX] {
-        let _ = tail_lines(input, n);
-    }
-
-    // tail_lines of redacted output should equal redacting tail_lines output
-    let n = data.len() % 16;
-    let _tail_then_redact = redact_sensitive(&{
-        let lines: Vec<&str> = input.lines().collect();
-        if lines.len() <= n {
-            input.to_string()
+    // Compare against a forward scan, including CR-only diagnostics and
+    // the trailing newline when no lines were omitted.
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<_> = normalized.lines().collect();
+    for n in [0, 1, 2, 5, 10, 100, usize::MAX, data.len() % 16] {
+        let expected = if lines.len() <= n {
+            once.clone()
         } else {
-            lines[lines.len() - n..].join("\n")
-        }
-    });
-    let direct_tail = tail_lines(input, n);
-    // Both should contain only redacted content (no raw secrets)
-    if input.contains("CARGO_REGISTRY_TOKEN=") && n > 0 {
-        // If the token line is in the tail window, it must be redacted
-        if direct_tail.contains("CARGO_REGISTRY_TOKEN") {
-            assert!(direct_tail.contains("[REDACTED]"));
-        }
+            redact_sensitive(&lines[lines.len() - n..].join("\n"))
+        };
+        assert_eq!(tail_lines(input, n), expected);
     }
 });

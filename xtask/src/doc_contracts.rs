@@ -1002,6 +1002,41 @@ fn tracked_workflow_files(workspace_root: &Path) -> Result<Vec<String>> {
 mod tests {
     use super::*;
 
+    const POLICY_INDEX: &str = include_str!("../../docs/POLICY_ALLOWLISTS.md");
+
+    #[test]
+    fn policy_index_files_exist() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let rows = markdown_table_rows(POLICY_INDEX, "Allowlist Files");
+        assert!(!rows.is_empty(), "missing policy file table");
+        for row in rows {
+            let file = row[0].trim_matches('`');
+            assert!(
+                file.starts_with("policy/") && root.join(file).is_file(),
+                "missing policy file {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_index_xtask_commands_parse() {
+        use clap::Parser;
+
+        // Parse inline commands and single-line examples without executing them.
+        let mut checked = false;
+        for line in POLICY_INDEX.lines() {
+            for text in backticked_segments(line).chain(std::iter::once(line.trim())) {
+                if let Some(args) = text.strip_prefix("cargo xtask ") {
+                    let argv = std::iter::once("xtask").chain(args.split_whitespace());
+                    crate::Cli::try_parse_from(argv)
+                        .unwrap_or_else(|error| panic!("invalid policy command {text}\n{error}"));
+                    checked = true;
+                }
+            }
+        }
+        assert!(checked, "no cargo xtask examples in the policy index");
+    }
+
     #[test]
     fn title_id_reads_prefix_before_colon() {
         assert_eq!(

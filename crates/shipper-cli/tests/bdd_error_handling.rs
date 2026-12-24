@@ -8,6 +8,9 @@
 #[path = "support/registry.rs"]
 mod registry;
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use registry::TestRegistry;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -208,7 +211,7 @@ fn prepend_fake_bin(bin_dir: &Path) -> (String, String) {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     (new_path, real_cargo)
 }
 

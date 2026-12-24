@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use chrono::{TimeZone, Utc};
+use shipper_types::Timestamp;
 use tempfile::tempdir;
 
 use shipper::state::execution_state::{
@@ -30,7 +30,7 @@ fn make_progress(name: &str, version: &str, state: PackageState) -> PackageProgr
         version: version.to_string(),
         attempts: 1,
         state,
-        last_updated_at: Utc::now(),
+        last_updated_at: Timestamp::now(),
     }
 }
 
@@ -39,8 +39,8 @@ fn make_state(plan_id: &str, packages: BTreeMap<String, PackageProgress>) -> Exe
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: sample_registry(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }
@@ -51,8 +51,8 @@ fn make_receipt(plan_id: &str, packages: Vec<PackageReceipt>) -> Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: sample_registry(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages,
         event_log_path: PathBuf::from(".shipper/events.jsonl"),
         git_context: None,
@@ -74,8 +74,8 @@ fn make_package_receipt(name: &str, version: &str, state: PackageState) -> Packa
         version: version.to_string(),
         attempts: 1,
         state,
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         duration_ms: 42,
         evidence: PackageEvidence {
             attempts: vec![],
@@ -970,8 +970,8 @@ fn concurrent_readers_see_consistent_state() {
 // Snapshot tests for edge cases (deterministic timestamps)
 // ---------------------------------------------------------------------------
 
-fn fixed_time() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap()
+fn fixed_time() -> shipper_types::Timestamp {
+    "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
 }
 
 fn make_deterministic_progress(

@@ -22,6 +22,7 @@ use shipper_types::{ExecutionState, PackageReceipt, RuntimeOptions};
 mod flow;
 pub(crate) mod policy;
 mod scheduler;
+#[cfg(test)]
 pub(crate) mod webhook;
 
 /// Re-exported for parallel publish wave planning.
@@ -72,7 +73,7 @@ pub trait Reporter {
             pkg_version,
             message,
             reason,
-            humantime::format_duration(delay),
+            awhile::format_duration(delay),
             attempt.saturating_add(1),
             max_attempts,
         ));
@@ -144,7 +145,7 @@ enum ReporterMessage {
 
 #[derive(Default)]
 pub(crate) struct SendReporter {
-    suppress_webhook_warnings: bool,
+    notifications: super::notifications::Sender,
     messages: Mutex<VecDeque<ReporterMessage>>,
     available: Condvar,
 }
@@ -157,19 +158,15 @@ pub(crate) struct SendReporter {
 // `events.jsonl`, not this in-memory buffer. See `flow.rs` for the typed
 // sites that CAN propagate poison as an error.
 impl SendReporter {
-    pub(crate) fn new(suppress_webhook_warnings: bool) -> Self {
+    pub(crate) fn new(notifications: &super::notifications::Sender) -> Self {
         Self {
-            suppress_webhook_warnings,
+            notifications: notifications.clone(),
             ..Self::default()
         }
     }
 
-    pub(crate) fn send_webhook(
-        &self,
-        config: &webhook::WebhookConfig,
-        event: webhook::WebhookEvent,
-    ) {
-        webhook::maybe_send_event(config, event, self.suppress_webhook_warnings);
+    pub(crate) fn send_webhook(&self, event: crate::webhook::WebhookEvent) {
+        self.notifications.send(event);
     }
 
     fn push(&self, message: ReporterMessage) {
@@ -295,7 +292,7 @@ pub fn run_publish_parallel(
     reporter: &mut dyn crate::engine::Reporter,
 ) -> Result<Vec<PackageReceipt>> {
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    super::validate_retry_options(opts)?;
     crate::engine::publish::admission::ensure_no_cleanup_hold(st)?;
     // Direct calls always schedule complete dependency levels, independently
     // of the flag used by the full orchestrator to select its scheduler.
@@ -313,6 +310,7 @@ pub fn run_publish_parallel(
             &admission_opts,
             state_dir,
             require_existing,
+            reporter,
         )?;
     let fresh = retained.is_none();
     let admitted = retained.unwrap_or_else(|| st.clone());
@@ -332,25 +330,37 @@ pub fn run_publish_parallel(
         prior_evidence,
         &events_path,
         &mut event_log,
-        chrono::Utc::now(),
+        jiff::Timestamp::now(),
         &crate::ops::auth::collect_auth_evidence(&ws.plan.registry.name),
         &reg.policy_evidence(),
     )?;
     if crate::engine::publish::bootstrap::changes_projection_identity(ws, st) {
         crate::engine::publish::bootstrap::ensure_plan_package_entries(ws, state_dir, st)?;
     }
-    crate::engine::publish::notify_publish_started(ws, opts, reporter.suppress_webhook_warnings());
-    match run_publish_parallel_without_start(ws, opts, st, state_dir, reg, reporter) {
-        Ok(receipts) => Ok(receipts),
-        Err(error) => Err(crate::engine::publish::finalize::record_recoverable_stop(
-            error,
-            state_dir,
-            &events_path,
-            &mut event_log,
+    let notifications =
+        super::notifications::Run::start(&opts.webhook, &ws.plan.plan_id, state_dir);
+    notifications.execute(_lock, reporter, |reporter, sender| {
+        crate::engine::publish::notify_publish_started(ws, sender);
+        match run_publish_parallel_without_start(
+            ws,
+            opts,
             st,
+            state_dir,
+            Some(reg),
             reporter,
-        )?),
-    }
+            sender,
+        ) {
+            Ok(receipts) => Ok(receipts),
+            Err(error) => Err(crate::engine::publish::finalize::record_recoverable_stop(
+                error,
+                state_dir,
+                &events_path,
+                &mut event_log,
+                st,
+                reporter,
+            )?),
+        }
+    })
 }
 
 /// Private adapter for orchestration that already owns the invocation lock,
@@ -360,11 +370,12 @@ pub(crate) fn run_publish_parallel_without_start(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     reporter: &mut dyn crate::engine::Reporter,
+    notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {
     let mut adapter = HostReporterAdapter { inner: reporter };
-    run_publish_parallel_inner(ws, opts, st, state_dir, reg, &mut adapter)
+    run_publish_parallel_inner(ws, opts, st, state_dir, reg, &mut adapter, notifications)
 }
 
 /// Inner entry point operating on `crate::registry::RegistryClient` and the
@@ -374,8 +385,9 @@ pub(crate) fn run_publish_parallel_inner(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     reporter: &mut dyn Reporter,
+    notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {
     let levels = ws.plan.group_by_levels();
 
@@ -392,7 +404,7 @@ pub(crate) fn run_publish_parallel_inner(
     // Wrap state and reporter in Arc<Mutex<>> for thread safety
     let st_arc = Arc::new(Mutex::new(st.clone()));
 
-    let send_reporter = Arc::new(SendReporter::new(reporter.suppress_webhook_warnings()));
+    let send_reporter = Arc::new(SendReporter::new(notifications));
 
     let mut all_receipts: Vec<PackageReceipt> = Vec::new();
 

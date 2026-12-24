@@ -1,32 +1,37 @@
 # shipper-registry
 
-# shipper-registry
+Check crate versions, read public owners and poll for visibility after
+an upload. Use `RegistryClient` with a registry definition when a driver
+needs the same API and sparse-index checks as Shipper.
 
-Registry API client for version checks and crate visibility verification.
+## Validate a target offline
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+This example uses `shipper-registry` and `shipper-types`. It checks the
+configured URLs without contacting a server.
 
-## License
+```rust
+use shipper_registry::{RegistryPolicy, ValidatedRegistry};
+use shipper_types::Registry;
 
-MIT OR Apache-2.0
-
-
-## Purpose
-
-Registry API client for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Development commands
-
-```bash
-cargo check -p shipper-registry
-cargo test -p shipper-registry
-cargo test -p shipper-registry --all-features
-cargo fmt -p shipper-registry
-cargo clippy -p shipper-registry --all-targets --all-features -- -D warnings
+let target = ValidatedRegistry::new(Registry::crates_io(), RegistryPolicy::secure())
+    .expect("valid public target");
+assert_eq!(target.api_base().host_str(), Some("crates.io"));
+assert_eq!(target.index_base().host_str(), Some("index.crates.io"));
 ```
 
-## Contributing
+When you make a request, keep the error from `version_exists` distinct
+from `Ok(false)`. An unavailable registry cannot establish that a version
+is absent. A public owners query cannot establish your publish authority.
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+`RegistryClient::is_version_visible_with_backoff_and_events` exposes polling
+evidence to callers. The engine handles event-log persistence. See the
+[readiness guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/readiness.md) for how Shipper combines API and
+index observations.
+
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-registry` to check the crate and its
+documentation examples.
+
+Licensed under MIT OR Apache-2.0.

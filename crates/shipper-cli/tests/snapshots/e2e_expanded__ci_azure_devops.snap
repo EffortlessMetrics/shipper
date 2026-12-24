@@ -1,39 +1,42 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
-expression: normalize_output(&stdout)
+expression: stdout
 ---
-# Azure DevOps pipeline snippet for Shipper
-# Add this to your azure-pipelines.yml
-
-trigger:
-  - main
-
+# Azure DevOps pipeline for a fresh, approved manual publication from main.
+# Review the exact checkout, plan and preflight --preflight-only report first.
+# Set SHIPPER_VERSION and the secret pipeline variable CARGO_REGISTRY_TOKEN.
+trigger: none
+pr: none
 pool:
-  vmImage: 'ubuntu-latest'
-
-variables:
-  CARGO_HOME: $(Pipeline.Workspace)/.cargo
-
+  vmImage: ubuntu-latest
 steps:
   - task: Cache@2
-    displayName: 'Cache Cargo and Shipper State'
+    displayName: Cache Cargo downloads
     inputs:
-      key: 'shipper | "$(Agent.OS)" | "$(Build.SourceVersion)"'
-      restoreKeys: |
-        shipper | "$(Agent.OS)"
-        shipper
-      path: $(CARGO_HOME)
-      cacheHitVar: CACHE_RESTORED
-
-  - script: cargo install shipper --locked
-    displayName: 'Install Shipper'
-
-  - script: shipper publish --quiet
-    displayName: 'Publish Crates'
+      key: 'shipper-archives | "$(Agent.OS)" | "$(Build.SourceVersion)"'
+      restoreKeys: 'shipper-archives | "$(Agent.OS)"'
+      path: $(Pipeline.Workspace)/.cargo/registry/cache
+  - bash: cargo install shipper --locked --version "=${SHIPPER_VERSION:?Set SHIPPER_VERSION to the approved version}" --root "$HOME/.cargo"
+    displayName: Install Shipper
+    env:
+      CARGO_HOME: $(Pipeline.Workspace)/.cargo
+  - bash: |
+      set -eu
+      export PATH="$HOME/.cargo/bin:$PATH"
+      SHIPPER_STATE_DIR='./.shipper'
+      if [ -e "$SHIPPER_STATE_DIR" ] || [ -L "$SHIPPER_STATE_DIR" ]; then
+        retained=$(find -L "$SHIPPER_STATE_DIR" \( -name state.json -o -name events.jsonl -o -name receipt.json -o -name reconciliation.json \) -print -quit)
+        if [ -n "$retained" ]; then
+          printf '%s\n' 'Retained release evidence is present. Inspect the selected source artifact and choose an approved recovery operation before publishing.' >&2
+          exit 1
+        fi
+      fi
+      shipper publish --quiet --state-dir "$SHIPPER_STATE_DIR"
+    displayName: Publish crates
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
     env:
       CARGO_REGISTRY_TOKEN: $(CARGO_REGISTRY_TOKEN)
-
-  - publish: <STATE_DIR>
-    displayName: 'Publish Shipper State Artifact'
-    condition: succeededOrFailed()
-    artifact: 'shipper-state'
+  - publish: "./.shipper"
+    displayName: Retain Shipper evidence
+    condition: always()
+    artifact: shipper-state-$(System.JobAttempt)

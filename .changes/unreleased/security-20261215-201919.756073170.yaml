@@ -1,0 +1,6 @@
+kind: security
+body: Report the file location and a correction hint for TOML errors in Shipper settings. Omit source lines and rejected values that could contain a private webhook URL, signing secret or registry token.
+time: 2026-12-15T20:19:19.75607317-05:00
+custom:
+    Audience: Mixed
+    Importance: Detailed

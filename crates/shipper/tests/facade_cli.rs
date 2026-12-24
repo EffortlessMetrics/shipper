@@ -8,6 +8,58 @@ fn normalize_windows_binary_suffix(raw: String) -> String {
     raw.replace("shipper.exe", "shipper")
 }
 
+/// Exercise the copyable preview on the crate page. Check the exact
+/// argument lists before invoking anything from the documentation.
+#[test]
+#[serial_test::serial]
+fn packaged_readme_preview_stops_at_a_local_plan() {
+    let readme = include_str!("../README.md").replace("\r\n", "\n");
+    let preview = readme
+        .split("```bash\n")
+        .skip(1)
+        .filter_map(|block| block.split_once("\n```"))
+        .map(|(code, _)| code)
+        .find(|code| code.starts_with("shipper "))
+        .expect("first Shipper example");
+    assert_eq!(preview, "shipper --version\nshipper plan");
+
+    let td = tempfile::tempdir().unwrap();
+    let root = td.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "release-preview"
+version = "1.2.3"
+edition = "2024"
+
+[workspace]
+"#,
+    )
+    .unwrap();
+    for line in preview.lines() {
+        let output = shipper_facade()
+            .args(line.split_whitespace().skip(1))
+            .current_dir(root)
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()
+            .expect("run preview");
+        assert!(output.status.success(), "{line}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if line == "shipper plan" {
+            assert!(stdout.contains("release-preview@1.2.3"), "{stdout}");
+            assert!(stdout.contains("registry: crates-io"), "{stdout}");
+        } else {
+            assert_eq!(
+                stdout.trim(),
+                concat!("shipper ", env!("CARGO_PKG_VERSION"))
+            );
+        }
+    }
+    assert!(!root.join(".shipper").exists());
+}
+
 #[test]
 fn facade_help_uses_shipper_binary_name() {
     let output = shipper_facade()

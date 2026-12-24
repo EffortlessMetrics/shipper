@@ -1,0 +1,6 @@
+kind: added
+body: Inspect archived events and receipts with an absolute `--state-dir` without Cargo or a checkout. Check the exit code for partial output. Malformed events report the file and line. Inspection alone cannot authorize a retry.
+time: 2026-11-20T00:00:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

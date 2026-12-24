@@ -1,0 +1,6 @@
+kind: maintenance
+body: Explain when a 0.4 rehearsal receipt still works and which evidence to keep if a release requires an installed binary.
+time: 2026-12-15T23:22:29.921626784-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

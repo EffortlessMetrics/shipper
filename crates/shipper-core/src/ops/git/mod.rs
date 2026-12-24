@@ -1,8 +1,7 @@
 //! Git repository operations (cleanliness, context capture).
 //!
-//! Absorbed into `crate::ops::git` from the standalone `shipper-git` microcrate.
-//! The facade is re-exported at `shipper::git` (see `lib.rs`) so external
-//! consumers keep using the historical `shipper::git::*` public API.
+//! [`crate::git`] exposes these helpers to embedding applications as
+//! `shipper_core::git`.
 //!
 //! Split:
 //!
@@ -22,8 +21,7 @@ pub(crate) mod bin_override;
 pub(crate) mod cleanliness;
 pub(crate) mod context;
 
-// Public-to-crate API re-exports; reachable via `shipper::git::*` through the
-// façade module in `lib.rs`.
+// Also re-exported by crate::git.
 pub use cleanliness::{ensure_git_clean, is_git_clean};
 
 use crate::types::GitContext;
@@ -98,4 +96,82 @@ pub fn collect_git_context_at(repo_root: &Path) -> Option<GitContext> {
     }
 
     Some(context::get_git_context(repo_root))
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::{Command, Path};
+
+    // A hook can export its own index, object store and configuration.
+    // Fixture setup must never commit to that repository.
+    pub(super) fn fixture_git() -> Command {
+        let mut command = Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key
+                .as_encoded_bytes()
+                .get(..4)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"GIT_"))
+            {
+                command.env_remove(key);
+            }
+        }
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
+        command
+    }
+
+    pub(super) fn run_git(args: &[&str], cwd: &Path) {
+        let out = fixture_git()
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("git binary available in test environment");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if args.first() == Some(&"init") {
+            assert!(
+                cwd.join(".git").is_dir(),
+                "git init did not create a local repository"
+            );
+        }
+    }
+
+    pub(super) fn init_git_repo(dir: &Path) {
+        run_git(&["init"], dir);
+        run_git(&["config", "user.email", "test@example.com"], dir);
+        run_git(&["config", "user.name", "Test User"], dir);
+    }
+
+    pub(super) fn make_commit(dir: &Path, msg: &str) {
+        run_git(&["commit", "--allow-empty", "-m", msg], dir);
+    }
+
+    // A temporary directory can be inside a checkout. Stop discovery there
+    // before even a read like git status can refresh the outer index.
+    fn stop_discovery(dir: &Path) {
+        std::fs::write(dir.join(".git"), "gitdir: missing.git\n").expect("Git discovery boundary");
+    }
+
+    pub(super) fn non_repo_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        stop_discovery(dir.path());
+        dir
+    }
+
+    #[test]
+    fn non_repo_fixture_hides_an_enclosing_checkout() {
+        let outer = tempfile::tempdir().expect("parent");
+        init_git_repo(outer.path());
+        let nested = tempfile::tempdir_in(outer.path()).expect("nested");
+        assert!(super::context::is_git_repo(nested.path()));
+        stop_discovery(nested.path());
+        assert!(!super::context::is_git_repo(nested.path()));
+        assert!(super::context::is_git_clean(nested.path()).is_err());
+    }
 }

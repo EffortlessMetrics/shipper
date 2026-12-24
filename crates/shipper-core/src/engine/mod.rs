@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::cargo;
 use crate::ops::auth;
@@ -39,6 +39,7 @@ pub use crate::ops::process::interruption::PublishInterruption;
 
 mod cleanup;
 pub(crate) mod execute_package;
+mod notifications;
 mod preflight;
 mod publish;
 mod reconcile;
@@ -52,7 +53,7 @@ use crate::types::{
     AttemptEvidence, PackageReceipt, PublishRegime, ReadinessEvidence, ReconciliationOutcome,
 };
 pub use preflight::PreflightRunOptions;
-pub(crate) use publish::admission::verify_resume_advice_evidence;
+pub(crate) use publish::admission::{precheck_rehearsal_target, verify_resume_advice_evidence};
 pub(crate) use publish::bootstrap::validate_resume_target;
 #[cfg(test)]
 use test_readiness::verify_published;
@@ -98,6 +99,12 @@ pub fn validate_publish_cleanup_safety(state_dir: &Path) -> Result<()> {
 #[error("publish admission was refused")]
 pub(crate) struct PublishAdmissionError;
 
+/// The CLI can distinguish rehearsal refusal from registry connectivity
+/// and generic state conflicts without parsing provider diagnostics.
+#[derive(Debug, thiserror::Error)]
+#[error("required rehearsal evidence was not established")]
+pub(crate) struct RehearsalGateError;
+
 /// Initial resume precheck found neither state nor retained execution.
 /// State lost after that precheck is a conflict, never a first run.
 #[derive(Debug, thiserror::Error)]
@@ -113,6 +120,13 @@ pub fn require_supported_execution_encryption(enabled: bool) -> Result<()> {
         "encrypted execution evidence is not supported; preserve existing evidence and use a release workflow that meets your encryption requirements"
     );
     Ok(())
+}
+
+// Embedders can construct RuntimeOptions directly, bypassing file and CLI checks.
+fn validate_retry_options(opts: &RuntimeOptions) -> Result<()> {
+    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    crate::config::validate_jitter("retry.jitter", opts.retry_jitter)?;
+    crate::config::validate_jitter("readiness.jitter_factor", opts.readiness.jitter_factor)
 }
 
 /// Preserve admission identity across the separate CLI adapter without parsing prose.
@@ -259,9 +273,8 @@ pub trait Reporter {
     fn warn(&mut self, msg: &str);
     fn error(&mut self, msg: &str);
 
-    /// Reserve stderr for structured output. Detached webhook deliveries
-    /// cannot borrow this reporter, so they capture the choice at dispatch.
-    /// Delivery itself is unaffected.
+    /// Suppress webhook warnings for structured output. The run still
+    /// dispatches events and tries to save its delivery summary.
     fn suppress_webhook_warnings(&self) -> bool {
         false
     }
@@ -294,7 +307,7 @@ pub trait Reporter {
             pkg_version,
             message,
             reason,
-            humantime::format_duration(delay),
+            awhile::format_duration(delay),
             attempt.saturating_add(1),
             max_attempts,
         ));
@@ -391,7 +404,8 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 
 /// Run preflight verification checks before publishing.
 ///
-/// This is the backward-compatible read-only entry point for embedders.
+/// This entry point leaves the caller's plan unchanged. It can run Cargo,
+/// query the registry and write preflight evidence.
 /// Call [`run_preflight_in_place`] if you want preflight to stamp the detected
 /// [`crate::types::PublishRegime`] onto each `PlannedPackage` for a subsequent
 /// publish in the same process.
@@ -401,7 +415,7 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 /// - Registry reachability
 /// - Dry-run compilation verification
 /// - Version existence check (skip already-published versions)
-/// - Ownership verification (optional, based on policy)
+/// - Public owners query (optional, based on policy)
 ///
 /// # Arguments
 ///
@@ -418,13 +432,28 @@ fn test_registry_client(mut registry: Registry) -> Result<RegistryClient> {
 ///
 /// # Example
 ///
-/// ```ignore
-/// let ws = plan::build_plan(&spec)?;
-/// let opts = types::RuntimeOptions { /* ... */ };
-/// let mut reporter = MyReporter::default();
-/// let report = engine::run_preflight(&ws, &opts, &mut reporter)?;
-/// println!("Finishability: {:?}", report.finishability);
+/// ```no_run
+/// use shipper_core::engine::{Reporter, run_preflight};
+/// use shipper_core::types::{Finishability, PlannedWorkspace, PreflightReport, RuntimeOptions};
+///
+/// fn assess(
+///     workspace: &PlannedWorkspace,
+///     options: &RuntimeOptions,
+///     reporter: &mut dyn Reporter,
+/// ) -> Result<PreflightReport, Box<dyn std::error::Error>> {
+///     let report = run_preflight(workspace, options, reporter)?;
+///     match report.finishability {
+///         Finishability::Proven => println!("Preflight passed under the selected policy"),
+///         Finishability::NotProven => println!("Inspect skipped checks and missing evidence"),
+///         Finishability::Failed => println!("Resolve the reported blockers"),
+///     }
+///     Ok(report)
+/// }
 /// ```
+///
+/// Inspect the report even when the call returns `Ok`. A successful public
+/// owners query does not establish the caller's authority to publish.
+///
 /// With no retained execution, append to `events.jsonl`. Otherwise,
 /// keep this assessment in a session sidecar. Equivalent to
 /// `run_preflight_with_options(ws, opts, reporter, Default::default())`.
@@ -477,7 +506,7 @@ pub fn run_preflight_in_place_with_options(
     run_opts: PreflightRunOptions,
 ) -> Result<PreflightReport> {
     require_supported_execution_encryption(opts.encryption.enabled)?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     preflight::run(ws, opts, reporter, run_opts)
 }
 
@@ -544,7 +573,7 @@ pub fn run_publish_with_state(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<PublishRunOutcome> {
-    run_publish_with_state_requirement(ws, opts, reporter, false)
+    run_publish_with_state_requirement(ws, opts, reporter, false, init_registry_client)
 }
 
 fn run_publish_with_state_requirement(
@@ -552,9 +581,10 @@ fn run_publish_with_state_requirement(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
     require_existing_state: bool,
+    build_client: impl FnOnce(Registry, &Path, &RuntimeOptions) -> Result<RegistryClient>,
 ) -> Result<PublishRunOutcome> {
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     let state_dir = resolve_state_dir(&ws.workspace_root, &opts.state_dir);
     let require_existing_state =
         publish::admission::precheck(ws, opts, &state_dir, require_existing_state)?;
@@ -569,15 +599,76 @@ fn run_publish_with_state_requirement(
         mut event_log,
         state: mut st,
         run_started,
-    } = publish::bootstrap::prepare_publish_run(ws, opts, reporter, require_existing_state)?;
+    } = publish::bootstrap::prepare_publish_run(
+        ws,
+        opts,
+        reporter,
+        require_existing_state,
+        build_client,
+    )?;
 
-    let suppress_webhook_warnings = reporter.suppress_webhook_warnings();
-    publish::notify_publish_started(ws, opts, suppress_webhook_warnings);
+    let notifications = notifications::Run::start(&opts.webhook, &ws.plan.plan_id, &state_dir);
+    notifications.execute(_lock, reporter, |reporter, sender| {
+        publish::notify_publish_started(ws, sender);
+        // Check for parallel mode
+        if opts.parallel.enabled {
+            let parallel_receipts =
+                match crate::engine::parallel::run_publish_parallel_without_start(
+                    ws,
+                    opts,
+                    &mut st,
+                    &state_dir,
+                    reg.as_ref(),
+                    reporter,
+                    sender,
+                ) {
+                    Ok(receipts) => receipts,
+                    Err(error) => {
+                        return Err(publish::finalize::record_recoverable_stop(
+                            error,
+                            &state_dir,
+                            &events_path,
+                            &mut event_log,
+                            &st,
+                            reporter,
+                        )?);
+                    }
+                };
 
-    // Check for parallel mode
-    if opts.parallel.enabled {
-        let parallel_receipts = match crate::engine::parallel::run_publish_parallel_without_start(
-            ws, opts, &mut st, &state_dir, &reg, reporter,
+            publish::finalize::record_consistency_drift(
+                &events_path,
+                &st,
+                &mut event_log,
+                reporter,
+            );
+            crate::ops::process::interruption::check()?;
+            let receipt = publish::finalize::finish_parallel_run(
+                ws,
+                opts,
+                &state_dir,
+                &events_path,
+                &mut event_log,
+                &st,
+                parallel_receipts,
+                run_started,
+                git_context,
+                environment,
+                auth_evidence,
+                sender,
+            )?;
+            return Ok(PublishRunOutcome { receipt, state: st });
+        }
+
+        let receipts = match execute_package::run_sequential_scheduler(
+            ws,
+            opts,
+            &mut st,
+            &state_dir,
+            reg.as_ref(),
+            &mut event_log,
+            &events_path,
+            reporter,
+            sender,
         ) {
             Ok(receipts) => receipts,
             Err(error) => {
@@ -591,65 +682,24 @@ fn run_publish_with_state_requirement(
                 )?);
             }
         };
-
         publish::finalize::record_consistency_drift(&events_path, &st, &mut event_log, reporter);
         crate::ops::process::interruption::check()?;
-        let receipt = publish::finalize::finish_parallel_run(
+        let receipt = publish::finalize::finish_sequential_run(
             ws,
             opts,
             &state_dir,
             &events_path,
             &mut event_log,
             &st,
-            parallel_receipts,
+            receipts,
             run_started,
             git_context,
             environment,
             auth_evidence,
-            suppress_webhook_warnings,
+            sender,
         )?;
-        return Ok(PublishRunOutcome { receipt, state: st });
-    }
-
-    let receipts = match execute_package::run_sequential_scheduler(
-        ws,
-        opts,
-        &mut st,
-        &state_dir,
-        &reg,
-        &mut event_log,
-        &events_path,
-        reporter,
-    ) {
-        Ok(receipts) => receipts,
-        Err(error) => {
-            return Err(publish::finalize::record_recoverable_stop(
-                error,
-                &state_dir,
-                &events_path,
-                &mut event_log,
-                &st,
-                reporter,
-            )?);
-        }
-    };
-    publish::finalize::record_consistency_drift(&events_path, &st, &mut event_log, reporter);
-    crate::ops::process::interruption::check()?;
-    let receipt = publish::finalize::finish_sequential_run(
-        ws,
-        opts,
-        &state_dir,
-        &events_path,
-        &mut event_log,
-        &st,
-        receipts,
-        run_started,
-        git_context,
-        environment,
-        auth_evidence,
-        suppress_webhook_warnings,
-    )?;
-    Ok(PublishRunOutcome { receipt, state: st })
+        Ok(PublishRunOutcome { receipt, state: st })
+    })
 }
 
 /// Resume a previously interrupted publish operation.
@@ -657,8 +707,8 @@ fn run_publish_with_state_requirement(
 /// This function loads existing state from the state directory and continues
 /// publishing from where it left off. It handles:
 /// - Packages that were never attempted (Pending)
-/// - Packages that failed and should be retried
-/// - Packages that were uploaded but not verified (Uploaded)
+/// - Failed packages eligible for retry within the remaining budget
+/// - Uploaded packages that still need verification (Uploaded)
 /// - Already-successful packages (Published/Skipped) - skipped automatically
 ///
 /// # Arguments
@@ -669,7 +719,9 @@ fn run_publish_with_state_requirement(
 ///
 /// # Returns
 ///
-/// Returns a [`Receipt`] similar to [`run_publish`].
+/// Returns a [`Receipt`] similar to [`run_publish`]. Its package list can
+/// cover only part of the plan. Use [`run_resume_with_state`] for the
+/// full-plan state verified with this receipt.
 ///
 /// # Error Handling
 ///
@@ -681,12 +733,23 @@ fn run_publish_with_state_requirement(
 ///
 /// # Example
 ///
-/// ```ignore
-/// let mut ws = plan::build_plan(&spec)?;
-/// let opts = types::RuntimeOptions { /* ... */ };
-/// let mut reporter = MyReporter::default();
-/// let receipt = engine::run_resume(&ws, &opts, &mut reporter)?;
-/// println!("Published {} packages", receipt.packages.len());
+/// Resume can upload packages. Supply the original target, package selection
+/// and state directory after checking the retained evidence.
+///
+/// ```no_run
+/// use shipper_core::engine::{Reporter, run_resume};
+/// use shipper_core::types::{PlannedWorkspace, Receipt, RuntimeOptions};
+///
+/// fn resume(
+///     workspace: &PlannedWorkspace,
+///     options: &RuntimeOptions,
+///     reporter: &mut dyn Reporter,
+/// ) -> Result<Receipt, Box<dyn std::error::Error>> {
+///     let receipt = run_resume(workspace, options, reporter)?;
+///     println!("Execution result: {:?}", receipt.execution_result);
+///     println!("Packages in this receipt: {}", receipt.packages.len());
+///     Ok(receipt)
+/// }
 /// ```
 pub fn run_resume(
     ws: &PlannedWorkspace,
@@ -702,7 +765,7 @@ pub fn run_resume_with_state(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<PublishRunOutcome> {
-    run_publish_with_state_requirement(ws, opts, reporter, true)
+    run_publish_with_state_requirement(ws, opts, reporter, true, init_registry_client)
 }
 
 fn reject_exhausted_resume_retry_ceiling(
@@ -762,11 +825,9 @@ fn reject_exhausted_resume_retry_ceiling(
     Ok(())
 }
 
-/// Outcome of a rehearsal run. Sufficient for callers (CLI, future hard gate)
-/// to decide whether live dispatch is authorized without re-reading events.
-///
-/// #97 PR 2. The hard gate (#97 PR 3) will bind this outcome to a `plan_id`
-/// so "rehearsal passed" can't be claimed for a different workspace state.
+/// Outcome of a rehearsal against an alternate registry. Install checks
+/// are separate from the package counts. Live publication checks the
+/// retained evidence for its own plan under the state reservation.
 #[derive(Debug, Clone)]
 pub struct RehearsalOutcome {
     pub passed: bool,
@@ -776,39 +837,35 @@ pub struct RehearsalOutcome {
     pub summary: String,
 }
 
-/// Run a rehearsal publish against an alternate registry (#97 PR 2).
+/// Upload packages sequentially to the selected non-live registry.
 ///
-/// Phase-2 preflight: publish every crate in the plan to a non-live
-/// registry, verify each is visible on that registry, and emit a
-/// `RehearsalComplete` event summarizing the outcome.
+/// Resolve the configured target and any requested install package before
+/// the first upload. Each successful upload gets a visibility check. An
+/// optional Cargo install runs only after all packages are visible.
+/// The install check requires an executable in a fresh install root.
+/// This API has no Cargo target metadata and cannot match a binary name
+/// or reject a library-only selection before staging uploads.
 ///
-/// **Contract**:
-/// - Reads `opts.rehearsal_registry` (set via `--rehearsal-registry` or
-///   `[rehearsal]` config). Must resolve to a [`Registry`] entry in
-///   `opts.registries`; bails clean otherwise.
-/// - Refuses to rehearse against the live target (`ws.plan.registry`).
-///   Rehearsal and live must be different registries.
-/// - Runs sequentially (no parallel yet); stops at the first failure.
-/// - Does NOT touch `state.json`. Rehearsal is a pre-publish proof, not
-///   an execution; it only appends to `events.jsonl` so auditors can
-///   replay the rehearsal from the event log.
-/// - Post-publish visibility check uses the SAME readiness mechanism as
-///   live publish (`reg.version_exists`). A rehearsal artifact that's
-///   not visible within the readiness window fails the rehearsal.
-///
-/// **Not in this PR**:
-/// - Hard gate wiring into `run_publish` (PR 3).
-/// - Install/smoke check against the rehearsal registry (PR 3 or 4).
-/// - Parallel rehearsal (not planned; rehearsal is infrequent and
-///   correctness > speed).
+/// This writes `events.jsonl` and a final `rehearsal.json`, leaving the
+/// publish projection alone. A failure may follow a real staging upload.
+/// Inspect the journal and registry before taking further action.
 pub fn run_rehearsal(
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
 ) -> Result<RehearsalOutcome> {
+    run_rehearsal_with_metadata(ws, opts, reporter, None)
+}
+
+pub(crate) fn run_rehearsal_with_metadata(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    reporter: &mut dyn Reporter,
+    metadata: Option<&cargo_metadata::Metadata>,
+) -> Result<RehearsalOutcome> {
     require_supported_execution_encryption(opts.encryption.enabled)?;
     crate::ops::process::interruption::check()?;
-    crate::config::validate_per_error_config(&opts.retry_per_error)?;
+    validate_retry_options(opts)?;
     let rehearsal_name = opts
         .rehearsal_registry
         .as_ref()
@@ -823,7 +880,7 @@ pub fn run_rehearsal(
     if opts.rehearsal_skip {
         reporter.warn(&format!(
             "--skip-rehearsal set; rehearsal against '{rehearsal_name}' was requested but will not run. \
-             Once #97 PR 3 lands, live dispatch will refuse without a prior passing rehearsal."
+             No new rehearsal receipt will be written."
         ));
         return Ok(RehearsalOutcome {
             passed: false,
@@ -858,16 +915,22 @@ pub fn run_rehearsal(
         .context("invalid rehearsal registry identity")?;
     rehearsal_identity.ensure_rehearsal_isolated_from(&live_identity)?;
 
+    let smoke_package = opts.rehearsal_smoke_install.as_ref().map(|name| {
+        ws.plan.packages.iter().find(|p| &p.name == name).with_context(|| {
+            format!("smoke-install target '{name}' is not in the rehearsal plan. Check the selected packages with `shipper plan` before uploading")
+        })
+    }).transpose()?;
+    let expected_binaries = metadata
+        .zip(smoke_package)
+        .map(|(metadata, package)| rehearsal::smoke_binaries(metadata, package))
+        .transpose()?;
     let workspace_root = &ws.workspace_root;
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
     validate_publish_cleanup_safety(&state_dir)?;
     let reservation = publish::admission::reserve_rehearsal(ws, opts, &state_dir)?;
     // A fixed child of the evidence directory could be another registry's
     // state. Obtain a fresh Cargo root before claiming a lock or uploading.
-    let smoke_install = opts
-        .rehearsal_smoke_install
-        .as_ref()
-        .and_then(|name| ws.plan.packages.iter().find(|p| &p.name == name))
+    let smoke_install = smoke_package
         .map(|package| tempfile::tempdir().map(|root| (package, root)))
         .transpose()
         .context("cannot prepare a temporary rehearsal smoke-install directory")?;
@@ -879,18 +942,19 @@ pub fn run_rehearsal(
         .context(PublishAdmissionError)?;
     std::fs::create_dir_all(&state_dir)
         .with_context(|| format!("failed to create state dir {}", state_dir.display()))?;
+    crate::state::rehearsal::archive_previous(&state_dir)?;
     let events_path = events::events_path(&state_dir);
     let mut event_log = events::EventLog::new();
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
 
     reporter.info(&format!(
-        "rehearsal starting â€” {} packages against '{}'",
+        "rehearsal starting for {} packages against '{}'",
         ws.plan.packages.len(),
         rehearsal_name
     ));
 
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: started_at,
         event_type: EventType::RehearsalStarted {
             registry: rehearsal_name.clone(),
             plan_id: ws.plan.plan_id.clone(),
@@ -904,7 +968,7 @@ pub fn run_rehearsal(
     let rehearsal_client =
         init_registry_client(rehearsal_reg.clone(), &state_dir, &rehearsal_opts)?;
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::RegistryPolicyApplied {
             evidence: rehearsal_client.policy_evidence(),
         },
@@ -914,14 +978,16 @@ pub fn run_rehearsal(
     event_log.clear();
 
     let mut packages_published: usize = 0;
+    let mut packages_attempted: usize = 0;
     let mut first_failure: Option<String> = None;
 
     for p in &ws.plan.packages {
         crate::ops::process::interruption::check()?;
         let pkg_label = format!("{}@{}", p.name, p.version);
-        reporter.info(&format!("rehearsing {pkg_label} â†’ {rehearsal_name}"));
+        reporter.info(&format!("rehearsing {pkg_label} on {rehearsal_name}"));
         let start = Instant::now();
 
+        packages_attempted += 1;
         let captured = cargo::cargo_publish_with_capture(
             workspace_root,
             &p.name,
@@ -943,7 +1009,7 @@ pub fn run_rehearsal(
         }
         if captured.interrupted || crate::ops::process::interruption::requested() {
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -979,7 +1045,7 @@ pub fn run_rehearsal(
                 out.stderr_tail
             ));
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -1001,11 +1067,11 @@ pub fn run_rehearsal(
         // `version_exists` â€” same mechanism live publish trusts.
         if !rehearsal_client.version_exists(&p.name, &p.version)? {
             let msg = format!(
-                "rehearsal: cargo publish succeeded but {pkg_label} is not visible on '{rehearsal_name}'"
+                "Cargo publish succeeded but {pkg_label} is not visible on '{rehearsal_name}'. Check staging before retrying"
             );
             reporter.error(&msg);
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::RehearsalPackageFailed {
                     name: p.name.clone(),
                     version: p.version.clone(),
@@ -1022,7 +1088,7 @@ pub fn run_rehearsal(
 
         let duration_ms = start.elapsed().as_millis();
         event_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::RehearsalPackagePublished {
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -1035,99 +1101,93 @@ pub fn run_rehearsal(
         packages_published += 1;
     }
 
-    // #97 PR 4 â€” smoke-install. Opt-in. Runs only if:
-    //   (a) all packages in the plan were published successfully AND
-    //   (b) the operator named a crate via --smoke-install / config.
-    // The named crate must be in the plan; resolves its planned version
-    // to pass through to `cargo install`.
+    // Installation is a separate check, never an extra package attempt.
     if first_failure.is_none()
-        && let Some(ref smoke_name) = opts.rehearsal_smoke_install
+        && let Some((smoke_pkg, install_root)) = smoke_install
     {
-        match smoke_install {
-            Some((smoke_pkg, install_root)) => {
-                reporter.info(&format!(
-                    "smoke-install: {smoke_name}@{} from '{rehearsal_name}'",
-                    smoke_pkg.version
-                ));
+        let smoke_name = &smoke_pkg.name;
+        reporter.info(&format!(
+            "smoke-install: {smoke_name}@{} from '{rehearsal_name}'",
+            smoke_pkg.version
+        ));
 
-                event_log.record(PublishEvent {
-                    timestamp: Utc::now(),
-                    event_type: EventType::RehearsalSmokeCheckStarted {
-                        name: smoke_pkg.name.clone(),
-                        version: smoke_pkg.version.clone(),
-                        registry: rehearsal_name.clone(),
-                    },
-                    package: format!("{smoke_name}@{}", smoke_pkg.version),
-                });
-                event_log.write_to_file(&events_path)?;
-                event_log.clear();
+        event_log.record(PublishEvent {
+            timestamp: Timestamp::now(),
+            event_type: EventType::RehearsalSmokeCheckStarted {
+                name: smoke_pkg.name.clone(),
+                version: smoke_pkg.version.clone(),
+                registry: rehearsal_name.clone(),
+            },
+            package: format!("{smoke_name}@{}", smoke_pkg.version),
+        });
+        event_log.write_to_file(&events_path)?;
+        event_log.clear();
 
-                let smoke_start = Instant::now();
-                let out = cargo::cargo_install_smoke(
-                    workspace_root,
-                    &smoke_pkg.name,
-                    &smoke_pkg.version,
-                    &rehearsal_reg.name,
-                    install_root.path(),
-                    opts.output_lines,
-                    None,
-                )?;
+        let smoke_start = Instant::now();
+        let out = cargo::cargo_install_smoke(
+            workspace_root,
+            &smoke_pkg.name,
+            &smoke_pkg.version,
+            &rehearsal_reg.name,
+            install_root.path(),
+            opts.output_lines,
+            None,
+        )?;
 
-                if out.exit_code == 0 {
-                    let duration_ms = smoke_start.elapsed().as_millis();
-                    event_log.record(PublishEvent {
-                        timestamp: Utc::now(),
-                        event_type: EventType::RehearsalSmokeCheckSucceeded {
-                            name: smoke_pkg.name.clone(),
-                            version: smoke_pkg.version.clone(),
-                            duration_ms,
-                        },
-                        package: format!("{smoke_name}@{}", smoke_pkg.version),
-                    });
-                    reporter.info(&format!(
-                        "smoke-install OK for {smoke_name}@{}",
-                        smoke_pkg.version
-                    ));
-                } else {
-                    let msg = format!(
-                        "cargo install exited {} for {smoke_name}@{}. stderr tail:\n{}",
-                        out.exit_code, smoke_pkg.version, out.stderr_tail
-                    );
-                    reporter.error(&msg);
-                    event_log.record(PublishEvent {
-                        timestamp: Utc::now(),
-                        event_type: EventType::RehearsalSmokeCheckFailed {
-                            name: smoke_pkg.name.clone(),
-                            version: smoke_pkg.version.clone(),
-                            message: msg.clone(),
-                        },
-                        package: format!("{smoke_name}@{}", smoke_pkg.version),
-                    });
-                    first_failure = Some(format!(
-                        "smoke-install of {smoke_name}@{} failed: cargo exit {}",
-                        smoke_pkg.version, out.exit_code
-                    ));
-                }
-                event_log.write_to_file(&events_path)?;
-                event_log.clear();
-            }
-            None => {
-                // Operator named a crate that isn't in the plan. Warn,
-                // don't fail â€” their intent is clear but the workspace
-                // shape disagrees, and failing the whole rehearsal over
-                // a typo would be overkill.
-                reporter.warn(&format!(
-                    "smoke-install target '{smoke_name}' is not in the rehearsal plan; skipping. \
-                     Available crates: {}",
-                    ws.plan
-                        .packages
-                        .iter()
-                        .map(|p| p.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            }
+        let failure = if out.exit_code != 0 {
+            Some((
+                format!("cargo exit {}", out.exit_code),
+                format!(
+                    "cargo install exited {} for {smoke_name}@{}. stderr tail:\n{}",
+                    out.exit_code, smoke_pkg.version, out.stderr_tail
+                ),
+            ))
+        } else {
+            rehearsal::verify_smoke_install(install_root.path(), expected_binaries.as_deref())
+                .err()
+                .map(|reason| {
+                    (
+                        reason.to_string(),
+                        format!(
+                            "cargo install exited 0 for {smoke_name}@{}, but {reason:#}",
+                            smoke_pkg.version
+                        ),
+                    )
+                })
+        };
+        if let Some((reason, message)) = failure {
+            reporter.error(&message);
+            event_log.record(PublishEvent {
+                timestamp: Timestamp::now(),
+                event_type: EventType::RehearsalSmokeCheckFailed {
+                    name: smoke_pkg.name.clone(),
+                    version: smoke_pkg.version.clone(),
+                    message,
+                },
+                package: format!("{smoke_name}@{}", smoke_pkg.version),
+            });
+            first_failure = Some(format!(
+                "smoke-install of {smoke_name}@{} failed: {reason}",
+                smoke_pkg.version
+            ));
+        } else {
+            let duration_ms = smoke_start.elapsed().as_millis();
+            event_log.record(PublishEvent {
+                timestamp: Timestamp::now(),
+                event_type: EventType::RehearsalSmokeCheckSucceeded {
+                    name: smoke_pkg.name.clone(),
+                    version: smoke_pkg.version.clone(),
+                    duration_ms,
+                },
+                package: format!("{smoke_name}@{}", smoke_pkg.version),
+            });
+            reporter.info(&format!(
+                "smoke-install OK for {smoke_name}@{}",
+                smoke_pkg.version
+            ));
         }
+        event_log.write_to_file(&events_path)?;
+        event_log.clear();
     }
 
     let passed = first_failure.is_none();
@@ -1135,14 +1195,13 @@ pub fn run_rehearsal(
         format!("rehearsed {packages_published} packages against '{rehearsal_name}' successfully")
     } else {
         format!(
-            "rehearsal stopped at {}/{}: {}",
-            packages_published + 1,
+            "{packages_attempted}/{} packages attempted, {packages_published} confirmed visible. {}",
             ws.plan.packages.len(),
             first_failure.as_deref().unwrap_or("")
         )
     };
 
-    let completed_at = Utc::now();
+    let completed_at = Timestamp::now();
     event_log.record(PublishEvent {
         timestamp: completed_at,
         event_type: EventType::RehearsalComplete {
@@ -1155,13 +1214,9 @@ pub fn run_rehearsal(
     });
     event_log.write_to_file(&events_path)?;
 
-    // Persist the sidecar receipt so the hard gate in `run_publish`
-    // can consult it without parsing events.jsonl. Best-effort â€” a
-    // write failure here doesn't invalidate the events log, which is
-    // the authoritative source; the gate will just act as if no
-    // rehearsal happened and block, which is the safe default.
-    let packages_attempted = packages_published + if passed { 0 } else { 1 };
-    if let Err(err) = crate::state::rehearsal::save_rehearsal(
+    // The journal was committed first. A missing receipt must fail the
+    // command even when the staging uploads themselves succeeded.
+    crate::state::rehearsal::save_rehearsal(
         &state_dir,
         &crate::state::rehearsal::RehearsalReceipt {
             schema_version: crate::state::rehearsal::CURRENT_REHEARSAL_VERSION.to_string(),
@@ -1174,13 +1229,10 @@ pub fn run_rehearsal(
             started_at,
             completed_at,
         },
-    ) {
-        reporter.warn(&format!(
-            "rehearsal outcome event was written, but sidecar receipt could not be persisted: {err:#}. \
-             The hard gate may not recognize this rehearsal â€” check {}.",
-            crate::state::rehearsal::rehearsal_path(&state_dir).display()
-        ));
-    }
+    ).with_context(|| format!(
+        "rehearsal result recorded in {} but the receipt could not be saved. Preserve the journal and verify staging uploads before acting",
+        events_path.display()
+    ))?;
 
     if passed {
         reporter.info(&summary);
@@ -1207,7 +1259,7 @@ pub(crate) fn init_state(ws: &PlannedWorkspace, state_dir: &Path) -> Result<Exec
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -1216,8 +1268,8 @@ pub(crate) fn init_state(ws: &PlannedWorkspace, state_dir: &Path) -> Result<Exec
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -1250,7 +1302,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serial_test::serial;
     use tempfile::tempdir;
     use tiny_http::{Header, Response, Server, StatusCode};
@@ -1328,7 +1380,14 @@ mod tests {
         {
             fs::write(
                 bin_dir.join("cargo.cmd"),
-                "@echo off\r\nif not \"%SHIPPER_CARGO_ARGS_LOG%\"==\"\" echo %*>>\"%SHIPPER_CARGO_ARGS_LOG%\"\r\nif not \"%SHIPPER_CARGO_STDOUT%\"==\"\" echo %SHIPPER_CARGO_STDOUT%\r\nif not \"%SHIPPER_CARGO_STDERR%\"==\"\" echo %SHIPPER_CARGO_STDERR% 1>&2\r\nif \"%SHIPPER_CARGO_EXIT%\"==\"\" (exit /b 0) else (exit /b %SHIPPER_CARGO_EXIT%)\r\n",
+                "@echo off\r\nif not \"%SHIPPER_CARGO_ARGS_LOG%\"==\"\" echo %*>>\"%SHIPPER_CARGO_ARGS_LOG%\"\r\n\
+if \"%~1\"==\"install\" (\r\n\
+  if defined SHIPPER_SKIP_INSTALL_FILE exit /b 0\r\n\
+  if not \"%~4\"==\"--root\" exit /b 90\r\n\
+  mkdir \"%~5\\bin\" || exit /b 91\r\n\
+  echo fixture>\"%~5\\bin\\demo.exe\"\r\n\
+)\r\n\
+if not \"%SHIPPER_CARGO_STDOUT%\"==\"\" echo %SHIPPER_CARGO_STDOUT%\r\nif not \"%SHIPPER_CARGO_STDERR%\"==\"\" echo %SHIPPER_CARGO_STDERR% 1>&2\r\nif \"%SHIPPER_CARGO_EXIT%\"==\"\" (exit /b 0) else (exit /b %SHIPPER_CARGO_EXIT%)\r\n",
             )
             .expect("write fake cargo");
         }
@@ -1340,7 +1399,13 @@ mod tests {
             let path = bin_dir.join("cargo");
             fs::write(
                 &path,
-                "#!/usr/bin/env sh\nif [ -n \"$SHIPPER_CARGO_ARGS_LOG\" ]; then\n  echo \"$*\" >>\"$SHIPPER_CARGO_ARGS_LOG\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDERR\" ]; then\n  echo \"$SHIPPER_CARGO_STDERR\" >&2\nfi\nexit \"${SHIPPER_CARGO_EXIT:-0}\"\n",
+                "#!/usr/bin/env sh\nif [ -n \"$SHIPPER_CARGO_ARGS_LOG\" ]; then\n  echo \"$*\" >>\"$SHIPPER_CARGO_ARGS_LOG\"\nfi\n\
+if [ \"$1\" = install ]; then\n\
+  if [ -n \"$SHIPPER_SKIP_INSTALL_FILE\" ]; then exit 0; fi\n\
+  [ \"$4\" = --root ] || exit 90\n\
+  mkdir \"$5/bin\" && echo fixture > \"$5/bin/demo\" && chmod +x \"$5/bin/demo\" || exit 91\n\
+fi\n\
+if [ -n \"$SHIPPER_CARGO_STDOUT\" ]; then\n  echo \"$SHIPPER_CARGO_STDOUT\"\nfi\nif [ -n \"$SHIPPER_CARGO_STDERR\" ]; then\n  echo \"$SHIPPER_CARGO_STDERR\" >&2\nfi\nexit \"${SHIPPER_CARGO_EXIT:-0}\"\n",
             )
             .expect("write fake cargo");
             let mut perms = fs::metadata(&path).expect("meta").permissions();
@@ -1430,7 +1495,7 @@ mod tests {
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-demo".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     api_base: api_base.clone(),
@@ -2986,15 +3051,15 @@ mod tests {
                     version: "0.1.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let seeded = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -3073,15 +3138,15 @@ mod tests {
                         class: ErrorClass::Ambiguous,
                         message: "prior run: publish outcome ambiguous".to_string(),
                     },
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let seeded = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -4002,8 +4067,8 @@ mod tests {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages: BTreeMap::from([(
                         "alpha@1.0.0".to_string(),
@@ -4012,7 +4077,7 @@ mod tests {
                             version: "1.0.0".to_string(),
                             attempts: 1,
                             state: PackageState::Published,
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     )]),
                 },
@@ -4143,8 +4208,8 @@ mod tests {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages: BTreeMap::new(),
             };
@@ -4623,15 +4688,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4657,15 +4722,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4718,14 +4783,14 @@ mod tests {
                 class: ErrorClass::Retryable,
                 message: "registry confirmed NotPublished".to_string(),
             },
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         };
         let mut state = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::from([
                 ("alpha@0.1.0".to_string(), failed("alpha", 1)),
@@ -4829,15 +4894,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -4914,7 +4979,7 @@ mod tests {
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -4945,7 +5010,7 @@ mod tests {
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -4971,7 +5036,7 @@ mod tests {
                 dry_run_status: crate::types::PreflightCheckStatus::Passed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -4997,7 +5062,7 @@ mod tests {
                 dry_run_status: crate::types::PreflightCheckStatus::Failed,
                 dry_run_output: None,
             }],
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         };
@@ -5619,6 +5684,28 @@ mod tests {
         );
     }
 
+    fn uploaded_resume_opts() -> RuntimeOptions {
+        let mut opts = default_opts(PathBuf::from(".shipper"));
+        // Allow both scripted replies to arrive even on a busy runner.
+        opts.readiness.max_total_wait = Duration::from_secs(10);
+        opts
+    }
+
+    fn assert_uploaded_resume(checks: &[ReadinessEvidence], args_log: &Path) {
+        let calls = fs::read_to_string(args_log).expect("read mock Cargo calls");
+        assert!(
+            !calls.contains("publish"),
+            "unexpected Cargo publish on resume from Uploaded: {calls}"
+        );
+        assert_eq!(
+            checks
+                .iter()
+                .map(|e| (e.attempt, e.visible))
+                .collect::<Vec<_>>(),
+            [(1, false), (2, true)]
+        );
+    }
+
     #[test]
     #[serial]
     fn resume_from_uploaded_skips_cargo_publish_and_reaches_published() {
@@ -5626,6 +5713,7 @@ mod tests {
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let args_log = td.path().join("cargo_args.txt");
+        fs::write(&args_log, "").expect("initialize mock Cargo log");
         let mut env_vars = fake_program_env_vars(&bin);
         env_vars.extend([
             ("SHIPPER_CARGO_EXIT", Some("0".to_string())),
@@ -5635,7 +5723,7 @@ mod tests {
             ),
         ]);
         temp_env::with_vars(env_vars, || {
-            // First request (early check) returns 404, second (readiness) returns 200
+            // An accepted upload is missing on the first poll and visible on the second.
             let server = spawn_registry_server(
                 std::collections::BTreeMap::from([(
                     "/api/v1/crates/demo/0.1.0".to_string(),
@@ -5656,21 +5744,21 @@ mod tests {
                     version: "0.1.0".to_string(),
                     attempts: 1,
                     state: PackageState::Uploaded,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let st = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
             state::save_state(&state_dir, &st).expect("save");
 
-            let opts = default_opts(PathBuf::from(".shipper"));
+            let opts = uploaded_resume_opts();
             let mut reporter = CollectingReporter::default();
             let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
 
@@ -5681,17 +5769,7 @@ mod tests {
                 "expected Published, got {:?}",
                 receipt.packages[0].state
             );
-
-            // Cargo publish should NOT have been invoked
-            // (args_log should not exist or be empty â€” no cargo publish calls)
-            let cargo_invoked = args_log.exists()
-                && fs::read_to_string(&args_log)
-                    .unwrap_or_default()
-                    .contains("publish");
-            assert!(
-                !cargo_invoked,
-                "cargo publish should not have been invoked on resume from Uploaded"
-            );
+            assert_uploaded_resume(&receipt.packages[0].evidence.readiness_checks, &args_log);
 
             // Verify reporter got the resume message
             assert!(
@@ -6543,15 +6621,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -6670,15 +6748,15 @@ mod tests {
                     version: "1.0.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
             let st = ExecutionState {
                 state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                 plan_id: ws.plan.plan_id.clone(),
                 registry: ws.plan.registry.clone(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages,
             };
@@ -6809,16 +6887,16 @@ mod tests {
                 api_base: "https://crates.io".to_string(),
                 index_base: None,
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             packages: vec![
                 PackageReceipt {
                     name: "alpha".to_string(),
                     version: "1.0.0".to_string(),
                     attempts: 1,
                     state: PackageState::Published,
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: 1234,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![AttemptEvidence {
@@ -6827,13 +6905,13 @@ mod tests {
                             exit_code: 0,
                             stdout_tail: "Uploading alpha".to_string(),
                             stderr_tail: String::new(),
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             duration: Duration::from_millis(500),
                         }],
                         readiness_checks: vec![ReadinessEvidence {
                             attempt: 1,
                             visible: true,
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             delay_before: Duration::from_millis(100),
                         }],
                     },
@@ -6848,8 +6926,8 @@ mod tests {
                     state: PackageState::Skipped {
                         reason: "already published".to_string(),
                     },
-                    started_at: Utc::now(),
-                    finished_at: Utc::now(),
+                    started_at: Timestamp::now(),
+                    finished_at: Timestamp::now(),
                     duration_ms: 10,
                     evidence: crate::types::PackageEvidence {
                         attempts: vec![],
@@ -6894,7 +6972,7 @@ mod tests {
                     class: ErrorClass::Retryable,
                     message: "timeout".to_string(),
                 },
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
@@ -6905,8 +6983,8 @@ mod tests {
                 api_base: "https://crates.io".to_string(),
                 index_base: None,
             },
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -7368,7 +7446,7 @@ mod tests {
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-sm-test".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     index_base: Some(api_base.clone()),
@@ -7691,7 +7769,7 @@ mod tests {
                         version: "1.0.0".to_string(),
                         attempts: 1,
                         state: PackageState::Uploaded,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let reg = test_registry_client(ws.plan.registry.clone()).expect("registry");
@@ -7704,10 +7782,11 @@ mod tests {
                     &opts,
                     &mut st,
                     &state_dir,
-                    &reg,
+                    Some(&reg),
                     &mut event_log,
                     &events_path,
                     &mut reporter,
+                    &Default::default(),
                 );
                 let err = result.expect_err("scheduler should fail");
                 let persisted = state::load_state(&state_dir)
@@ -7792,7 +7871,7 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let reg = test_registry_client(ws.plan.registry.clone()).expect("registry");
@@ -7805,10 +7884,11 @@ mod tests {
             &opts,
             &mut st,
             &state_dir,
-            &reg,
+            Some(&reg),
             &mut event_log,
             &events_path,
             &mut reporter,
+            &Default::default(),
         );
         let err = result.expect_err("skip event write should fail");
         assert!(
@@ -7872,7 +7952,7 @@ mod tests {
                         version: "1.0.0".to_string(),
                         attempts: 1,
                         state: PackageState::Published,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 packages.insert(
@@ -7882,15 +7962,15 @@ mod tests {
                         version: "2.0.0".to_string(),
                         attempts: 0,
                         state: PackageState::Pending,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -7955,15 +8035,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "completely-different-plan".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -8228,6 +8308,7 @@ mod tests {
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let args_log = td.path().join("cargo_args.txt");
+        fs::write(&args_log, "").expect("initialize mock Cargo log");
         with_test_env(
             &bin,
             vec![
@@ -8257,25 +8338,26 @@ mod tests {
                         version: "0.1.0".to_string(),
                         attempts: 1,
                         state: PackageState::Uploaded,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
                     state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
                     plan_id: ws.plan.plan_id.clone(),
                     registry: ws.plan.registry.clone(),
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
                 state::save_state(&state_dir, &st).expect("save");
 
-                let opts = default_opts(PathBuf::from(".shipper"));
+                let opts = uploaded_resume_opts();
                 let mut reporter = CollectingReporter::default();
                 let receipt = run_publish(&ws, &opts, &mut reporter).expect("publish");
 
                 assert!(matches!(receipt.packages[0].state, PackageState::Published));
+                assert_uploaded_resume(&receipt.packages[0].evidence.readiness_checks, &args_log);
                 assert!(
                     reporter
                         .infos
@@ -8283,15 +8365,6 @@ mod tests {
                         .any(|i| i.contains("resuming from uploaded"))
                 );
 
-                // cargo publish should NOT have been called
-                let cargo_called = args_log.exists()
-                    && fs::read_to_string(&args_log)
-                        .unwrap_or_default()
-                        .contains("publish");
-                assert!(
-                    !cargo_called,
-                    "cargo publish should not run on resume from Uploaded"
-                );
                 server.join();
             },
         );
@@ -8527,15 +8600,15 @@ mod tests {
                 version: "0.1.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let st = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "old-plan-id".to_string(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         };
@@ -8836,7 +8909,7 @@ mod tests {
                         version: "1.0.0".to_string(),
                         attempts,
                         state,
-                        last_updated_at: Utc::now(),
+                        last_updated_at: Timestamp::now(),
                     },
                 );
                 let st = ExecutionState {
@@ -8847,8 +8920,8 @@ mod tests {
                         api_base: "https://crates.io".to_string(),
                         index_base: None,
                     },
-                    created_at: Utc::now(),
-                    updated_at: Utc::now(),
+                    created_at: Timestamp::now(),
+                    updated_at: Timestamp::now(),
                     attempt_history: Vec::new(),
                     packages,
                 };
@@ -9203,8 +9276,8 @@ mod tests {
             } else {
                 "rehearsal failed".into()
             },
-            started_at: Utc::now(),
-            completed_at: Utc::now(),
+            started_at: Timestamp::now(),
+            completed_at: Timestamp::now(),
         };
         crate::state::rehearsal::save_rehearsal(state_dir, &receipt).expect("write");
         receipt
@@ -9217,7 +9290,14 @@ mod tests {
         let opts = default_opts(PathBuf::from(".shipper"));
         // opts.rehearsal_registry is None by default.
         let mut reporter = CollectingReporter::default();
-        rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect("gate dormant");
+        rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect("gate dormant");
     }
 
     #[test]
@@ -9228,7 +9308,14 @@ mod tests {
         opts.rehearsal_registry = Some("rehearsal".into());
         opts.rehearsal_skip = true;
         let mut reporter = CollectingReporter::default();
-        rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect("skip bypass");
+        rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect("skip bypass");
         assert!(
             reporter
                 .warns
@@ -9245,13 +9332,29 @@ mod tests {
         let ws = planned_workspace(td.path(), "http://127.0.0.1:1".into());
         let mut opts = default_opts(PathBuf::from(".shipper"));
         opts.rehearsal_registry = Some("rehearsal".into());
+        opts.rehearsal_smoke_install = Some("demo".into());
         let mut reporter = CollectingReporter::default();
-        let err =
-            rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect_err("must fail");
+        let err = rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect_err("must fail");
         let msg = format!("{err:#}");
         assert!(msg.contains("no rehearsal receipt was found"), "err: {msg}");
         assert!(
-            msg.contains("shipper rehearse --registries rehearsal --rehearsal-registry rehearsal"),
+            msg.contains("shipper rehearse")
+                && msg.contains("uploads real packages")
+                && msg.contains("Do not rehearse over that run")
+                && msg.contains("--smoke-install demo")
+                && msg.contains(&format!(
+                    "live configuration for '{}'",
+                    ws.plan.registry.name
+                ))
+                && msg.contains(&format!("--state-dir pointing to {}", td.path().display()))
+                && msg.contains("--registries and --rehearsal-registry"),
             "err should hint fix: {msg}"
         );
     }
@@ -9266,8 +9369,14 @@ mod tests {
         write_rehearsal_receipt(td.path(), "some-other-plan", true);
 
         let mut reporter = CollectingReporter::default();
-        let err =
-            rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect_err("must fail");
+        let err = rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect_err("must fail");
         let msg = format!("{err:#}");
         assert!(msg.contains("stale"), "err: {msg}");
         assert!(
@@ -9284,9 +9393,14 @@ mod tests {
         opts.rehearsal_registry = Some("other-rehearsal".into());
         write_rehearsal_receipt(td.path(), &ws.plan.plan_id, true);
 
-        let err =
-            rehearsal::enforce_gate(&ws, &opts, td.path(), &mut CollectingReporter::default())
-                .expect_err("another registry cannot satisfy this gate");
+        let err = rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut CollectingReporter::default(),
+        )
+        .expect_err("another registry cannot satisfy this gate");
         assert!(
             err.to_string().contains("different rehearsal registry"),
             "{err:#}"
@@ -9303,8 +9417,14 @@ mod tests {
         write_rehearsal_receipt(td.path(), &ws.plan.plan_id, false);
 
         let mut reporter = CollectingReporter::default();
-        let err =
-            rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect_err("must fail");
+        let err = rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect_err("must fail");
         let msg = format!("{err:#}");
         assert!(msg.contains("did NOT pass"), "err: {msg}");
     }
@@ -9319,7 +9439,14 @@ mod tests {
         write_rehearsal_receipt(td.path(), &ws.plan.plan_id, true);
 
         let mut reporter = CollectingReporter::default();
-        rehearsal::enforce_gate(&ws, &opts, td.path(), &mut reporter).expect("fresh pass");
+        rehearsal::enforce_gate(
+            &ws,
+            &opts,
+            td.path(),
+            &events::EventLog::new(),
+            &mut reporter,
+        )
+        .expect("fresh pass");
         assert!(
             reporter.infos.iter().any(|i| i.contains("passing receipt")),
             "infos: {:?}",
@@ -9355,11 +9482,20 @@ mod tests {
     }
 
     /// #97 PR 4 â€” smoke-install happy path. --smoke-install names a
-    /// crate in the plan; fake cargo returns 0 for the install call;
-    /// rehearsal emits smoke-check events and passes.
+    /// crate in the plan. Fake Cargo writes an executable and returns zero.
     #[test]
     #[serial]
     fn run_rehearsal_smoke_install_happy_path_emits_succeeded_event() {
+        check_rehearsal_smoke_output(true);
+    }
+
+    #[test]
+    #[serial]
+    fn run_rehearsal_smoke_install_requires_a_file_even_without_metadata() {
+        check_rehearsal_smoke_output(false);
+    }
+
+    fn check_rehearsal_smoke_output(installed: bool) {
         let td = tempdir().expect("tempdir");
         let install = td.path().join(".shipper/smoke-install");
         fs::create_dir_all(&install).unwrap();
@@ -9374,6 +9510,10 @@ mod tests {
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
         let mut env_vars = fake_program_env_vars(&bin);
+        env_vars.push((
+            "SHIPPER_SKIP_INSTALL_FILE",
+            (!installed).then(|| "1".to_string()),
+        ));
         env_vars.push(("SHIPPER_CARGO_ARGS_LOG", Some(log.display().to_string())));
         temp_env::with_vars(env_vars, || {
             let rehearsal_server = spawn_registry_server(
@@ -9396,7 +9536,7 @@ mod tests {
 
             let mut reporter = CollectingReporter::default();
             let outcome = run_rehearsal(&ws, &opts, &mut reporter).expect("rehearse");
-            assert!(outcome.passed, "outcome: {outcome:?}");
+            assert_eq!(outcome.passed, installed, "outcome: {outcome:?}");
             assert_eq!(fs::read(&prior).unwrap(), prior_bytes);
             // Verify guard bytes only after releasing the exclusive Windows range lock.
             owner.release().unwrap();
@@ -9421,56 +9561,94 @@ mod tests {
                 types.contains(&"rehearsal_smoke_check_started".to_string()),
                 "types: {types:?}"
             );
-            assert!(
+            assert_eq!(
                 types.contains(&"rehearsal_smoke_check_succeeded".to_string()),
+                installed,
+                "types: {types:?}"
+            );
+            assert_eq!(
+                types.contains(&"rehearsal_smoke_check_failed".to_string()),
+                !installed,
                 "types: {types:?}"
             );
             rehearsal_server.join();
         });
     }
 
-    /// #97 PR 4 â€” smoke-install named a crate not in the plan. Warn-only
-    /// path: rehearsal itself still passes (publish was fine) but the
-    /// reporter surfaces the misconfiguration so the operator can fix it.
     #[test]
     #[serial]
-    fn run_rehearsal_smoke_install_missing_target_warns_without_failing() {
-        let td = tempdir().expect("tempdir");
+    fn rehearsal_sync_failure_never_qualifies_the_prior_pass_or_reports_success() {
+        let td = tempdir().unwrap();
         let bin = td.path().join("bin");
         write_fake_tools(&bin);
-        let env_vars = fake_program_env_vars(&bin);
-        temp_env::with_vars(env_vars, || {
-            let rehearsal_server = spawn_registry_server(
+        temp_env::with_vars(fake_program_env_vars(&bin), || {
+            let server = spawn_registry_server(
                 std::collections::BTreeMap::from([(
                     "/api/v1/crates/demo/0.1.0".to_string(),
                     vec![(200, "{}".to_string())],
                 )]),
                 1,
             );
-
             let ws = planned_workspace(td.path(), "http://127.0.0.1:1".into());
-            let mut opts = default_opts(PathBuf::from(".shipper"));
-            opts.rehearsal_registry = Some("rehearsal".to_string());
+            let state_dir = td.path().join(".shipper");
+            let mut opts = default_opts(state_dir.clone());
+            opts.rehearsal_registry = Some("rehearsal".into());
             opts.registries = vec![Registry {
-                name: "rehearsal".to_string(),
-                api_base: rehearsal_server.base_url.clone(),
-                index_base: Some(rehearsal_server.base_url.clone()),
+                name: "rehearsal".into(),
+                api_base: server.base_url.clone(),
+                index_base: Some(server.base_url.clone()),
             }];
-            opts.rehearsal_smoke_install = Some("nonexistent".to_string());
-
+            write_rehearsal_receipt(&state_dir, &ws.plan.plan_id, true);
+            let _guard = crate::state::file_sync_test_support::observe(&state_dir, |path| {
+                if path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".rehearsal-")
+                {
+                    return Err(std::io::Error::other("injected rehearsal sync failure"));
+                }
+                Ok(())
+            });
             let mut reporter = CollectingReporter::default();
-            let outcome = run_rehearsal(&ws, &opts, &mut reporter).expect("rehearse");
-            assert!(outcome.passed);
+            let error = run_rehearsal(&ws, &opts, &mut reporter).unwrap_err();
             assert!(
-                reporter
-                    .warns
-                    .iter()
-                    .any(|w| w.contains("not in the rehearsal plan")),
-                "warns: {:?}",
-                reporter.warns
+                format!("{error:#}").contains("injected rehearsal sync failure"),
+                "{error:#}"
             );
-            rehearsal_server.join();
+            assert!(!crate::state::rehearsal::rehearsal_path(&state_dir).exists());
+            let journal =
+                events::EventLog::read_existing_from_file(&events::events_path(&state_dir))
+                    .unwrap();
+            assert!(
+                rehearsal::enforce_gate(&ws, &opts, &state_dir, &journal, &mut reporter).is_err()
+            );
+            assert!(matches!(
+                journal.all_events().last().unwrap().event_type,
+                EventType::RehearsalComplete { passed: true, .. }
+            ));
+            server.join();
         });
+    }
+
+    #[test]
+    fn run_rehearsal_rejects_unplanned_smoke_target_before_ownership() {
+        let td = tempdir().unwrap();
+        let ws = planned_workspace(td.path(), "http://127.0.0.1:1".into());
+        let mut opts = default_opts(PathBuf::from(".shipper"));
+        opts.rehearsal_registry = Some("rehearsal".into());
+        opts.registries = vec![Registry {
+            name: "rehearsal".into(),
+            api_base: "http://127.0.0.1:2".into(),
+            index_base: Some("http://127.0.0.1:2".into()),
+        }];
+        opts.rehearsal_smoke_install = Some("nonexistent".into());
+        let error = run_rehearsal(&ws, &opts, &mut CollectingReporter::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("not in the rehearsal plan"),
+            "{error:#}"
+        );
+        assert!(!td.path().join(".shipper").exists());
     }
 
     #[test]

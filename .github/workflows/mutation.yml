@@ -1,37 +1,21 @@
 name: Mutation Testing
 
-# Two lanes, kept deliberately separate:
-#
-#   mutants-weekly:  the existing scheduled run. Mutates the small set of
-#                    crates that already had coverage. Whole-workspace
-#                    mutation across trust-critical crates is a separate
-#                    rollout step (see docs/ci/test-evidence-lanes.md).
-#
-#   mutants-pr:      label-gated PR-time lane added in #182 PR 3. Only
-#                    runs when a maintainer applies the `mutation` or
-#                    `full-ci` label to a PR. Scopes mutation to the
-#                    files the PR changed via `cargo xtask mutants-pr
-#                    --changed`. Off the default PR hot path.
-#                    Canonical label metadata is source-owned by
-#                    policy/ci-trigger-labels.toml and audited with
-#                    `cargo xtask ci-labels check-live`.
+# Weekly and explicit runs exercise the three default crates. For a
+# verified merge group the caller selects changed-file testing using the
+# mutation and full-ci labels from policy/ci-trigger-labels.toml.
 
 on:
   schedule:
     # Weekly on Sunday at 04:00 UTC
     - cron: '0 4 * * 0'
   workflow_dispatch:
-  pull_request:
-    # `labeled` so applying the label retriggers the workflow. The
-    # mutants-pr job's `if:` guard then decides whether to actually run.
-    types: [opened, synchronize, reopened, labeled]
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   mutants-weekly:
@@ -88,30 +72,16 @@ jobs:
           retention-days: 14
 
   mutants-pr:
-    name: Mutation Testing (PR, label-gated)
-    # Label events cannot supersede a code-change run. A newer PR head can.
-    concurrency:
-      group: mutation-pr-${{ github.event.pull_request.number }}-${{ github.event.action == 'labeled' && 'label' || 'code' }}
-      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
-    # Only runs on PRs that explicitly opt in via a label. Without the
-    # guard, every PR would pay the mutation tax — exactly the failure
-    # mode docs/ci/test-evidence-lanes.md guards against.
-    if: >
-      github.event_name == 'pull_request' &&
-      (github.event.action != 'labeled' || github.event.label.name == 'mutation' || github.event.label.name == 'full-ci') &&
-      github.event.pull_request.head.repo.full_name == github.repository && (
-        contains(github.event.pull_request.labels.*.name, 'mutation') ||
-        contains(github.event.pull_request.labels.*.name, 'full-ci')
-      )
+    name: Mutation Testing (queue, label-gated)
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          # Full history so `git diff <base>...HEAD` works inside the
-          # xtask wrapper.
-          fetch-depth: 0
+          # The group is a single squash commit on its verified base.
+          fetch-depth: 2
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -132,16 +102,18 @@ jobs:
           restore-keys: hosted-${{ runner.os }}-cargo-mutants-pr-
 
       - name: cargo xtask mutants-pr --changed
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           cargo xtask mutants-pr \
             --changed \
-            --base "origin/${{ github.event.pull_request.base.ref }}"
+            --base "$BASE_SHA"
 
       - name: Upload mutation report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: mutation-report-pr-${{ github.event.pull_request.number }}
+          name: mutation-report-group-${{ github.sha }}
           path: mutants.out/
           if-no-files-found: ignore
           retention-days: 14

@@ -36,7 +36,7 @@ mod tests {
                     version,
                     attempts: 0,
                     state,
-                    last_updated_at: chrono::Utc::now(),
+                    last_updated_at: jiff::Timestamp::now(),
                 },
             );
         }
@@ -44,8 +44,8 @@ mod tests {
             state_version: "shipper.state.v2".to_string(),
             plan_id: plan_id.to_string(),
             registry: Registry::crates_io(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
             attempt_history: Vec::new(),
             packages: pkg_map,
         }
@@ -144,7 +144,7 @@ mod tests {
         // Append many events
         for i in 0..1000 {
             let event = PublishEvent {
-                timestamp: chrono::Utc::now(),
+                timestamp: jiff::Timestamp::now(),
                 event_type: EventType::PackageStarted {
                     name: format!("crate-{}", i % 100),
                     version: "1.0.0".to_string(),
@@ -204,8 +204,8 @@ mod tests {
                 version: "1.0.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                started_at: chrono::Utc::now(),
-                finished_at: chrono::Utc::now(),
+                started_at: jiff::Timestamp::now(),
+                finished_at: jiff::Timestamp::now(),
                 duration_ms: 1000,
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -221,8 +221,8 @@ mod tests {
             receipt_version: "shipper.receipt.v2".to_string(),
             plan_id: "stress-test".to_string(),
             registry: Registry::crates_io(),
-            started_at: chrono::Utc::now(),
-            finished_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
+            finished_at: jiff::Timestamp::now(),
             packages,
             event_log_path: receipt_path.clone(),
             git_context: None,

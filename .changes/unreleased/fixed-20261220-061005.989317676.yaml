@@ -1,0 +1,6 @@
+kind: fixed
+body: Policy reports now count generated files and surface workflow authority failures. Review proposals skip files covered by other ledgers. Workflow checks flag unreadable inputs and reject unintended parent domains.
+time: 2026-12-20T06:10:05.989317676Z
+custom:
+    Audience: Maintainers
+    Importance: Detailed

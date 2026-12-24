@@ -438,6 +438,76 @@ fn parallel_per_package_timeout_override() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn webhook_legacy_opt_out_clears_only_the_configured_url() {
+    let source = r#"
+[webhook]
+enabled = false
+url = "https://example.org/private"
+secret = "file-secret"
+webhook_type = "Slack"
+timeout_secs = 15
+"#;
+    let config: ShipperConfig = toml::from_str(source).expect("older template");
+    assert!(config.webhook.url.is_empty());
+    let runtime = config.build_runtime_options(CliOverrides::default());
+    assert!(runtime.webhook.url.is_empty());
+
+    let overridden = config.build_runtime_options(CliOverrides {
+        webhook_url: Some("https://example.org/override".into()),
+        ..Default::default()
+    });
+    assert_eq!(overridden.webhook.url, "https://example.org/override");
+    assert_eq!(overridden.webhook.secret.as_deref(), Some("file-secret"));
+    assert_eq!(
+        overridden.webhook.webhook_type,
+        shipper_webhook::WebhookType::Slack
+    );
+    assert_eq!(overridden.webhook.timeout_secs, 15);
+
+    // A save and reload must not turn delivery back on.
+    let saved = toml::to_string(&config).expect("serialize");
+    assert!(!saved.contains("example.org/private"));
+    let reloaded: ShipperConfig = toml::from_str(&saved).expect("reload");
+    assert!(reloaded.webhook.url.is_empty());
+}
+
+#[test]
+fn webhook_file_preserves_the_shared_contract_when_the_switch_is_absent() {
+    for settings in [
+        "url = \"\"",
+        "url = \"https://example.org/private\"\nsecret = \"test\"\nwebhook_type = \"Discord\"\ntimeout_secs = 7",
+        "url = \"\"\ntimeout = \"30s\"",
+    ] {
+        let expected: shipper_config::WebhookConfig = toml::from_str(settings).unwrap();
+        let file: ShipperConfig = toml::from_str(&format!("[webhook]\n{settings}")).unwrap();
+        assert_eq!(
+            toml::to_string(&file.webhook).unwrap(),
+            toml::to_string(&expected).unwrap()
+        );
+    }
+}
+
+#[test]
+fn webhook_legacy_switch_preserves_url_rules_and_requires_a_boolean() {
+    for (enabled, url) in [
+        ("enabled = true", "https://example.org/hook"),
+        ("enabled = true", ""),
+        ("", "https://example.org/hook"),
+        ("", ""),
+    ] {
+        let source = format!("[webhook]\n{enabled}\nurl = \"{url}\"\n");
+        let config: ShipperConfig = toml::from_str(&source).expect("valid webhook");
+        assert_eq!(config.webhook.url, url);
+        assert_eq!(config.webhook.timeout_secs, 30);
+    }
+    for value in [r#""false""#, "0", "[]"] {
+        let source =
+            format!("webhook = {{ url = \"https://example.org/hook\", enabled = {value} }}");
+        assert!(toml::from_str::<ShipperConfig>(&source).is_err());
+    }
+}
+
+#[test]
 fn webhook_url_only_override_preserves_file_secret_and_timeout() {
     let rt = into_runtime_options(custom_config().build_runtime_options(CliOverrides {
         webhook_url: Some("https://new-hook.example".to_string()),

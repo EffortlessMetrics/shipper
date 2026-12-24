@@ -181,7 +181,7 @@ pub(super) fn run_supervised(
         stderr.buffer.push(
             format!(
                 "\n{program} timed out after {}",
-                humantime::format_duration(duration)
+                awhile::format_duration(duration)
             )
             .as_bytes(),
         );

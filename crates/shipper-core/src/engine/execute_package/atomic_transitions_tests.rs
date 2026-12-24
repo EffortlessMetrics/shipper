@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use super::{
     commit_attempt_transition, commit_pending_transition,
@@ -17,7 +17,7 @@ use crate::types::{
 
 fn failed_event(package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: package.to_owned(),
         event_type: EventType::PackageFailed {
             class: ErrorClass::Permanent,
@@ -27,7 +27,7 @@ fn failed_event(package: &str) -> PublishEvent {
 }
 
 fn initial_state() -> ExecutionState {
-    let now = Utc::now();
+    let now = Timestamp::now();
     ExecutionState {
         state_version: "shipper.state.v1".to_owned(),
         plan_id: "parallel-transition-witness".to_owned(),
@@ -101,7 +101,7 @@ fn competing_pending_event(flush: bool) -> Result<()> {
         "alpha@1.0.0",
         PackageState::Published,
         vec![PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "alpha@1.0.0".to_owned(),
             event_type: EventType::PackagePublished { duration_ms: 1 },
         }],
@@ -164,8 +164,8 @@ fn batch_holds_log_through_projection(kind: BatchKind) -> Result<()> {
     let path = events_path(directory.path());
     let log = Arc::new(Mutex::new(EventLog::new()));
     let state = Arc::new(Mutex::new(initial_state()));
-    let started = Utc::now();
-    let ended = started + chrono::TimeDelta::milliseconds(1);
+    let started = Timestamp::now();
+    let ended = started + jiff::SignedDuration::from_millis(1);
     for package in ["alpha@1.0.0", "beta@1.0.0"] {
         commit_attempt_transition(
             &state,
@@ -238,7 +238,7 @@ fn batch_holds_log_through_projection(kind: BatchKind) -> Result<()> {
             }
         }
         BatchKind::Retry => {
-            let next = ended + chrono::TimeDelta::seconds(1);
+            let next = ended + jiff::SignedDuration::from_secs(1);
             detail.next_attempt_at = Some(next);
             batch.extend(retry_backoff_events(
                 "beta@1.0.0",
@@ -451,8 +451,8 @@ fn unresolved_upload_replays_through_repeated_resume_before_registry_outcome() -
         let log = Arc::new(Mutex::new(EventLog::new()));
         let state = Arc::new(Mutex::new(initial_state()));
         let key = "alpha@1.0.0";
-        let started_at = Utc::now();
-        let ended_at = started_at + chrono::Duration::seconds(1);
+        let started_at = Timestamp::now();
+        let ended_at = started_at + jiff::SignedDuration::from_secs(1);
         commit_attempt_transition(
             &state,
             directory.path(),
@@ -510,7 +510,7 @@ fn unresolved_upload_replays_through_repeated_resume_before_registry_outcome() -
             if interruption > 0 {
                 let mut log = log.lock().unwrap();
                 log.record(PublishEvent {
-                    timestamp: ended_at + chrono::Duration::seconds(interruption),
+                    timestamp: ended_at + jiff::SignedDuration::from_secs(interruption),
                     event_type: EventType::PackageStarted {
                         name: "alpha".into(),
                         version: "1.0.0".into(),
@@ -543,8 +543,8 @@ fn interrupted_not_published_checkpoint_preserves_interleaved_history_order() ->
     let path = events_path(directory.path());
     let log = Arc::new(Mutex::new(EventLog::new()));
     let live = Arc::new(Mutex::new(initial_state()));
-    let at = Utc::now();
-    let end = at + chrono::TimeDelta::milliseconds(1);
+    let at = Timestamp::now();
+    let end = at + jiff::SignedDuration::from_millis(1);
     let alpha = "alpha@1.0.0";
     let beta = "beta@1.0.0";
     let event = |package: &str, timestamp, event_type| PublishEvent {
@@ -682,7 +682,7 @@ fn interrupted_not_published_checkpoint_preserves_interleaved_history_order() ->
     // The first interruption is between reconciliation and retry scheduling.
     compare(&[alpha_detail.clone(), beta_detail.clone()])?;
 
-    let next = end + chrono::TimeDelta::seconds(1);
+    let next = end + jiff::SignedDuration::from_secs(1);
     alpha_detail.next_attempt_at = Some(next);
     commit_pending_with_attempt_detail_transition(
         &live,

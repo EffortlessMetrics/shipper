@@ -1,0 +1,6 @@
+kind: changed
+body: Refresh jobserver to 0.1.36 and rustc-hash to 2.1.5 in the workspace and embedding example lockfiles. The minimum Rust version remains 1.95.
+time: 2026-12-15T21:03:14.545950047-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

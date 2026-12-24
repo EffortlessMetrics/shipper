@@ -1,0 +1,6 @@
+kind: fixed
+body: Compile the CLI integration tests from a Cargo archive. The test runner identifies checks that require the repository’s CI examples and release workflow.
+time: 2026-12-15T16:02:01.596650075-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

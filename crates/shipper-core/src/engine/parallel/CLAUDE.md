@@ -42,10 +42,10 @@ in-tree duplicate, including the webhook submodule and BDD tests).
   `crate::engine::reconcile`, and issue #153.
 - `policy.rs` — `policy_effects` adapter (translates `PublishPolicy` into
   resolved effects).
-- `webhook.rs` — engine-specific webhook glue wrapping `shipper_webhook`.
-  Kept as a sub-file because it defines a parallel-publish-specific
-  `WebhookEvent` enum and payload builder that are not reusable outside
-  this module.
+- `webhook.rs` contains compatibility tests for the shared event conversion.
+  Use the run sender for production callbacks. Full orchestration passes its
+  sender through the admitted adapter. Direct calls own a separate drain.
+  Never start another queue per wave or emit a second completion.
 - `tests.rs` — full test suite (unit, snapshot, policy, snapshot_tests
   submodule).
 - `snapshots/` — insta snapshots for chunking, execution plans, policy

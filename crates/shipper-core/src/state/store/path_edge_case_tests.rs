@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::types::{PackageProgress, PackageState, Registry};
-use chrono::Utc;
+use jiff::Timestamp;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -17,15 +17,15 @@ fn sample_state() -> ExecutionState {
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }

@@ -5,14 +5,6 @@ use std::process::Command;
 use serde::Serialize;
 use shipper_core::engine::Reporter;
 
-pub(in crate::doctor) fn check(reporter: &mut dyn Reporter) -> Vec<ToolCheck> {
-    let checks = inspect();
-    for check in &checks {
-        print_tool_check(check, reporter);
-    }
-    checks
-}
-
 #[derive(Debug, Serialize)]
 pub(in crate::doctor) struct ToolCheck {
     pub command: &'static str,
@@ -29,15 +21,20 @@ pub(in crate::doctor) fn inspect() -> Vec<ToolCheck> {
 #[cfg(test)]
 pub(crate) fn print_cmd_version(cmd: &str, reporter: &mut dyn Reporter) {
     let check = cmd_version(cmd);
-    print_tool_check(&check, reporter);
+    write_tool_check(&mut std::io::sink(), &check, reporter).unwrap();
 }
 
-fn print_tool_check(check: &ToolCheck, reporter: &mut dyn Reporter) {
+pub(in crate::doctor) fn write_tool_check(
+    out: &mut impl std::io::Write,
+    check: &ToolCheck,
+    reporter: &mut dyn Reporter,
+) -> std::io::Result<()> {
     if let Some(version) = &check.version {
-        println!("{}: {}", check.command, version);
+        writeln!(out, "{}: {}", check.command, version)?;
     } else if let Some(error) = &check.error {
         reporter.warn(error);
     }
+    Ok(())
 }
 
 fn cmd_version(cmd: &str) -> ToolCheck {

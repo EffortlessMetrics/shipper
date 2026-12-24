@@ -2,18 +2,18 @@
 //! Artifact actions are structurally checked; no hosted transfer is simulated.
 
 use super::*;
-use serde_yaml::Value;
 use serial_test::serial;
+use yaml_serde::Value;
 
 const SECRET: &str = "ci-recipe-secret-sentinel";
-const GUIDE: &str = include_str!("../../../../docs/how-to/run-in-github-actions.md");
 
 fn documented_workflow() -> Result<Value> {
     documented_yaml_after("## Minimal workflow\n")
 }
 
 fn documented_yaml_after(heading: &str) -> Result<Value> {
-    let section = GUIDE
+    let guide = checkout::fixture("docs/how-to/run-in-github-actions.md");
+    let section = guide
         .split_once(heading)
         .context("documented workflow section")?
         .1;
@@ -24,7 +24,7 @@ fn documented_yaml_after(heading: &str) -> Result<Value> {
         .split_once("\n```")
         .context("workflow closing fence")?
         .0;
-    Ok(serde_yaml::from_str(yaml)?)
+    Ok(yaml_serde::from_str(yaml)?)
 }
 
 fn documented_auth_steps() -> Result<Vec<Value>> {
@@ -37,6 +37,7 @@ fn documented_auth_steps() -> Result<Vec<Value>> {
         .clone())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 fn ci_github_actions_auth_example_keeps_explicit_fallback_control() -> Result<()> {
     let steps = documented_auth_steps()?;
@@ -66,6 +67,7 @@ fn ci_github_actions_auth_example_keeps_explicit_fallback_control() -> Result<()
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -193,7 +195,7 @@ fn generate(root: &Path, state_dir: &str) -> Result<(String, Vec<Value>)> {
     );
     let text = String::from_utf8(output.stdout)?;
     ensure!(!text.contains(SECRET), "generator exposed a credential");
-    let parsed: Value = serde_yaml::from_str(&text)?;
+    let parsed: Value = yaml_serde::from_str(&text)?;
     let steps = parsed.as_sequence().context("generated steps sequence")?;
     Ok((text, steps.clone()))
 }
@@ -221,6 +223,7 @@ fn upload_step(steps: &[Value]) -> Result<&Value> {
         .context("generated upload step")
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[serial]
 fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Result<()> {
@@ -238,6 +241,8 @@ fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Re
         "release evidence",
         "release 'quoted' $literal",
         "~evidence/é",
+        ".github/release-evidence",
+        ".cargo-records",
     ] {
         let (text, steps) = generate(generator.path(), path)?;
         ensure!(
@@ -275,7 +280,7 @@ fn ci_github_actions_assembles_the_documented_workflow_and_literal_paths() -> Re
         assembled_steps.truncate(assembled_steps.len() - 2);
         assembled_steps.extend(steps);
         assembled["jobs"]["publish"]["env"]["SHIPPER_STATE_DIR"] = Value::String(normalized);
-        let roundtrip: Value = serde_yaml::from_str(&serde_yaml::to_string(&assembled)?)?;
+        let roundtrip: Value = yaml_serde::from_str(&yaml_serde::to_string(&assembled)?)?;
         ensure!(roundtrip == assembled, "assembled workflow roundtrip");
     }
     Ok(())
@@ -294,6 +299,10 @@ fn ci_github_actions_refuses_nonportable_or_interpreted_paths_without_output() -
         "C:\\release",
         "logs/*",
         "!state",
+        ".git",
+        ".cargo",
+        "release/.GiT/objects",
+        "release/.cargo/records",
         "${{ secrets.CARGO_REGISTRY_TOKEN }}",
         "line\nbreak",
     ] {
@@ -367,7 +376,7 @@ fn run_script_with_authority(
     exit: &str,
     authority: &str,
 ) -> Result<std::process::Output> {
-    let mut command = Command::new("bash");
+    let mut command = Command::from_std(git_fixture::isolated_command("bash"));
     command
         .current_dir(root)
         .timeout(Duration::from_secs(20))
@@ -421,7 +430,7 @@ fn run_script_with_authority(
 
 #[cfg(unix)]
 fn fixture_git(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
+    let output = Command::from_std(git_fixture::isolated_command("git"))
         .current_dir(root)
         .timeout(Duration::from_secs(10))
         .args([
@@ -548,6 +557,19 @@ fn generated_publication(state_dir: &str, success: bool) -> Result<()> {
     let artifact_path = upload_step(&steps)?["with"]["path"]
         .as_str()
         .context("artifact path")?;
+    assert_publication(state_dir, script, artifact_path, success)
+}
+
+// Share the loopback registry and fake Cargo proof with the other providers.
+// The documented plan and preflight prepare a fresh approved fixture. Only
+// the publish script and artifact selector come from the provider under test.
+#[cfg(unix)]
+pub(super) fn assert_publication(
+    state_dir: &str,
+    script: &str,
+    artifact_path: &str,
+    success: bool,
+) -> Result<()> {
     let runner = tempdir()?;
     create_single_crate_workspace(runner.path());
     let environment = install_shippershim(runner.path())?;
@@ -673,6 +695,7 @@ fn generated_publication(state_dir: &str, success: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -683,6 +706,7 @@ fn ci_github_actions_generated_default_success_and_failure_retain_evidence() -> 
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -749,6 +773,7 @@ fn ci_github_actions_fresh_guard_preserves_each_retained_evidence_path() -> Resu
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -792,6 +817,7 @@ fn ci_github_actions_ordinary_preflight_is_not_fresh_publication_authority() -> 
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -825,6 +851,7 @@ fn ci_github_actions_preflight_refuses_failed_or_inconclusive_reports() -> Resul
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]
@@ -858,6 +885,7 @@ fn ci_github_actions_public_owners_gap_needs_explicit_approval() -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(shipper_packaged, ignore = "needs repository Actions guide")]
 #[test]
 #[cfg(unix)]
 #[serial]

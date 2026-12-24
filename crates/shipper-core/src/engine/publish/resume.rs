@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::engine::Reporter;
 use crate::runtime::execution::short_state;
@@ -102,7 +102,7 @@ pub(super) fn terminal_resume_skip_event(
     // decision so events.jsonl stays legible even though historical receipt
     // shape excludes already-terminal packages in the resume path.
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageSkipped {
             reason: format!("resume: state already {short}"),
         },
@@ -160,7 +160,7 @@ mod tests {
             version: "1.2.3".to_string(),
             attempts: 0,
             state,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         }
     }
 

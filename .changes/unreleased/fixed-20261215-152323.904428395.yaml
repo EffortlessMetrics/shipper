@@ -1,0 +1,6 @@
+kind: fixed
+body: Correct the config init template and configuration guide so webhook settings take effect, retry limits use the custom policy and rehearsal keeps the live registry separate.
+time: 2026-12-15T15:23:23.904428395-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

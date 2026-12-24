@@ -9,7 +9,7 @@ Usage: shipper [OPTIONS] <COMMAND>
 Commands:
   plan             Print the deterministic publish plan (dependency-first ordering)
   preflight        Run preflight checks without publishing
-  publish          Execute the plan (will resume if a matching state file exists)
+  publish          Publish workspace packages to the selected registry and retain evidence
   resume           Resume a previous publish run
   rehearse         Rehearse a release against an alternate registry
   status           Compare local workspace versions to the registry
@@ -17,10 +17,10 @@ Commands:
   inspect-events   View detailed event log
   inspect-receipt  View detailed receipt with evidence
   ci               Print CI configuration snippets for various platforms
-  clean            Clean state files (state.json, receipt.json, events.jsonl, preflight-only-*.events.jsonl)
-  yank             Yank a crate@version from the registry — containment, not undo
-  plan-yank        Generate a reverse-topological yank plan from a receipt
-  fix-forward      Generate a fix-forward supersession plan from a compromised receipt
+  clean            Delete local run evidence after checking directory ownership
+  yank             Yank a published version or execute a reviewed yank plan
+  plan-yank        Plan containment in reverse dependency order from a receipt
+  fix-forward      Plan successor releases for packages marked compromised
   remediate        Generate or execute a receipt-driven remediation plan
   config           Configuration file management
   completion       Generate shell completion scripts for the specified shell
@@ -48,13 +48,13 @@ Options:
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
 
       --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
+          Select workspace packages by name (repeatable). Defaults to all publishable members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
@@ -63,7 +63,7 @@ Options:
           Show detailed dependency analysis for plan command
 
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

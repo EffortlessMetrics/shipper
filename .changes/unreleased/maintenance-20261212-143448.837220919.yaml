@@ -1,0 +1,6 @@
+kind: maintenance
+body: Trim runtime dependencies, enable AES-GCM key clearing on drop, keep the CLI out of library fuzz builds and validate CI templates with the maintained yaml_serde parser.
+time: 2026-12-12T14:34:48.837220919-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

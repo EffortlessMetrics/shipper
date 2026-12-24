@@ -1,0 +1,6 @@
+kind: fixed
+body: Refuse incomplete or mismatched rehearsals before live publishing. Keep earlier receipts as history, stop before uploading for an unknown install target, and count installations separately from package uploads.
+time: 2026-12-15T19:56:30Z
+custom:
+  Audience: Operators
+  Importance: Detailed

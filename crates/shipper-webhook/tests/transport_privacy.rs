@@ -112,10 +112,7 @@ async fn async_http_errors_keep_status_without_response_or_endpoint_secrets() {
 }
 
 fn unreachable_config() -> WebhookConfig {
-    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
-    let cfg = config(private_url(reserved.local_addr().unwrap()));
-    drop(reserved);
-    cfg
+    config(private_url(support::UNAVAILABLE_ADDR))
 }
 
 fn malformed_config() -> WebhookConfig {

@@ -1,0 +1,6 @@
+kind: fixed
+body: Cleanup and containment reject package and API overrides with exit 2. Match the receipt's versions, registry and any recorded commit when planning. Before cleanup, archive the inactive directory and select it with `--state-dir`.
+time: 2026-12-15T20:25:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

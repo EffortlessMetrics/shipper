@@ -1,10 +1,14 @@
-//! A real POST that cannot complete until the client times out.
+//! Loopback fixtures for connection failures and timeouts.
 use std::net::SocketAddr;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 const DEADLINE: Duration = Duration::from_secs(5);
+
+// Binding port zero assigns a nonzero port. Connect directly to zero so
+// another test cannot start serving requests on a released address.
+pub const UNAVAILABLE_ADDR: &str = "127.0.0.1:0";
 
 pub fn stalled_server() -> (SocketAddr, impl FnOnce()) {
     let server = tiny_http::Server::http("127.0.0.1:0").expect("local webhook");

@@ -1,0 +1,6 @@
+kind: changed
+body: Stop the local publishing examples after a standalone preflight. Check the installed version, plan and verdict before any separately authorized live step. Keep live uploads and cleanup out of troubleshooting command blocks.
+time: 2026-12-15T23:06:11Z
+custom:
+  Audience: Operators
+  Importance: Detailed

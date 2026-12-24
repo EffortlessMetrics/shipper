@@ -1,18 +1,16 @@
-//! Non-Rust file inventory.
+//! Tracked file inventory and allowlist matching.
 //!
 //! Enumerates every tracked file in the workspace via `git ls-files -z`,
 //! classifies each as Rust source or non-Rust, and emits the result as
 //! Markdown plus JSON under `target/policy/`.
-//!
-//! Future PRs (#204, #205) extend this with the checker and proposal
-//! generator that consume the inventory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use globset::{Glob, GlobMatcher};
 use serde::Serialize;
 
 const OUTPUT_DIR_REL: &str = "target/policy";
@@ -182,7 +180,7 @@ fn env_var(name: &str) -> Result<String> {
     std::env::var(name).with_context(|| format!("reading env var {name}"))
 }
 
-fn git_ls_files(workspace_root: &Path) -> Result<Vec<String>> {
+pub(super) fn git_ls_files(workspace_root: &Path) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(workspace_root)
@@ -208,4 +206,61 @@ fn git_ls_files(workspace_root: &Path) -> Result<Vec<String>> {
         .collect();
 
     Ok(entries)
+}
+
+/// Compile each glob once per ledger. A broken pattern must not look like
+/// a valid selector that happens to have no tracked matches.
+#[derive(Debug, Clone)]
+pub(super) enum Selector {
+    Path(String),
+    Pattern(GlobMatcher),
+}
+
+impl Selector {
+    pub(super) fn pattern(pattern: &str) -> Result<Self> {
+        Ok(Self::Pattern(Glob::new(pattern)?.compile_matcher()))
+    }
+
+    pub(super) fn matches(&self, path: &str) -> bool {
+        match self {
+            Self::Path(p) => p == path,
+            Self::Pattern(matcher) => matcher.is_match(path),
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Path(p) => format!("file: {p}"),
+            Self::Pattern(matcher) => format!("glob: {}", matcher.glob()),
+        }
+    }
+}
+
+/// Overlapping receipts each count as used. A file counts only once.
+pub(super) fn match_paths<'p, 's>(
+    paths: &'p [String],
+    selectors: impl Iterator<Item = &'s Selector>,
+) -> (BTreeSet<&'p str>, Vec<String>) {
+    let mut covered = BTreeSet::new();
+    let mut unused = Vec::new();
+    for selector in selectors {
+        let mut matched = false;
+        for path in paths {
+            if selector.matches(path) {
+                matched = true;
+                covered.insert(path.as_str());
+            }
+        }
+        if !matched {
+            unused.push(selector.label());
+        }
+    }
+    (covered, unused)
+}
+
+pub(super) fn tracked_non_rust(workspace_root: &Path) -> Result<Vec<String>> {
+    let mut paths = git_ls_files(workspace_root)?;
+    paths.retain(|path| classify(path) == Category::NonRust);
+    paths.sort();
+    Ok(paths)
 }

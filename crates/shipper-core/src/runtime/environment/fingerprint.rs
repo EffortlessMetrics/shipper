@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{CiEnvironment, detect_environment};
@@ -28,7 +28,8 @@ pub(crate) struct EnvironmentInfo {
     /// Collected environment variables (sanitized)
     pub(crate) env_vars: BTreeMap<String, String>,
     /// Timestamp of collection
-    pub(crate) collected_at: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub(crate) collected_at: Timestamp,
 }
 
 impl EnvironmentInfo {
@@ -49,7 +50,7 @@ impl EnvironmentInfo {
             rust_version,
             cargo_version,
             env_vars,
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         })
     }
 
@@ -366,7 +367,7 @@ mod tests {
             rust_version: "1.70.0".to_string(),
             cargo_version: "1.70.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let fp = info.fingerprint();
@@ -390,7 +391,7 @@ mod tests {
             rust_version: "1.70.0".to_string(),
             cargo_version: "1.70.0".to_string(),
             env_vars: vars,
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let fp = info.fingerprint();
@@ -408,7 +409,7 @@ mod tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let fp = info.fingerprint();
@@ -437,7 +438,7 @@ mod tests {
         assert!(!info.arch.is_empty());
         assert!(!info.rust_version.is_empty());
         assert!(!info.cargo_version.is_empty());
-        assert!(info.collected_at <= Utc::now());
+        assert!(info.collected_at <= Timestamp::now());
     }
 
     #[test]
@@ -449,7 +450,7 @@ mod tests {
             rust_version: String::new(),
             cargo_version: String::new(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
         let fp = info.fingerprint();
         assert!(fp.contains("ci:Local"));
@@ -470,7 +471,7 @@ mod tests {
             rust_version: "1.70.0".to_string(),
             cargo_version: "1.70.0".to_string(),
             env_vars: vars,
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let fp = info.fingerprint();
@@ -488,7 +489,7 @@ mod tests {
             rust_version: "unknown".to_string(),
             cargo_version: "unknown".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
         let fp = info.fingerprint();
         assert_eq!(fp.matches('|').count(), 4);
@@ -504,7 +505,7 @@ mod tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
         assert_eq!(info.fingerprint(), info.fingerprint());
     }
@@ -518,7 +519,7 @@ mod tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
         assert!(info.fingerprint().starts_with("ci:"));
     }
@@ -589,7 +590,7 @@ mod tests {
             rust_version: "1.70.0".to_string(),
             cargo_version: "1.70.0".to_string(),
             env_vars: BTreeMap::new(),
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let json = serde_json::to_string(&info).expect("serialize");
@@ -613,7 +614,7 @@ mod tests {
             rust_version: "1.80.0".to_string(),
             cargo_version: "1.80.0".to_string(),
             env_vars: vars,
-            collected_at: Utc::now(),
+            collected_at: Timestamp::now(),
         };
 
         let json = serde_json::to_string(&info).unwrap();
@@ -656,7 +657,7 @@ mod tests {
                     rust_version: rust_ver.clone(),
                     cargo_version: cargo_ver.clone(),
                     env_vars: BTreeMap::new(),
-                    collected_at: Utc::now(),
+                    collected_at: Timestamp::now(),
                 };
                 let fp = info.fingerprint();
                 let ci_str = format!("ci:{}", ci_env);
@@ -687,7 +688,7 @@ mod tests {
                     rust_version: "1.0.0".to_string(),
                     cargo_version: "1.0.0".to_string(),
                     env_vars,
-                    collected_at: Utc::now(),
+                    collected_at: Timestamp::now(),
                 };
                 let fp = info.fingerprint();
                 let expected_pipes = 5 + n_vars - 1;
@@ -707,7 +708,7 @@ mod tests {
                         rust_version: "1.80.0".to_string(),
                         cargo_version: "1.80.0".to_string(),
                         env_vars: BTreeMap::new(),
-                        collected_at: Utc::now(),
+                        collected_at: Timestamp::now(),
                     };
                     info.fingerprint()
                 };
@@ -747,7 +748,7 @@ mod tests {
                     rust_version: rust_ver,
                     cargo_version: cargo_ver,
                     env_vars: BTreeMap::new(),
-                    collected_at: Utc::now(),
+                    collected_at: Timestamp::now(),
                 };
                 let json = serde_json::to_string(&info).unwrap();
                 let back: EnvironmentInfo = serde_json::from_str(&json).unwrap();
@@ -814,7 +815,7 @@ mod tests {
                     rust_version: rust_ver,
                     cargo_version: cargo_ver,
                     env_vars: BTreeMap::new(),
-                    collected_at: Utc::now(),
+                    collected_at: Timestamp::now(),
                 };
                 let fp = info.fingerprint();
                 prop_assert!(!fp.is_empty());

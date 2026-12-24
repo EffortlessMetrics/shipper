@@ -49,6 +49,36 @@ loading stops before the durable envelope is rendered: the command exits `1`,
 keeps stdout empty, and reports the parse failure on stderr. Preserve the
 original file for diagnosis instead of expecting a rerun posture.
 
+## Inspect a downloaded archive
+
+Point at the directory containing the plaintext files. For a multi-registry
+run, choose one registry subdirectory at a time.
+
+```bash
+shipper inspect-events --state-dir /archive/run --format json
+shipper inspect-receipt --state-dir /archive/run --format json
+```
+
+An explicit absolute path lets both commands run without Cargo or a checkout.
+Default and relative paths use the workspace. The message on stderr explains
+why the archived plan and Git details cannot establish workspace identity.
+Run durable status from the matching checkout before acting on a stopped run.
+
+The first command prints JSON Lines. It reads the publish journal first,
+then standalone preflight logs in filename order. JSON Lines carry no source
+label and a standalone audit alone can succeed. Use `events.jsonl` directly
+to follow just the publish history. The second command prints one
+receipt as JSON. Check the exit status before using the output. A damaged
+sidecar can leave earlier complete logs on stdout. See
+[archive error handling](inspect-a-stalled-run.md#read-an-archive-when-the-checkout-is-unavailable).
+
+Both receipt formats show the recorded execution result. For receipts written
+by Shipper 0.4.0 in schema v2, an omitted result means `partial_failure` if
+any package is neither published nor skipped. An explicit result wins.
+Inspection leaves the original bytes intact and never fills missing
+environment fields from your machine. A successful inspection means the
+file was readable. Check the result and the package rows separately.
+
 ## Reading events
 
 ```bash
@@ -76,6 +106,14 @@ attempts, outcomes, and retries; sorting by `timestamp` changes the history.
 order. Use `--format json` to retain the recorded timestamp precision. See the
 [ordering contract](../INVARIANTS.md#event-order-and-wall-clock-time) for the
 distinct live and rebuilt state timestamp semantics.
+
+While a writer is active, `shipper inspect-events --follow` waits for the
+newline before printing each event. If a write stops partway through a UTF-8
+character, both follow mode and `shipper status --watch` keep showing the
+complete records and retry the last line. An invalid byte sequence in a
+completed line stops both views. If the writer has exited, run
+`shipper inspect-events` without `--follow` to check the saved journal.
+Preserve the original file if inspection fails.
 
 ### Count events by type
 
@@ -120,11 +158,19 @@ jq '.attempt_history[] | "\(.package)@\(.version)#\(.attempt)/\(.max_attempts): 
 shipper inspect-receipt
 ```
 
-Or JSON for CI consumption:
+For JSON in a Bash pipeline, enable `pipefail` so a successful formatter
+cannot hide an inspection error.
 
 ```bash
+set -o pipefail
 shipper inspect-receipt --format json | jq '.'
 ```
+
+Check the pipeline status before trusting the output. A closed reader or
+full destination can leave a partial copy. Fix the destination and repeat
+the inspection using the original files. Choose a new output path outside
+the archive. Redirecting to an input file can truncate it before Shipper
+starts.
 
 The receipt is the audit artifact. Keep it. It includes `plan_id`, per-package outcomes, captured evidence (stdout/stderr tails + exit codes), git context, and an environment fingerprint.
 

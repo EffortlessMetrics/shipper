@@ -4,7 +4,6 @@
 # reason it is executable. No file should become executable without a policy
 # receipt.
 #
-# This file ships empty in PR 2. PR 3 receipts any current executables.
 
 schema_version = "1.0"
 policy = "executable-allowlist"
@@ -21,3 +20,14 @@ reason = "Directly executed Bash wrapper for the Python runner guard and its rej
 covered_by = ["bash -n scripts/ci/no-bare-self-hosted.sh", "scripts/ci/no-bare-self-hosted.sh", ".github/workflows/runner-routing-guard.yml", ".github/workflows/architecture-guard.yml"]
 created = "2026-07-12"
 review_after = "2027-03-20"
+
+[[file]]
+path = "fixtures/embedding/check.sh"
+kind = "fixture_check"
+surface = "fixtures"
+classification = "executable"
+owner = "engine/embedding"
+reason = "Run the offline consumer and reject CLI packages in its normal dependency graph."
+covered_by = ["sh fixtures/embedding/check.sh"]
+created = "2026-12-15"
+review_after = "2027-06-15"

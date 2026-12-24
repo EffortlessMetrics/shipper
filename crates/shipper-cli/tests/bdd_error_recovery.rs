@@ -7,6 +7,9 @@
 #[path = "support/registry.rs"]
 mod registry;
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -327,7 +330,7 @@ mod resume_skips_completed {
         let bin_dir = td.path().join("fake-bin");
         fs::create_dir_all(&bin_dir).expect("mkdir fake cargo dir");
         let fake_cargo = create_fake_cargo_with_stderr(&bin_dir);
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
 
         // Keep this test independent of public registry state and DNS.
         // The pending package is checked before and after fake Cargo runs.

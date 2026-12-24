@@ -152,35 +152,33 @@ impl DoctorSummary {
         }
     }
 
-    pub(super) fn print_human(&self) {
-        self.print_human_with_label("Doctor");
-    }
-
-    pub(super) fn print_registry_human(&self) {
-        self.print_human_with_label("Registry doctor");
-    }
-
-    fn print_human_with_label(&self, label: &str) {
-        println!();
-        println!("{label}: {}", self.readiness.as_str());
-        println!(
+    pub(super) fn write_human(
+        &self,
+        out: &mut impl std::io::Write,
+        label: &str,
+    ) -> std::io::Result<()> {
+        writeln!(out)?;
+        writeln!(out, "{label}: {}", self.readiness.as_str())?;
+        writeln!(
+            out,
             "Checks: {} evaluated, {} passed, {}, {}, {} unknown",
             self.checks_evaluated,
             self.checks_passed,
             plural(self.warning_count, "warning"),
             plural(self.blocker_count, "blocker"),
             self.skipped_or_unknown_count
-        );
+        )?;
         if !self.unknown_checks.is_empty() {
-            println!("Unknown: {}", self.unknown_checks.join(", "));
+            writeln!(out, "Unknown: {}", self.unknown_checks.join(", "))?;
         }
         // The command alone is often circular ("Next: shipper doctor" after a
         // `shipper doctor` run). The reason is what makes the line actionable,
         // and it was already being emitted to JSON but withheld from humans.
         match self.next_action.command_line() {
-            Some(command) => println!("Next: {command} — {}", self.next_action.reason),
-            None => println!("Next: {}", self.next_action.reason),
+            Some(command) => writeln!(out, "Next: {command} — {}", self.next_action.reason)?,
+            None => writeln!(out, "Next: {}", self.next_action.reason)?,
         }
+        Ok(())
     }
 }
 

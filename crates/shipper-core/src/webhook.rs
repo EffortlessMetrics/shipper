@@ -4,47 +4,45 @@
 //! HTTP transport behavior to the dedicated microcrate.
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 mod transport_privacy_tests;
-#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-static ACTIVE_TEST_DELIVERIES: AtomicUsize = AtomicUsize::new(0);
+// Include slow requests still finishing after an embedding caller's drain
+// deadline and one-shot calls made through the compatibility API.
+const MAX_WORKERS: usize = 16;
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(test)]
-pub(crate) fn test_delivery_started() {
-    ACTIVE_TEST_DELIVERIES.fetch_add(1, Ordering::AcqRel);
+pub(crate) struct WorkerPermit(());
+
+impl Drop for WorkerPermit {
+    fn drop(&mut self) {
+        WORKERS.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
-#[cfg(test)]
-pub(crate) fn test_delivery_finished() {
-    ACTIVE_TEST_DELIVERIES.fetch_sub(1, Ordering::AcqRel);
+pub(crate) fn spawn_bounded(worker: impl FnOnce(WorkerPermit) + Send + 'static) -> bool {
+    if WORKERS
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_WORKERS).then_some(n + 1)
+        })
+        .is_err()
+    {
+        return false;
+    }
+    // If spawning fails, dropping the closure also returns its permit.
+    let permit = WorkerPermit(());
+    std::thread::Builder::new()
+        .name("shipper-webhook".into())
+        .spawn(move || worker(permit))
+        .is_ok()
 }
 
 #[cfg(test)]
 pub(crate) fn active_test_deliveries() -> usize {
-    ACTIVE_TEST_DELIVERIES.load(Ordering::Acquire)
-}
-
-#[cfg(test)]
-pub(crate) struct TestDeliveryGuard;
-
-#[cfg(test)]
-impl TestDeliveryGuard {
-    pub(crate) fn new() -> Self {
-        test_delivery_started();
-        Self
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestDeliveryGuard {
-    fn drop(&mut self) {
-        test_delivery_finished();
-    }
+    WORKERS.load(Ordering::Acquire)
 }
 
 /// Webhook configuration type provided by the `shipper-webhook` microcrate.
@@ -90,7 +88,8 @@ pub enum WebhookEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WebhookPayload {
     /// Timestamp of the event (ISO 8601).
-    pub timestamp: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub timestamp: Timestamp,
     /// Event details.
     pub event: WebhookEvent,
 }
@@ -112,25 +111,10 @@ impl WebhookClient {
         })
     }
 
-    /// Send a webhook event asynchronously.
+    /// Attempt one asynchronous send outside a publish run. The process
+    /// worker limit applies. There is no drain or delivery receipt here.
     pub fn send_event(&self, event: WebhookEvent) {
-        let payload = WebhookPayload {
-            timestamp: Utc::now(),
-            event,
-        };
-
-        let client = self.clone();
-        #[cfg(test)]
-        let test_delivery_guard = TestDeliveryGuard::new();
-        let _ = std::thread::spawn(move || {
-            #[cfg(test)]
-            let _test_delivery_guard = test_delivery_guard;
-            if let Err(e) =
-                shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload))
-            {
-                eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
-            }
-        });
+        maybe_send_event(&self.config, event);
     }
 }
 
@@ -140,6 +124,20 @@ pub fn maybe_send_event(config: &WebhookConfig, event: WebhookEvent) {
 }
 
 pub(crate) fn dispatch_event(config: &WebhookConfig, event: WebhookEvent, suppress_warnings: bool) {
+    dispatch_event_with(
+        config,
+        event,
+        suppress_warnings,
+        shipper_webhook::send_webhook,
+    );
+}
+
+fn dispatch_event_with(
+    config: &WebhookConfig,
+    event: WebhookEvent,
+    suppress_warnings: bool,
+    notify: impl FnOnce(&WebhookConfig, &shipper_webhook::WebhookPayload) -> Result<()> + Send + 'static,
+) {
     if config.url.trim().is_empty() {
         return;
     }
@@ -154,22 +152,21 @@ pub(crate) fn dispatch_event(config: &WebhookConfig, event: WebhookEvent, suppre
         }
     };
 
-    #[cfg(test)]
-    let test_delivery_guard = TestDeliveryGuard::new();
-    let _ = std::thread::spawn(move || {
-        #[cfg(test)]
-        let _test_delivery_guard = test_delivery_guard;
+    let spawned = spawn_bounded(move |_permit| {
         let payload = WebhookPayload {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event,
         };
 
-        if let Err(e) = shipper_webhook::send_webhook(&client.config, &to_micro_payload(&payload))
+        if let Err(e) = notify(&client.config, &to_micro_payload(&payload))
             && !suppress_warnings
         {
             eprintln!("[warn] webhook delivery failed (non-blocking): {:#}", e);
         }
     });
+    if !spawned && !suppress_warnings {
+        eprintln!("[warn] webhook dropped before dispatch: no worker available");
+    }
 }
 
 pub(crate) fn to_micro_payload(payload: &WebhookPayload) -> shipper_webhook::WebhookPayload {
@@ -407,7 +404,7 @@ mod tests {
 
     fn sample_payload(event: WebhookEvent) -> WebhookPayload {
         WebhookPayload {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event,
         }
     }
@@ -456,6 +453,65 @@ mod tests {
     fn maybe_send_event_returns_early_on_whitespace_url() {
         let cfg = sample_config(" \t ");
         maybe_send_event(&cfg, succeeded_event());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn detached_completion_dispatch_reaches_fake_success() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // Hold the fake until dispatch returns, without involving a real transport.
+        let deadline = Duration::from_secs(5);
+        let (observed, observation) = mpsc::channel();
+        let (allow_success, success_gate) = mpsc::channel();
+        let (acknowledge, acknowledgment) = mpsc::channel();
+
+        dispatch_event_with(
+            &sample_config("fake notifier"),
+            completed_event(0),
+            false,
+            move |_, payload| {
+                observed
+                    .send((payload.success, payload.extra["legacy"].clone()))
+                    .expect("fixture receives the completion payload");
+                success_gate
+                    .recv_timeout(deadline)
+                    .expect("dispatch returns while the notifier is pending");
+                acknowledge
+                    .send(())
+                    .expect("fixture receives the acknowledgment");
+                Ok(())
+            },
+        );
+
+        let (success, event) = observation
+            .recv_timeout(deadline)
+            .expect("fake notifier received the terminal event");
+        assert!(success);
+        assert_eq!(
+            event,
+            serde_json::json!({
+                "event": "publish_completed",
+                "plan_id": "plan-1",
+                "total_packages": 4,
+                "success_count": 4,
+                "failure_count": 0,
+                "skipped_count": 0,
+                "result": "success",
+            })
+        );
+        allow_success.send(()).expect("permit the fake to succeed");
+        acknowledgment
+            .recv_timeout(deadline)
+            .expect("fake notifier acknowledged success");
+        // Acknowledgment happens inside the callback. The guard drops
+        // later, and the next serial admission test expects no workers.
+        let until = std::time::Instant::now() + deadline;
+        while active_test_deliveries() != 0 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert_eq!(active_test_deliveries(), 0, "worker did not exit");
     }
 
     #[test]

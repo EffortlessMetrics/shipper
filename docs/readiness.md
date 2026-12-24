@@ -1,16 +1,16 @@
 # Readiness Checking
 
-Readiness checking ensures that published crates are actually visible on the registry before proceeding with subsequent publishes. This is critical for workspace publishing where later packages depend on earlier ones.
+After Cargo accepts an upload, a registry can take time to show the new
+version. Shipper checks visibility before it continues with dependent
+packages. If a release stops here, **keep the state directory**. A timeout
+does not mean that another upload is safe.
 
 ## What Readiness Checking Does
 
-After successfully publishing a crate, Shipper verifies that the crate is available on the registry before continuing. This prevents failures where a later package tries to depend on a version that hasn't propagated yet.
-
-Readiness checking is especially important for:
-
-1. **Workspace publishing** - Where packages depend on each other
-2. **CI/CD pipelines** - Where timing is critical
-3. **Large workspaces** - Where propagation delays can cause issues
+Shipper can check for a version before starting an upload, wait for it after
+Cargo succeeds, and check it again during recovery. A poll reads registry
+information without spending a Cargo attempt from the
+[retry budget](failure-modes.md#global-retry-configuration).
 
 ## Readiness Methods
 
@@ -63,257 +63,153 @@ and leave the retry policy in effect. Retained retryable failures also keep
 that policy on transport errors. A zero attempt limit still produces a
 partial receipt for pending work.
 
-```bash
-shipper publish --readiness-method both
-```
-
-To prefer index over API when using `both`, set `prefer_index = true` in your `.shipper.toml` (this is a config-file-only setting):
-
-```toml
-[readiness]
-method = "both"
-prefer_index = true
-```
-
 ## Configuring Readiness Checking
 
 ### Configuration File
 
+These are the defaults in `.shipper.toml`. To query both sources with the
+index first, change `method` to `"both"` and `prefer_index` to `true`.
+Validate your edits with `shipper config validate` in the workspace root.
+
 ```toml
 [readiness]
-# Enable readiness checks (wait for registry visibility after publish)
 enabled = true
-# With "both", either API or index can confirm a version. Both must confirm absence.
 method = "api"
-# Initial delay before first poll
 initial_delay = "1s"
-# Maximum delay between polls
 max_delay = "60s"
-# Maximum total time to wait for visibility
 max_total_wait = "5m"
-# Base poll interval
 poll_interval = "2s"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
 jitter_factor = 0.5
-# Use index as primary method when Both is selected (config-only, no CLI flag)
 prefer_index = false
-# Custom index path for testing (config-only, optional)
-# index_path = "/path/to/custom/index"
 ```
 
 ### CLI Flags
 
-```bash
-# Disable readiness checks
-shipper publish --no-readiness
+Use these options on an approved `publish` or `resume` invocation. Both
+commands can upload packages. To check the installed options without
+starting a release, run `shipper publish --help` or `shipper resume --help`.
 
-# Set readiness method
-shipper publish --readiness-method api
-shipper publish --readiness-method index
-shipper publish --readiness-method both
+| Option | Effect |
+|---|---|
+| `--readiness-method both` | Select the sources for this run. Also accepts `api` or `index`. |
+| `--readiness-timeout 10m` | Set the polling budget for each visibility check. |
+| `--readiness-poll 5s` | Set the base interval after the first poll. |
+| `--no-readiness` | Disable repeated polling. Shipper still checks the API. |
 
-# Configure timeout
-shipper publish --readiness-timeout 10m
-
-# Configure poll interval
-shipper publish --readiness-poll 5s
-```
-
-> **Note:** `prefer_index` and `index_path` are config-file-only settings with no corresponding CLI flags.
+The legacy `--verify-timeout` and `--verify-poll` flags do not set these
+intervals. `--retry-jitter` changes retry delays for Cargo. To change the
+variation between visibility polls, set `readiness.jitter_factor` in the file.
 
 ### Configuration Options
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `enabled` | bool | `true` | Enable readiness checks |
-| `method` | enum | `api` | Method to use: `api`, `index`, or `both` |
-| `initial_delay` | duration | `1s` | Time to wait before first visibility check |
-| `max_delay` | duration | `60s` | Maximum delay between polls with exponential backoff |
-| `max_total_wait` | duration | `5m` | Maximum total time to wait for visibility |
-| `poll_interval` | duration | `2s` | Base interval between polls |
-| `jitter_factor` | float | `0.5` | Randomization factor for delays (0.0 = no jitter, 1.0 = full jitter) |
-| `prefer_index` | bool | `false` | When using `both`, prefer index over API (config-only) |
-| `index_path` | path | `None` | Custom index path for testing (config-only, optional) |
+| Setting | Meaning |
+|---|---|
+| `enabled` | Allow repeated polling when the selected policy permits it. |
+| `method` | Choose `api`, `index` or `both` as described [above](#readiness-methods). |
+| `initial_delay` | Wait this long before the first poll. Zero starts immediately. |
+| `poll_interval` | Start the interval between polls at this positive duration. |
+| `max_delay` | Cap the exponential interval **before** applying jitter. |
+| `max_total_wait` | Check this budget after each unsuccessful poll, including time spent waiting and making requests. |
+| `jitter_factor` | Vary subsequent intervals by this fraction. Use a finite value from `0.0` to `1.0` inclusive. |
+| `prefer_index` | In `both` mode, query the index first. This changes only the query order. |
+| `index_path` | Optionally read a single local sparse-index file for the crate. The default is the registry index. |
 
 ## How Readiness Checking Works
 
-1. **Initial Delay**: Wait for `initial_delay` before first check
-2. **Polling**: Check visibility at `poll_interval` with exponential backoff
-3. **Jitter**: Apply random variation to delays to avoid thundering herd
-4. **Timeout**: Fail if not visible within `max_total_wait`
-
 ### Polling Behavior
 
-Shipper uses exponential backoff with jitter for polling:
+The wait before poll 1 is exactly `initial_delay`. For poll 2, Shipper
+starts with `poll_interval`. It doubles that interval for each later poll
+(up to 16 doublings), caps it at `max_delay`, then applies jitter. A random
+draw affects only that wait. It never becomes the base for the next one.
 
-```
-Attempt 1: delay = initial_delay
-Attempt 2: delay = min(poll_interval * 2, max_delay)
-Attempt 3: delay = min(poll_interval * 4, max_delay)
-...
+These are **waits before individual polls**, excluding request time. Both
+columns use the default timing settings. The middle column turns off jitter
+with `jitter_factor = 0.0`.
+
+| Poll | No jitter | Default jitter of 0.5 |
+|---|---|---|
+| 1 | 1 s | 1 s |
+| 2 | 2 s | 1 to 3 s |
+| 3 | 4 s | 2 to 6 s |
+| 4 | 8 s | 4 to 12 s |
+| 5 | 16 s | 8 to 24 s |
+| 6 | 32 s | 16 to 48 s |
+| 7 | 60 s | 30 to 90 s |
+| 8 | 60 s | 30 to 90 s |
+
+The polling budget starts before the initial delay. Shipper checks the
+budget after a poll that has not found the version. A scheduled wait or
+request can run past `max_total_wait`. A positive result still succeeds.
+Allow time for that last request when setting a CI job timeout.
+
+### Reading the journal
+
+Use `shipper inspect-events` for a human-readable timeline. For a specific
+package, the following Bash example uses `jq` to show the recorded events
+in order. Replace the package name and version with yours.
+
+```bash
+set -o pipefail
+shipper inspect-events --format json |
+  jq -c 'select(.package == "my-core@0.3.0") | {timestamp, event_type}'
 ```
 
-Jitter is applied to each delay:
+Check the command status before relying on the output. Match the journal to
+the intended plan and registry. See the [worked journal](failure-modes.md#event-log-shippereventsjsonl)
+and the [archive inspection guide](how-to/inspect-state-and-receipts.md#inspect-a-downloaded-archive).
 
-```
-actual_delay = delay * (1 ± jitter_factor)
-```
+| Event | How to interpret it |
+|---|---|
+| `package_uploaded` | Cargo reported success. Preserve this checkpoint while checking visibility. |
+| `readiness_started` | A visibility check began. Count polls within this check. |
+| `readiness_poll_scheduled` | `delay_ms` is the wait scheduled before poll `attempt`. This event alone cannot prove the poll ran. |
+| `readiness_poll` | `visible` records a conclusive result. Failed probes can leave gaps in poll numbers. |
+| `readiness_complete` | Visibility was confirmed. Check for `package_published` to see the durable transition. |
+| `readiness_timeout` | The final observation was negative. `max_wait_ms` is the configured budget. |
+| `readiness_error` | The check was inconclusive or aborted. `duration_ms` records elapsed time. |
+
+A poll number is separate from the Cargo attempt number. When a poll has a
+scheduled wait, the corresponding readiness evidence records the same wait
+in `delay_before`. See the [evidence contract](INVARIANTS.md#readiness-evidence-matches-readiness-events).
 
 ## Troubleshooting Readiness Issues
 
-### Issue: Readiness timeout exceeded
-
-**Symptoms**: Publish fails with "readiness timeout" error
-
-**Cause**: The crate didn't become visible within the configured timeout
-
-**Solutions**:
-1. Increase the timeout: `--readiness-timeout 10m`
-2. Check if the registry is experiencing issues
-3. Verify the crate was actually uploaded
-4. Use `shipper inspect-events` to see the readiness check attempts
-
-### Issue: Readiness checks are slow
-
-**Symptoms**: Readiness checks take a long time
-
-**Cause**: Index-based checks can be slow for large registries
-
-**Solutions**:
-1. Use API-based readiness: `--readiness-method api`
-2. Increase the poll interval to reduce check frequency: `--readiness-poll 5s`
-3. Use a local index mirror
-
-### Issue: Readiness checks fail even though crate was published
-
-**Symptoms**: Publish succeeded but readiness checks fail
-
-**Cause**: Registry propagation delay or API/index inconsistency
-
-**Solutions**:
-1. Use both methods: `--readiness-method both`
-2. Increase the timeout to allow propagation
-3. Check the registry manually to confirm the crate exists
-4. Use `shipper inspect-events` to see detailed readiness attempts
-
-### Issue: Index checks are slow
-
-**Symptoms**: Readiness checks take a long time when using `index` or `both` methods
-
-**Cause**: The sparse index is large and checking it requires downloading and parsing index files
-
-**Solutions**:
-1. Use API-based readiness for faster checks: `--readiness-method api`
-2. Increase the timeout: `--readiness-timeout 10m`
-3. Use a local index mirror for faster access
-
-### Issue: Index shows stale data
-
-**Symptoms**: Index checks fail even though the crate was successfully published
-
-**Cause**: The sparse index hasn't been updated yet (propagation delay)
-
-**Solutions**:
-1. Use API-based readiness instead: `--readiness-method api`
-2. Use both methods: `--readiness-method both` (set `prefer_index = false` in `.shipper.toml` to prioritize API)
-3. Increase the timeout to allow index propagation
-4. Check mirror freshness or wait for propagation. Keep the reviewed lockfile unchanged.
-
-### Issue: Index records do not match the crate
-
-For HTTP, cached and local sparse-index data, each record needs a `name` and
-a valid Cargo `vers`. Check the spelling and case of the crate name. A local
-`index_path` selects one file. A file for one workspace member cannot prove
-that a second member is present or absent, even if both share a version.
-Use a registry with a sparse-index endpoint for each member or omit the local
-override. Keep the reviewed registry selection and lockfile unchanged.
-
-### Issue: Custom index path not found
-
-**Symptoms**: Readiness checks fail with "index path not found" error
-
-**Cause**: The configured `index_path` doesn't exist or is not accessible
-
-**Solutions**:
-1. Verify the index path is correct
-2. Remove the `index_path` setting to use the default index
-3. Ensure the path is accessible to the shipper process
+- **Cargo succeeded but the version is missing.** Preserve the original
+  evidence, inspect the [package state](reference/state-files.md), and check
+  the exact registry, crate and version. An uploaded package needs visibility
+  verification. A timed-out request or stale mirror cannot rule out an upload.
+- **A check failed or the journal ends mid-poll.** Confirm that the prior
+  process has stopped. Inspect the original registry and any selected mirror.
+  An earlier negative result cannot settle a later unknown observation.
+  Follow [recovery guidance](tutorials/recover-from-interruption.md) before
+  running a command that can publish.
+- **The index is stale or unreadable.** Check mirror freshness, access and
+  record names. HTTP, cached and local sparse-index records must name the
+  requested crate and a valid Cargo `vers`. A local `index_path` selects one
+  file. A record for one workspace member cannot prove that another member
+  is present or absent, even if they share a version. Keep your reviewed
+  registry selection and lockfile intact.
 
 ## Performance Considerations
 
-### Choosing the Right Method
-
-- **For fast publishes**: Use `api` method
-- **For reliability**: Use `both` method
-- **For large registries**: Use `index` method if API is slow
-- **For CI/CD**: Use `both` method with increased timeout
-
-### Optimizing for Speed
-
-```toml
-[readiness]
-# Faster but less reliable configuration
-enabled = true
-method = "api"
-initial_delay = "500ms"
-poll_interval = "1s"
-max_total_wait = "2m"
-```
-
-### Optimizing for Reliability
-
-```toml
-[readiness]
-# Slower but more reliable configuration
-enabled = true
-method = "both"
-prefer_index = true
-initial_delay = "2s"
-poll_interval = "3s"
-max_total_wait = "10m"
-```
-
-### Reducing Registry Load
-
-```toml
-[readiness]
-# Reduce poll frequency to minimize registry load
-enabled = true
-method = "api"
-initial_delay = "5s"
-poll_interval = "10s"
-max_total_wait = "5m"
-jitter_factor = 0.8  # High jitter to spread out requests
-```
+For a future release, use the journal to choose an interval and budget that
+fit the registry's propagation time. A larger `poll_interval` reduces request
+frequency and can delay detection. With `both`, a poll may make two probes.
+Jitter spreads requests from concurrent clients over time. Avoid changing
+sources during recovery to work around an inconclusive result.
 
 ## Disabling Readiness Checks
 
-**Warning**: Disabling readiness checks can lead to publish failures in workspace scenarios where packages depend on each other. Only disable if you understand the risks.
-
-```bash
-# Disable readiness checks (not recommended for workspaces)
-shipper publish --no-readiness
-```
-
-Or in configuration:
-
-```toml
-[readiness]
-enabled = false
-```
-
-## Best Practices
-
-1. **Always enable readiness checks for workspaces** - Prevents dependency failures
-2. **Use API method for speed in most cases** - Fast and reliable enough for most users
-3. **Use both for critical publishes** - Require consistent negative evidence before retrying
-4. **Adjust timeout based on registry performance** - Some registries are slower than others
-5. **Monitor readiness check times** - Use `shipper inspect-events` to track performance
-6. **Use jitter to avoid thundering herd** - Especially important for CI/CD with multiple jobs
+`--no-readiness`, `enabled = false` and the `fast` policy disable repeated
+polling. The visibility check then uses one immediate API observation,
+regardless of the selected method. A new version may still be propagating
+when that observation runs. The pre-upload checks described
+[above](#interpreting-registry-evidence) still apply.
 
 ## Related Documentation
 
-- [Configuration](configuration.md) - Configuration file options
-- [Failure Modes](failure-modes.md) - Common failure scenarios and solutions
-- [Preflight](preflight.md) - Pre-flight verification
-- [README](../README.md) - Main documentation
+- [Configuration](configuration.md#readiness)
+- [Failure modes and retry policy](failure-modes.md)
+- [Preflight checks](preflight.md)
+- [State files and receipts](reference/state-files.md)

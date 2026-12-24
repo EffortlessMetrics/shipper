@@ -119,7 +119,7 @@ pub(crate) fn run(
         state_dir: configured_state_dir.display().to_string(),
         outcome,
     };
-    write_report(&report, format)
+    crate::stdout_report("durable status", |out| write_report(out, &report, format))
 }
 
 fn load_evidence(
@@ -136,9 +136,19 @@ fn load_evidence(
         )
     })?;
     let (state, receipt) = if encryption.enabled {
+        // The legacy loader accepts plaintext too. A parse failure alone
+        // cannot distinguish a different key from damaged or invalid JSON.
+        let unreadable = |file: &str| {
+            anyhow::anyhow!(
+                "cannot read {} with encryption enabled. Check file access and the original passphrase, preserve the files and compare them with the retained copy",
+                resolved_state_dir.join(file).display()
+            )
+        };
         (
-            load_state_encrypted(resolved_state_dir, encryption)?,
-            load_receipt_encrypted(resolved_state_dir, encryption)?,
+            load_state_encrypted(resolved_state_dir, encryption)
+                .map_err(|_| unreadable(STATE_FILE))?,
+            load_receipt_encrypted(resolved_state_dir, encryption)
+                .map_err(|_| unreadable(RECEIPT_FILE))?,
         )
     } else {
         (
@@ -790,39 +800,52 @@ fn unknown_safety(reason: impl Into<String>) -> SafeResumePosture {
     }
 }
 
-fn write_report(report: &DurableStatusReport, format: &str) -> Result<()> {
+fn write_report(
+    out: &mut impl std::io::Write,
+    report: &DurableStatusReport,
+    format: &str,
+) -> Result<()> {
     if format == "json" {
         let json =
             serde_json::to_string_pretty(report).context("serialize durable status report")?;
-        println!("{json}");
+        writeln!(out, "{json}")?;
         return Ok(());
     }
 
-    println!("Durable result: {}", report.outcome.status.human_label());
-    println!("Publication performed: no");
+    writeln!(
+        out,
+        "Durable result: {}",
+        report.outcome.status.human_label()
+    )?;
+    writeln!(out, "Publication performed: no")?;
     if let Some(plan_id) = &report.outcome.plan_id {
-        println!("Plan ID: {plan_id}");
+        writeln!(out, "Plan ID: {plan_id}")?;
     }
     if let Some(result) = &report.outcome.execution_result {
-        println!("Execution result: {}", execution_result_label(result));
+        writeln!(out, "Execution result: {}", execution_result_label(result))?;
     }
     let safety = match report.outcome.safe_to_resume.value {
         Some(true) => "yes",
         Some(false) => "no",
         None => "unknown",
     };
-    println!(
+    writeln!(
+        out,
         "Safe to resume: {safety} — {}",
         report.outcome.safe_to_resume.reason
-    );
+    )?;
     match report.outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", report.outcome.next_action.reason),
-        None => println!("Next: {}", report.outcome.next_action.reason),
+        Some(command) => writeln!(
+            out,
+            "Next: {command} — {}",
+            report.outcome.next_action.reason
+        )?,
+        None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
     }
     if report.outcome.evidence.is_empty() {
-        println!("Evidence: none");
+        writeln!(out, "Evidence: none")?;
     } else {
-        println!("Evidence: {}", report.outcome.evidence.join(", "));
+        writeln!(out, "Evidence: {}", report.outcome.evidence.join(", "))?;
     }
     Ok(())
 }
@@ -841,13 +864,13 @@ mod tests {
     use std::path::PathBuf;
 
     use anyhow::{Result, ensure};
-    use chrono::Utc;
     use shipper_core::cli_bridge::UnknownLivenessReason;
     use shipper_core::types::{
         EnvironmentFingerprint, EventType, PackageEvidence, PackageProgress, PackageReceipt,
         PlannedPackage, PublishEvent, ReconciliationOperatorAction, ReconciliationOutcome,
         ReconciliationRecord, ReconciliationTrigger,
     };
+    use shipper_types::Timestamp;
 
     use super::*;
 
@@ -894,7 +917,7 @@ mod tests {
         ReleasePlan {
             plan_version: "shipper.plan.v1".into(),
             plan_id: "plan-a".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: registry(),
             packages: vec![PlannedPackage {
                 name: "demo".into(),
@@ -907,7 +930,7 @@ mod tests {
     }
 
     fn state(package_state: PackageState) -> ExecutionState {
-        let now = Utc::now();
+        let now = Timestamp::now();
         ExecutionState {
             state_version: "shipper.state.v1".into(),
             plan_id: "plan-a".into(),
@@ -929,7 +952,7 @@ mod tests {
     }
 
     fn receipt(result: ExecutionResult, package_state: PackageState) -> Receipt {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Receipt {
             receipt_version: "shipper.receipt.v2".into(),
             plan_id: "plan-a".into(),
@@ -1029,7 +1052,7 @@ mod tests {
             let mut log = EventLog::new();
             for event_type in events {
                 log.record(PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     package: package.into(),
                     event_type,
                 });
@@ -1554,7 +1577,8 @@ mod tests {
         ] {
             let mut batch = EventLog::new();
             batch.record(PublishEvent {
-                timestamp: chrono::DateTime::from_timestamp(seconds, 0).context("fixture time")?,
+                timestamp: shipper_types::Timestamp::from_second(seconds)
+                    .context("fixture time")?,
                 package: key.into(),
                 event_type: EventType::PublishReconciled { outcome },
             });
@@ -1622,7 +1646,7 @@ mod tests {
                     schema_version: "shipper.reconciliation.v1".into(),
                     plan_id: "plan-a".into(),
                     registry: registry(),
-                    generated_at: Utc::now(),
+                    generated_at: Timestamp::now(),
                     evidence_sources: Vec::new(),
                     records: vec![ReconciliationRecord {
                         package: "demo@0.1.0".into(),
@@ -1676,7 +1700,7 @@ mod tests {
         let state_dir = td.path().join(".operator-state");
         let mut log = EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "retained-outside-plan@0.1.0".into(),
             event_type: EventType::PackageCleanupIncomplete {
                 message: "rehearsal process cleanup could not be confirmed".into(),

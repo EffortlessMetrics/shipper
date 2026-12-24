@@ -4,11 +4,11 @@ expression: normalize_stderr(&stdout)
 ---
 Run preflight checks without publishing.
 
-Validates everything that can fail a live publish — git cleanliness,
-registry reachability, token availability, dry-run, ownership — and
-prints a `Finishability` verdict (PROVEN / NOT PROVEN / FAILED). No
-crate is uploaded. Run this before `publish` on any run you cannot
-afford to restart from scratch.
+Checks the configured release policy, workspace and registry evidence.
+PROVEN means the requested checks passed. NOT PROVEN means some evidence
+is missing. FAILED means a check failed. Preflight can run Cargo dry runs
+and write audit evidence. It uploads no crates and cannot guarantee that a
+later publish will succeed.
 
 Preflight reserves the journal and isolates its audit when publication
 evidence exists. Use --preflight-only to avoid reading the retained run.
@@ -27,7 +27,7 @@ Options:
       --preflight-only
           Run preflight as a standalone audit.
           
-          Writes events to a session-scoped `preflight-only-<session>.events.jsonl` sidecar under `state_dir`, does not append to the authoritative `events.jsonl`, and never writes publish state (`state.json`). Use this when you want a fresh Proven/NotProven/Failed signal without mutating resumable publish state. Part of [#100 Prove](https://github.com/EffortlessMetrics/shipper/issues/100).
+          Writes events to a session-scoped `preflight-only-<session>.events.jsonl` sidecar under `state_dir`, does not append to the authoritative `events.jsonl`, and never writes publish state (`state.json`). Use this when you want a fresh Proven/NotProven/Failed signal without mutating resumable publish state.
 
       --config <CONFIG>
           Path to a custom configuration file (.shipper.toml)
@@ -47,7 +47,7 @@ Options:
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
 
       --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
+          Select workspace packages by name (repeatable). Defaults to all publishable members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
@@ -67,114 +67,28 @@ Options:
           A successful public owners query does not prove publish authority.
 
       --no-verify
-          Pass --no-verify to cargo publish
-
-      --max-attempts <MAX_ATTEMPTS>
-          Cumulative max attempts per crate across publish and resume (default: 6)
-
-      --base-delay <BASE_DELAY>
-          Base backoff delay (e.g. 2s, 500ms; default: 2s)
-
-      --max-delay <MAX_DELAY>
-          Max backoff delay (e.g. 2m; default: 2m)
-
-      --retry-strategy <RETRY_STRATEGY>
-          Retry strategy: immediate, exponential (default), linear, constant
-
-      --retry-jitter <RETRY_JITTER>
-          Jitter factor for retry delays (0.0 = no jitter, 1.0 = full jitter; default: 0.5)
-
-      --verify-timeout <VERIFY_TIMEOUT>
-          How long to wait for registry visibility after a successful publish (default: 2m)
-
-      --verify-poll <VERIFY_POLL>
-          Poll interval for checking registry visibility (default: 5s)
-
-      --readiness-method <READINESS_METHOD>
-          Check visibility with api (default), index, or both. With both, either can confirm a version and both must confirm absence
-
-      --readiness-timeout <READINESS_TIMEOUT>
-          How long to wait for registry visibility during readiness checks (default: 5m)
-
-      --readiness-poll <READINESS_POLL>
-          Poll interval for readiness checks (default: 2s)
-
-      --no-readiness
-          Disable readiness checks (for advanced users)
-
-      --force-resume
-          Force resume even if the computed plan differs from the state file
-
-      --force
-          Override unknown lock metadata; never an active OS guard
+          Skip Cargo dry runs. The missing check can prevent proof.
 
       --lock-timeout <LOCK_TIMEOUT>
           Minimum age for confirmed abandoned legacy locks (e.g. 1h, 30m; default: 1h)
 
       --policy <POLICY>
-          Publish policy: safe (verify+strict), balanced (verify when needed), fast (no verify; default: safe)
+          Select safe (default), balanced or fast. Balanced skips ownership checks. Fast also skips preflight dry runs and readiness checks
 
       --verify-mode <VERIFY_MODE>
           Verify mode: workspace (default), package (per-crate), none (no verify)
 
-      --parallel
-          Enable parallel publishing (packages at the same dependency level are published concurrently)
-
-      --max-concurrent <MAX_CONCURRENT>
-          Maximum number of concurrent publish operations (implies --parallel)
-
-      --per-package-timeout <PER_PACKAGE_TIMEOUT>
-          Timeout per package publish operation when using parallel mode (e.g. 30m, 1h)
-
-      --webhook-url <WEBHOOK_URL>
-          Webhook URL to send publish event notifications to
-
-      --webhook-secret <WEBHOOK_SECRET>
-          Optional secret for signing webhook payloads
-
-      --encrypt
-          Read encrypted state and receipt with status --durable; execution does not support encryption
-
-      --encrypt-passphrase <ENCRYPT_PASSPHRASE>
-          Passphrase for encrypted durable status (prefer the SHIPPER_ENCRYPT_KEY environment variable)
-
       --registries <REGISTRIES>
-          Target registries for multi-registry publishing (comma-separated list) Example: --registries crates-io,my-registry
-
-      --all-registries
-          Publish to all configured registries
-
-      --resume-from <RESUME_FROM>
-          Select where resume begins: sequential uses the named package and later plan entries; parallel uses its whole dependency level and later levels
-
-      --rehearsal-registry <REHEARSAL_REGISTRY>
-          Name of a registry (from `[[registries.registries]]` in `.shipper.toml`) to rehearse the publish against before live dispatch.
-          
-          Runs the rehearsal publish flow against the alternate registry and enables the live-publish rehearsal gate when configured.
-
-      --skip-rehearsal
-          Skip rehearsal even if `.shipper.toml` enables it.
-          
-          Use with caution — rehearsal is the proof boundary between "we built it" and "we verified it actually resolves from a registry." Bypassing it should be rare.
-
-      --smoke-install <CRATE>
-          Crate name to smoke-install after a successful rehearsal.
-          
-          Runs `cargo install --registry <rehearsal> <CRATE>` against the rehearsal registry to prove the crate actually resolves and installs end-to-end — the scenario that workspace-path dependencies defeat and that killed the rc.1 first-publish.
-          
-          The named crate must be in the plan AND have a `[[bin]]` target. Library-only crates cannot be smoke-installed directly; use a consumer-workspace build instead (follow-on).
+          Select one target from the configured registry catalog
 
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
-      --verbose
-          Show detailed dependency analysis for plan command
-
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

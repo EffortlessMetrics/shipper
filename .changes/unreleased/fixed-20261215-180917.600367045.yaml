@@ -1,0 +1,6 @@
+kind: fixed
+body: Protect existing review files in the Bash example for yank plans and stop on failed output. The help for `plan-yank` and `remediate` explains how to recognize a stale or incomplete plan.
+time: 2026-12-15T18:09:17.600367045-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

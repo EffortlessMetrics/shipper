@@ -77,9 +77,16 @@ The short compatibility summary is:
   migration cycle;
 - automation must check the preflight verdict because `failed` and
   `not_proven` assessments can still exit `0`;
-- a finalized partial result exits `2` even when every package failed.
-  Invalid arguments and a missing subcommand can also return `2` without
-  starting publication. Check the current outcome before recovery.
+- when reporting succeeds, `publish` and `resume` exit `2` for a partial
+  result, even when every package failed.
+  An unknown flag or a missing subcommand also returns `2` without starting
+  publication. Later option validation can fail with exit `1`. A lost report
+  can also cause exit `1` after uploads. Preserve the state directory and
+  check each registry before retrying.
+- Remove `--package`, `--api-base`, `--registries` and `--all-registries` from
+  `clean`, `yank`, `plan-yank`, `fix-forward` and `remediate` wrappers.
+  `clean` also rejects `--registry`. Archive the inactive state directory
+  before cleanup.
 - CLI wrappers must propagate the `ExitCode` returned by `shipper_cli::run()`.
   Remove previously ignored `retry.per_error` class settings before running.
 - Keep the whole state directory on a local filesystem that supports hard

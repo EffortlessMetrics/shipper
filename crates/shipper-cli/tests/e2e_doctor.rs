@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command as StdCommand;
 use std::thread;
 
 use assert_cmd::Command;
@@ -52,17 +51,11 @@ fn loopback_shipper_cmd() -> Command {
     command
 }
 
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
+
 fn init_git_repo(root: &Path) {
-    let output = StdCommand::new("git")
-        .arg("init")
-        .current_dir(root)
-        .output()
-        .expect("git init");
-    assert!(
-        output.status.success(),
-        "git init failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    git_fixture::git(root, &["init"]);
 }
 
 struct TestRegistry {
@@ -949,4 +942,107 @@ fn doctor_reports_dirty_git_remediation() {
         ));
 
     registry.join();
+}
+
+#[test]
+fn doctor_preserves_unknown_git_status_and_accepts_a_clean_control() {
+    let workspace = tempdir().unwrap();
+    let root = workspace.path();
+    let state = tempdir().unwrap();
+    create_workspace(root);
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "/target/\n/Cargo.lock\n").unwrap();
+    git_fixture::git(root, &["add", "."]);
+    git_fixture::git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "-m",
+            "fixture",
+        ],
+    );
+    let index = root.join(".git/index");
+    let good = fs::read(&index).unwrap();
+    let head = git_fixture::git(root, &["rev-parse", "HEAD"]);
+    // Only the index in this new fixture is unreadable. HEAD and repository
+    // discovery still work. Repair the same index for a positive control.
+    for known in [false, true] {
+        fs::write(&index, if known { good.as_slice() } else { b"truncated" }).unwrap();
+        let status = git_fixture::git_output(root, &["status", "--porcelain"]);
+        assert_eq!(status.status.success(), known);
+        assert!(status.stdout.is_empty());
+        assert_eq!(git_fixture::git(root, &["rev-parse", "HEAD"]), head);
+        for (format, explicit_git) in [
+            ("json", false),
+            ("text", false),
+            ("json", true),
+            ("text", true),
+        ] {
+            let registry = spawn_registry(1);
+            let mut command = loopback_shipper_cmd();
+            if explicit_git {
+                command.env("SHIPPER_GIT_BIN", "git");
+            } else {
+                command.env_remove("SHIPPER_GIT_BIN");
+            }
+            let output = command
+                .current_dir(root)
+                .timeout(std::time::Duration::from_secs(30))
+                .env("CARGO_REGISTRY_TOKEN", "DOCTOR_GIT_MARKER")
+                .args(["--api-base", &registry.base_url, "--state-dir"])
+                .arg(state.path())
+                .args(["doctor", "--format", format])
+                .assert()
+                .success();
+            registry.join();
+            let out = String::from_utf8_lossy(&output.get_output().stdout);
+            assert!(!out.contains("DOCTOR_GIT_MARKER"));
+            assert!(
+                !String::from_utf8_lossy(&output.get_output().stderr).contains("DOCTOR_GIT_MARKER")
+            );
+            if !known {
+                assert_eq!(fs::read(&index).unwrap(), b"truncated");
+            }
+            if format == "json" {
+                let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+                let report = &result["reports"][0];
+                assert_eq!(report["git"]["is_repository"], true);
+                assert_eq!(report["git"]["commit"], head);
+                if known {
+                    assert_eq!(report["git"]["dirty"], false);
+                } else {
+                    assert!(report["git"]["dirty"].is_null(), "{out}");
+                }
+                for summary in [&report["summary"], &result["summary"]] {
+                    let unknown = summary["unknown_checks"].as_array().unwrap();
+                    assert_eq!(
+                        unknown.iter().any(|item| item == "git context"),
+                        !known,
+                        "{out}"
+                    );
+                    if known {
+                        assert_eq!(summary["blocker_count"], 0, "{out}");
+                        assert_eq!(summary["skipped_or_unknown_count"], 0, "{out}");
+                    } else {
+                        assert_eq!(summary["readiness"], "incomplete", "{out}");
+                        assert_eq!(
+                            summary["next_action"]["kind"], "investigate_unknowns",
+                            "{out}"
+                        );
+                    }
+                }
+            } else {
+                assert!(out.contains(&head), "{out}");
+                assert_eq!(out.contains("git_dirty: false"), known, "{out}");
+                assert_eq!(out.contains("git_dirty: unknown"), !known, "{out}");
+                assert_eq!(out.contains("Doctor: incomplete"), !known, "{out}");
+                assert_eq!(out.contains("Unknown: git context"), !known, "{out}");
+            }
+        }
+    }
 }

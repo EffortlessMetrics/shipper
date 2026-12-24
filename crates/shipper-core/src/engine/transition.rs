@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::state::events::EventLog;
 use crate::state::execution_state;
@@ -271,8 +271,8 @@ fn persist(
     if let Some(detail) = attempt_detail {
         crate::state::record_attempt_detail(&mut next_state.attempt_history, detail);
     }
-    progress.last_updated_at = Utc::now();
-    next_state.updated_at = Utc::now();
+    progress.last_updated_at = Timestamp::now();
+    next_state.updated_at = Timestamp::now();
 
     event_log
         .write_to_file(events_path)
@@ -291,7 +291,7 @@ mod tests {
     use std::fs::File;
 
     use anyhow::Context;
-    use chrono::Utc;
+    use jiff::Timestamp;
     use tempfile::tempdir;
 
     use super::{
@@ -305,7 +305,7 @@ mod tests {
     };
 
     fn state() -> ExecutionState {
-        let now = Utc::now();
+        let now = Timestamp::now();
         ExecutionState {
             state_version: "shipper.state.v1".to_string(),
             plan_id: "plan-transition-test".to_string(),
@@ -328,7 +328,7 @@ mod tests {
 
     fn published_event() -> PublishEvent {
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackagePublished { duration_ms: 7 },
             package: "demo@1.0.0".to_string(),
         }
@@ -336,7 +336,7 @@ mod tests {
 
     fn attempted_event(attempt: u32) -> PublishEvent {
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageAttempted {
                 attempt,
                 command: "cargo publish -p demo".to_string(),
@@ -454,7 +454,7 @@ mod tests {
     }
 
     fn attempt_detail() -> AttemptDetail {
-        let now = Utc::now();
+        let now = Timestamp::now();
         AttemptDetail {
             package: "demo".to_string(),
             version: "1.0.0".to_string(),

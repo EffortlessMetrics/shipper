@@ -36,6 +36,7 @@ The public `shipper::store` re-export stays either way.
 
 - Trait stays as a trait — has multiple impls (filesystem, future cloud, mock for tests).
 - Filesystem impl writes atomically via temp file + rename (see `crate::state::save_state`).
+- Before clearing the journal, archive the current rehearsal receipt. Removing a later start without retiring an older pass can authorize stale evidence. Keep the CLI cleanup and public `FileStore::clear` tests paired.
 - Tests exercise corrupt/truncated/empty-JSON inputs — load must never panic.
 - Snapshots live under `crates/shipper/src/snapshots/shipper__state__store__snapshot_tests__*.snap`.
 

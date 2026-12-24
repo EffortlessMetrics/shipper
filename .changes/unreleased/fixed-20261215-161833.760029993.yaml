@@ -1,0 +1,6 @@
+kind: fixed
+body: Start the crate guide with a plan, preserve JSON errors and exit codes in the Rust CLI wrapper example, and run binary tests only when the optional CLI is enabled.
+time: 2026-12-15T16:18:33.760029993-05:00
+custom:
+    Audience: Mixed
+    Importance: Detailed

@@ -1,0 +1,6 @@
+kind: maintenance
+body: "Nightly fuzzing now covers all targets over a week in three batches. Maintainers can run the full inventory on demand and inspect per-target execution counts, logs, seeds and crash inputs."
+time: 2026-12-22T03:52:53Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

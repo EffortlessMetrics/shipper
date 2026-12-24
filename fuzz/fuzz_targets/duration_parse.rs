@@ -12,7 +12,7 @@ fuzz_target!(|data: &[u8]| {
     // parse_duration must never panic on any input
     if let Ok(d) = parse_duration(input) {
         // A successfully parsed duration formatted and re-parsed should roundtrip
-        let formatted = humantime::format_duration(d).to_string();
+        let formatted = awhile::format_duration(d).to_string();
         let reparsed = parse_duration(&formatted).expect("formatted duration must re-parse");
         assert_eq!(
             reparsed, d,
@@ -22,7 +22,11 @@ fuzz_target!(|data: &[u8]| {
 
     // Try substrings — parsing should never panic
     for i in 0..input.len().min(32) {
-        let _ = parse_duration(&input[i..]);
-        let _ = parse_duration(&input[..input.len() - i]);
+        if let Some(suffix) = input.get(i..) {
+            let _ = parse_duration(suffix);
+        }
+        if let Some(prefix) = input.get(..input.len() - i) {
+            let _ = parse_duration(prefix);
+        }
     }
 });

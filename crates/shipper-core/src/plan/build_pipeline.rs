@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use cargo_metadata::{Metadata, PackageId};
-use chrono::Utc;
+use jiff::Timestamp;
 use shipper_types::{PlannedWorkspace, ReleasePlan, ReleaseSpec};
 
 use super::assembly::{compute_plan_id, dependency_map, planned_packages};
@@ -54,7 +54,7 @@ pub(super) fn build_plan_from_metadata(
         plan: ReleasePlan {
             plan_version: crate::state::execution_state::CURRENT_PLAN_VERSION.to_string(),
             plan_id,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: spec.registry.clone(),
             packages,
             dependencies,

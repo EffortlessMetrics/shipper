@@ -1,32 +1,39 @@
 # shipper-config
 
-# shipper-config
+Load a workspace's `.shipper.toml`, check its values and combine them
+with explicit overrides. Use this crate when a Rust driver needs the same
+configuration model as the Shipper CLI.
 
-Configuration file handling and `.shipper.toml` parsing.
+## Apply a per-run override
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+```rust
+use shipper_config::{CliOverrides, ShipperConfig};
 
-## License
+let config = ShipperConfig::default();
+config.validate().expect("valid defaults");
+let options = config.build_runtime_options(CliOverrides {
+    max_attempts: Some(3),
+    ..Default::default()
+});
 
-MIT OR Apache-2.0
-
-
-## Purpose
-
-Configuration file handling for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Development commands
-
-```bash
-cargo check -p shipper-config
-cargo test -p shipper-config
-cargo test -p shipper-config --all-features
-cargo fmt -p shipper-config
-cargo clippy -p shipper-config --all-targets --all-features -- -D warnings
+assert_eq!(options.max_attempts, 3);
+assert!(options.webhook.url.is_empty());
 ```
 
-## Contributing
+To read an existing file, use `ShipperConfig::load_from_file`. If the
+file is optional, `load_from_workspace` returns `Ok(None)` when the workspace
+root has no `.shipper.toml`. Validate programmatically constructed settings
+before building runtime options. Diagnostic loaders omit value checks.
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+In TOML, set `policy = "custom"` under `[retry]` to use individual timing
+and attempt settings. Presets supply their own values. Review the
+[configuration guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/configuration.md) before enabling a webhook
+or choosing a rehearsal target.
+
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-config` to check the crate and its
+documentation examples.
+
+Licensed under MIT OR Apache-2.0.

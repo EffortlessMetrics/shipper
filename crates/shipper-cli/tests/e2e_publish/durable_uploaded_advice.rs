@@ -144,6 +144,17 @@ fn verify_visibility_resume(parallel: bool, partial: bool, response: u16) -> Res
             "{resumed:?}"
         );
         ensure!(!receipt_path.exists());
+        let diagnostic = std::str::from_utf8(&resumed.stderr)?;
+        ensure!(
+            diagnostic.contains("preserve")
+                && diagnostic.contains("shipper status --durable")
+                && diagnostic.contains("registry")
+                && diagnostic.contains(&fixture.state_dir.display().to_string())
+                && !diagnostic.contains("shipper clean")
+                && !diagnostic.contains("--force")
+                && !diagnostic.contains("delete state"),
+            "unverified visibility must preserve the upload and guide inspection: {diagnostic}"
+        );
     }
     if let Some(prior) = prior {
         let files = evidence_bytes(&fixture.state_dir)?;

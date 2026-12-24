@@ -1,3 +1,6 @@
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -692,11 +695,8 @@ Token Detected: ✗
 Finishability: NOT PROVEN
 
 Packages:
-┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
-│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
-├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ unverified  │ passed      │
-└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
+Package     Published New Auth    Owners  Authority  Dry-run
+demo@0.1.0  No        Yes -       skipped unverified passed
 
 Summary:
   Total packages: 1
@@ -721,7 +721,7 @@ Proof explanation:
     - registry acceptance and post-publish visibility are recorded during publish/resume.
 
 Result: preflight completed with advisory proof gaps; no packages were published
-Next: ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection
+Next: Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection.
 "#
     );
     registry.join();
@@ -826,7 +826,7 @@ fn preflight_command_with_json_flag() {
     assert!(json["outcome"]["next_action"].get("command").is_none());
     assert_eq!(
         json["outcome"]["next_action"]["reason"],
-        "ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection"
+        "Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection."
     );
     registry.join();
 }
@@ -909,7 +909,7 @@ exec "$REAL_CARGO" "$@"
             .args(flags)
             .args(["preflight", "--preflight-only", "--format", "json"])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("CARGO_HOME", td.path().join("cargo-home"))
             .env_remove("CARGO_REGISTRY_TOKEN")
@@ -1002,7 +1002,7 @@ fn preflight_contradictory_registry_observations_remain_investigative() {
                 "json",
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "0")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1063,7 +1063,7 @@ fn preflight_empty_plan_reports_workspace_failure_without_registry_proof() {
                 format,
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "17")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1150,7 +1150,10 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
         });
         let registry = TestRegistry { base_url, handle };
         let (cargo, ledger) = preflight_cargo_fixture(td.path());
+        let audit = td.path().join("audit");
         let output = loopback_shipper_cmd()
+            .arg("--state-dir")
+            .arg(&audit)
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("--api-base")
@@ -1167,7 +1170,7 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
                 format,
             ])
             .env("SHIPPER_CARGO_BIN", &cargo)
-            .env("REAL_CARGO", env::var("CARGO").expect("actual cargo"))
+            .env("REAL_CARGO", cargo_proxy::upstream())
             .env("CARGO_CALL_LEDGER", &ledger)
             .env("FIXTURE_DRY_RUN_EXIT", "0")
             .env("CARGO_HOME", td.path().join("cargo-home"))
@@ -1181,6 +1184,33 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
             String::from_utf8_lossy(&output.stderr)
         );
         registry.join();
+        let journals = fs::read_dir(&audit)
+            .expect("audit directory")
+            .map(|file| file.expect("audit entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect::<Vec<_>>();
+        let [journal] = journals.as_slice() else {
+            panic!("expected one assessment journal, got {journals:?}");
+        };
+        let events = fs::read_to_string(journal).expect("events");
+        let owners = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("event"))
+            .filter(|event| event["event_type"]["type"] == "preflight_ownership_check")
+            .map(|event| event["event_type"].clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            owners,
+            serde_json::json!([
+                {"type": "preflight_ownership_check", "crate_name": "demo",
+                 "owners_query_status": "passed", "verified": false},
+                {"type": "preflight_ownership_check", "crate_name": "other",
+                 "owners_query_status": "failed", "verified": false}
+            ])
+            .as_array()
+            .unwrap()
+            .as_slice()
+        );
         if format == "json" {
             let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
             assert_eq!(report["finishability"], "not_proven");
@@ -1192,6 +1222,17 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
                 .iter()
                 .find(|item| item["id"] == "owners_query")
                 .expect("query proof");
+            assert_eq!(query["status"], "partial");
+            let failed = report["failed_checks"].as_array().expect("failed checks");
+            assert_eq!(failed.len(), 1);
+            assert_eq!(failed[0]["id"], "owners_query");
+            assert_eq!(failed[0]["status"], "failed");
+            assert_eq!(failed[0]["packages"], serde_json::json!(["other@0.1.0"]));
+            assert_eq!(report["outcome"]["status"], "not_proven");
+            assert_eq!(
+                report["outcome"]["next_action"]["kind"],
+                "investigate_unknowns"
+            );
             assert_eq!(query["packages"], serde_json::json!(["demo@0.1.0"]));
             assert!(
                 query["summary"]
@@ -1203,11 +1244,20 @@ fn preflight_mixed_owners_queries_report_the_successful_fraction() {
             let stdout = shipper_output_sanitizer::strip_ansi(
                 &String::from_utf8(output.stdout).expect("stdout"),
             );
+            assert!(
+                stdout
+                    .lines()
+                    .any(|line| line == "Finishability: NOT PROVEN")
+            );
+            assert!(stdout.contains("  Failed checks:\n    - public owners query failed for other@0.1.0.\n  Live-release evidence:"));
             assert!(stdout.contains("public owners queries succeeded for 1 of 2 packages"));
         }
         let calls = fs::read_to_string(ledger).expect("dry-run ledger");
         assert_eq!(calls.lines().count(), 1);
-        assert!(calls.contains("--dry-run"));
+        assert_eq!(
+            calls.trim(),
+            "publish --workspace --dry-run --registry crates-io --allow-dirty"
+        );
     }
 }
 
@@ -1256,7 +1306,7 @@ fn publish_command_e2e_with_fake_cargo() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1307,7 +1357,7 @@ fn publish_then_resume_e2e_with_absolute_state_dir() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     let abs_state = td.path().join("shipper-state-abs");
 
     let registry = spawn_registry(vec![404, 200], 2);
@@ -1392,7 +1442,7 @@ fn inspect_receipt_command_displays_new_fields() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1460,7 +1510,7 @@ fn ci_github_actions_retains_hidden_evidence_without_restoring_state() {
         .clone();
 
     let stdout = String::from_utf8(out).expect("utf8");
-    let steps: serde_yaml::Value = serde_yaml::from_str(&stdout).expect("step YAML");
+    let steps: yaml_serde::Value = yaml_serde::from_str(&stdout).expect("step YAML");
     let steps = steps.as_sequence().expect("step sequence");
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0]["env"]["SHIPPER_STATE_DIR"], "./.shipper");
@@ -1569,7 +1619,7 @@ fn preflight_command_finishability_failed() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     // Use SHIPPER_CARGO_BIN to point directly at the fake script, bypassing PATH resolution
     #[cfg(windows)]
@@ -1693,7 +1743,7 @@ fn inspect_receipt_command_with_git_context() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 
@@ -1765,7 +1815,7 @@ fn inspect_receipt_command_with_environment_fingerprint() {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
 
     let registry = spawn_registry(vec![404, 200], 2);
 

@@ -1,0 +1,6 @@
+kind: fixed
+body: Report failed doctor, plan, preflight and status output without panicking. Keep redirected preflight verdicts plain.
+time: 2026-12-15T22:36:25Z
+custom:
+  Audience: Operators
+  Importance: Detailed

@@ -1,32 +1,33 @@
 # shipper-cargo-failure
 
-# shipper-cargo-failure
+Classify a failed `cargo publish` process from its captured output. Use the
+result to explain a failure or choose the next check. A nonzero Cargo exit
+can occur after an upload, so the result alone cannot authorize a retry.
 
-Cargo publish failure classification and error categorization.
+## Classify both output streams
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+Pass stderr first, then stdout. A rate limit is a retry hint. An unfamiliar
+message needs registry reconciliation.
 
-## License
+```rust
+use shipper_cargo_failure::{classify_publish_failure, CargoFailureClass};
 
-MIT OR Apache-2.0
+let limited = classify_publish_failure("", "HTTP 429 Too Many Requests");
+assert_eq!(limited.class, CargoFailureClass::Retryable);
 
-
-## Purpose
-
-Cargo publish failure classification for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Development commands
-
-```bash
-cargo check -p shipper-cargo-failure
-cargo test -p shipper-cargo-failure
-cargo test -p shipper-cargo-failure --all-features
-cargo fmt -p shipper-cargo-failure
-cargo clippy -p shipper-cargo-failure --all-targets --all-features -- -D warnings
+let unknown = classify_publish_failure("unexpected tool output", "");
+assert_eq!(unknown.class, CargoFailureClass::Ambiguous);
 ```
 
-## Contributing
+`CargoFailureOutcome` includes a short, static summary. The classifier
+checks retryable patterns before permanent ones. It does not contact a
+registry, sleep or run Cargo. For the engine's handling of failed or
+uncertain uploads, see [failure modes](https://github.com/EffortlessMetrics/shipper/blob/main/docs/failure-modes.md).
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-cargo-failure` to check the crate and its
+documentation examples.
+
+Licensed under MIT OR Apache-2.0.

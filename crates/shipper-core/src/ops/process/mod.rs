@@ -15,16 +15,14 @@ mod timeout;
 mod types;
 mod which;
 
-// Production callers use complete `run_command_with_timeout` or the explicit
-// bounded `run_command_with_publish_capture` path; other
-// helpers are retained for the tests that were co-located with the
-// original microcrate (see `tests.rs`, `snapshot_tests.rs`,
-// `cross_platform_edge_case_tests.rs`).
+// Workspace verification uses the full-output runner with child-specific
+// paths. Only publication uses bounded capture.
 pub(crate) use self::capture::{
     CaptureLoss, CaptureStatus, CapturedCommandOutput, CleanupFailure, PUBLISH_TAIL_BYTES,
 };
 #[allow(unused_imports)]
 pub(crate) use self::cargo::{cargo_dry_run, cargo_publish, run_cargo, run_cargo_in_dir};
+pub(crate) use self::run::run_command_in_dir_with_env;
 #[allow(unused_imports)]
 pub(crate) use self::run::{
     run_command, run_command_in_dir, run_command_simple, run_command_streaming,

@@ -38,6 +38,7 @@ impl Drop for DescendantCleanup {
         let deadline = Instant::now() + Duration::from_secs(2);
         while self.0.join("descendant-ready").exists()
             && !self.0.join("descendant-finished").exists()
+            && !self.0.join("descendant-expired").exists()
             && Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(10));
@@ -76,7 +77,7 @@ fn cleanup_hold_from_real_cargo_precedes_exit_timeout_registry_and_resume() {
     for parallel in [false, true] {
         for mode in ["escape0", "escape", "escape-timeout"] {
             let td = tempdir().unwrap();
-            let _descendant = DescendantCleanup(td.path().to_path_buf());
+            let descendant = DescendantCleanup(td.path().to_path_buf());
             let bin = td.path().join("bin");
             write_cleanup_cargo(&bin);
             fs::write(td.path().join("mode"), mode).unwrap();
@@ -85,17 +86,31 @@ fn cleanup_hold_from_real_cargo_precedes_exit_timeout_registry_and_resume() {
             let state_dir = td.path().join(".shipper");
             let mut opts = default_opts(state_dir.clone());
             opts.parallel.enabled = parallel;
-            opts.parallel.per_package_timeout = Duration::from_secs(1);
+            // Fake Cargo must exec the fixture, which allows two seconds for
+            // its descendant to become ready. Timing out before it escapes
+            // exercises ordinary timeout reconciliation instead of a hold.
+            opts.parallel.per_package_timeout = Duration::from_secs(3);
             opts.max_attempts = 3;
             opts.readiness.max_total_wait = Duration::ZERO;
             temp_env::with_vars(fixture_env(&bin), || {
                 let mut reporter = CollectingReporter::default();
-                let started = Instant::now();
                 let error = run_publish(&ws, &opts, &mut reporter).unwrap_err();
-                assert_cleanup(&error);
+                // The supervisor watchdog times these three modes directly. Here the
+                // initial registry lookup and durable writes also take time. Prove
+                // that publication stopped while the escaped pipe was still open.
                 assert!(
-                    started.elapsed() < Duration::from_secs(4),
-                    "{mode} {parallel}"
+                    td.path().join("descendant-ready").exists()
+                        && !td.path().join("descendant-finished").exists()
+                        && !td.path().join("descendant-expired").exists(),
+                    "{mode}, parallel={parallel}: expected a live pipe holder, got {error:#}"
+                );
+                assert_cleanup(&error);
+                // Stop the holder before replay. Only an observed stop request
+                // writes this marker, and the hold must outlive the process.
+                drop(descendant);
+                assert!(
+                    td.path().join("descendant-finished").exists(),
+                    "{mode}, parallel={parallel}: pipe holder did not acknowledge cleanup"
                 );
                 assert_eq!(cargo_calls(td.path()), 1);
                 assert_eq!(
@@ -105,8 +120,9 @@ fn cleanup_hold_from_real_cargo_precedes_exit_timeout_registry_and_resume() {
                 );
                 let retained = state::load_state(&state_dir).unwrap().unwrap();
                 assert!(matches!(
-                    retained.packages[KEY].state,
-                    PackageState::CleanupIncomplete { .. }
+                    &retained.packages[KEY].state,
+                    PackageState::CleanupIncomplete { message }
+                        if message.contains(CleanupFailure::InheritedPipe.description())
                 ));
                 assert_eq!(retained.packages[KEY].attempts, 1);
                 assert_eq!(retained.attempt_history.len(), 1);

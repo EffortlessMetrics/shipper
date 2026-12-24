@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! # Configuration
 //!
 //! Project-specific configuration for Shipper via `.shipper.toml`.
@@ -27,9 +29,10 @@
 //! | `[parallel]`    | [`ParallelConfig`]     | Concurrent publishing                 |
 //! | `[registry]`    | [`RegistryConfig`]     | Custom registry                       |
 //! | `[registries]`  | [`MultiRegistryConfig`]| Multi-registry publishing             |
+//! | `[rehearsal]`   | [`RehearsalConfig`]    | Alternate registry and receipt gate   |
 //! | `[webhook]`     | [`WebhookConfig`]      | Publish notifications                 |
-//! | `[encryption]`  | [`EncryptionConfigInner`] | State file encryption              |
-//! | `[storage]`     | [`StorageConfigInner`] | Cloud storage backend                 |
+//! | `[encryption]`  | [`EncryptionConfigInner`] | Reading retained encrypted evidence |
+//! | `[storage]`     | [`StorageConfigInner`] | Storage settings for library callers  |
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -37,7 +40,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
 
 pub use shipper_encrypt::EncryptionConfig;
 pub use shipper_types::{
@@ -55,8 +57,9 @@ pub mod runtime;
 
 mod retry_support;
 mod runtime_options;
+mod toml_error;
 
-pub use retry_support::validate_per_error_config;
+pub use retry_support::{validate_jitter, validate_per_error_config};
 
 /// Nested policy configuration
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -93,7 +96,7 @@ pub struct RetryConfig {
     #[serde(default = "default_base_delay")]
     pub base_delay: Duration,
 
-    /// Max backoff delay
+    /// Cap on the calculated retry delay before jitter and registry guidance.
     #[serde(
         deserialize_with = "deserialize_duration",
         serialize_with = "serialize_duration"
@@ -105,7 +108,7 @@ pub struct RetryConfig {
     #[serde(default)]
     pub strategy: RetryStrategyType,
 
-    /// Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+    /// Fractional variation in each retry delay, from 0.0 to 1.0 inclusive.
     #[serde(default = "default_jitter")]
     pub jitter: f64,
 
@@ -265,11 +268,11 @@ pub struct FlagsConfig {
     #[serde(default)]
     pub allow_dirty: bool,
 
-    /// Skip owners/permissions preflight
+    /// Skip the preflight owners query.
     #[serde(default)]
     pub skip_ownership_check: bool,
 
-    /// Fail preflight if ownership checks fail
+    /// Under safe policy, require a token and fail on owners query errors.
     #[serde(default)]
     pub strict_ownership: bool,
 }
@@ -282,7 +285,6 @@ pub struct FlagsConfig {
 /// Use [`ShipperConfig::load_from_workspace`] to discover and parse the
 /// file, then [`ShipperConfig::build_runtime_options`] to merge CLI
 /// overrides and produce the final [`RuntimeOptions`].
-#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShipperConfig {
     /// Schema version for the configuration file (e.g., `shipper.config.v1`)
@@ -333,8 +335,9 @@ pub struct ShipperConfig {
     #[serde(default)]
     pub registries: MultiRegistryConfig,
 
-    /// Webhook configuration for publish notifications
-    #[serde(default)]
+    /// Webhook configuration for publish notifications. An older template's
+    /// `enabled = false` clears the file URL before CLI overrides are applied.
+    #[serde(default, deserialize_with = "deserialize_webhook")]
     pub webhook: WebhookConfig,
 
     /// Encryption configuration for state files
@@ -345,23 +348,57 @@ pub struct ShipperConfig {
     #[serde(default)]
     pub storage: StorageConfigInner,
 
-    /// Rehearsal registry configuration — opt-in phase-2 proof before live
-    /// dispatch. See [issue #97](https://github.com/EffortlessMetrics/shipper/issues/97).
-    ///
-    /// This field parses the `[rehearsal]` TOML section. It is wired through
-    /// to CLI overrides but not yet consumed by the engine — follow-on PRs
-    /// under #97 add the phase-2 execution and the gate that refuses live
-    /// dispatch unless rehearsal succeeded for the same plan_id.
+    /// Optional alternate registry and pre-publish rehearsal gate.
     #[serde(default)]
     pub rehearsal: RehearsalConfig,
 }
 
+// Older templates advertised a switch that the shared webhook contract
+// doesn't have. Normalize it at the configuration boundary only. Serializing
+// the result must keep delivery off, even for readers that ignore the switch.
+fn deserialize_webhook<'de, D>(deserializer: D) -> Result<WebhookConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    if !deserializer.is_human_readable() {
+        return WebhookConfig::deserialize(deserializer);
+    }
+
+    // A flattened WebhookConfig would lose the field location in TOML
+    // errors. Decode the fields in place and reuse the contract defaults.
+    fn default_timeout_secs() -> u64 {
+        WebhookConfig::default().timeout_secs
+    }
+
+    #[derive(Deserialize)]
+    struct Section {
+        url: String,
+        #[serde(default)]
+        webhook_type: shipper_webhook::WebhookType,
+        secret: Option<String>,
+        #[serde(default = "default_timeout_secs")]
+        timeout_secs: u64,
+        enabled: Option<bool>,
+    }
+
+    let section = Section::deserialize(deserializer)?;
+    Ok(WebhookConfig {
+        url: if section.enabled == Some(false) {
+            String::new()
+        } else {
+            section.url
+        },
+        webhook_type: section.webhook_type,
+        secret: section.secret,
+        timeout_secs: section.timeout_secs,
+    })
+}
+
 /// Rehearsal registry configuration.
 ///
-/// When enabled, Shipper will (in a future PR under [#97](https://github.com/EffortlessMetrics/shipper/issues/97))
-/// run phase-2 proof before live dispatch: publish packaged artifacts to
-/// the named alternate registry, run install/smoke checks, and only then
-/// allow the live `cargo publish` to crates.io (or the target registry).
+/// With a rehearsal registry selected, live publish normally requires a passing
+/// receipt for the same plan and rehearsal registry. Run `shipper rehearse`
+/// separately to upload to that isolated registry and produce the receipt.
 ///
 /// # Example `.shipper.toml`
 ///
@@ -373,8 +410,7 @@ pub struct ShipperConfig {
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RehearsalConfig {
-    /// If `true`, rehearsal runs before live dispatch. Default `false`
-    /// (opt-in until the phase-2 execution PR lands).
+    /// Use the configured registry for the rehearsal gate. Default `false`.
     #[serde(default)]
     pub enabled: bool,
 
@@ -403,11 +439,8 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub index_base: Option<String>,
 
-    /// Registry token (can also be set via environment variable)
-    /// Supported formats:
-    /// - "env:VAR_NAME" - read token from environment variable
-    /// - "file:/path/to/token" - read token from file
-    /// - Raw token string (not recommended for production)
+    /// Retained for configuration compatibility. The CLI looks up Cargo
+    /// credentials separately. Keep tokens out of the workspace file.
     #[serde(default)]
     pub token: Option<String>,
 
@@ -596,13 +629,10 @@ fn default_max_delay() -> Duration {
 impl ShipperConfig {
     /// Load configuration from workspace root by searching for .shipper.toml
     ///
-    /// Returns `Ok(None)` if no config file exists.
+    /// Returns `Ok(None)` only when the entry is absent. A broken link or
+    /// unreadable file must not silently select the default registry.
     pub fn load_from_workspace(workspace_root: &Path) -> Result<Option<Self>> {
-        let config_path = workspace_root.join(".shipper.toml");
-        if !config_path.exists() {
-            return Ok(None);
-        }
-        Self::load_from_file(&config_path).map(Some)
+        Self::load_from_workspace_with_validation(workspace_root, true)
     }
 
     /// Load a workspace configuration for diagnostic reporting without
@@ -619,14 +649,28 @@ impl ShipperConfig {
     pub fn load_from_workspace_without_value_validation(
         workspace_root: &Path,
     ) -> Result<Option<Self>> {
-        let config_path = workspace_root.join(".shipper.toml");
-        if !config_path.exists() {
-            return Ok(None);
-        }
-        Self::load_from_file_without_value_validation(&config_path).map(Some)
+        Self::load_from_workspace_with_validation(workspace_root, false)
     }
 
-    /// Load configuration from a specific file path
+    fn load_from_workspace_with_validation(
+        workspace_root: &Path,
+        validate_values: bool,
+    ) -> Result<Option<Self>> {
+        let path = workspace_root.join(".shipper.toml");
+        // Inspect the entry itself. The file loader follows a link only after
+        // we know a configuration was supplied, so any read failure is fatal.
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => Self::load_from_file_with_validation(&path, validate_values).map(Some),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("Failed to inspect config file: {}", path.display())),
+        }
+    }
+
+    /// Load configuration from a specific file path.
+    ///
+    /// TOML errors include the location when available. The diagnostic omits
+    /// the source line and rejected value, which can contain credentials.
     pub fn load_from_file(path: &Path) -> Result<Self> {
         Self::load_from_file_with_validation(path, true)
     }
@@ -656,6 +700,7 @@ impl ShipperConfig {
             .with_context(|| format!("Failed to read config file: {}", path.display()))?;
 
         let config: ShipperConfig = toml::from_str(&content)
+            .map_err(|error| toml_error::diagnostic(&content, error))
             .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
 
         // Config decoding is not forward-compatible by default: a future
@@ -696,6 +741,19 @@ impl ShipperConfig {
     /// `true` only when the operator explicitly supplied the loopback opt-in;
     /// private, link-local, and metadata destinations remain rejected.
     pub fn validate_with_loopback(&self, allow_loopback: bool) -> Result<()> {
+        self.validate_with_rehearsal_override(allow_loopback, None)
+    }
+
+    /// Validate with the same optional rehearsal name passed to
+    /// [`Self::build_runtime_options`]. A command-line name can complete an
+    /// enabled policy without changing the configured registry catalog or
+    /// granting any extra loopback permissions. The engine checks the
+    /// effective targets after selection.
+    pub fn validate_with_rehearsal_override(
+        &self,
+        allow_loopback: bool,
+        rehearsal_override: Option<&str>,
+    ) -> Result<()> {
         // Validate schema version format
         shipper_types::schema::parse_schema_version(&self.schema_version)
             .context("invalid schema_version format")?;
@@ -721,10 +779,7 @@ impl ShipperConfig {
             bail!("retry.max_delay must be greater than or equal to retry.base_delay");
         }
 
-        // Validate jitter
-        if self.retry.jitter < 0.0 || self.retry.jitter > 1.0 {
-            bail!("retry.jitter must be between 0.0 and 1.0");
-        }
+        validate_jitter("retry.jitter", self.retry.jitter)?;
 
         // Validate lock_timeout
         if self.lock.timeout.is_zero() {
@@ -740,9 +795,7 @@ impl ShipperConfig {
             bail!("readiness.poll_interval must be greater than 0");
         }
 
-        if self.readiness.jitter_factor < 0.0 || self.readiness.jitter_factor > 1.0 {
-            bail!("readiness.jitter_factor must be between 0.0 and 1.0");
-        }
+        validate_jitter("readiness.jitter_factor", self.readiness.jitter_factor)?;
 
         // Validate parallel config
         if self.parallel.max_concurrent == 0 {
@@ -753,6 +806,18 @@ impl ShipperConfig {
             bail!("parallel.per_package_timeout must be greater than 0");
         }
 
+        if self.rehearsal.enabled
+            && self
+                .rehearsal
+                .registry
+                .as_deref()
+                .or(rehearsal_override)
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            bail!(
+                "rehearsal.registry is required when rehearsal.enabled is true. Name the separate staging registry"
+            );
+        }
         if let Some(rehearsal_name) = self.rehearsal.registry.as_deref() {
             let conflicts_with_live = if let Some(registry) = self.registry.as_ref() {
                 registry.name == rehearsal_name
@@ -832,7 +897,10 @@ impl ShipperConfig {
         Ok(())
     }
 
-    /// Build `RuntimeOptions` by merging CLI overrides with config file values.
+    /// Build `RuntimeOptions` by merging CLI overrides with validated config.
+    ///
+    /// Call [`Self::validate`] first when constructing or decoding a config
+    /// directly. This infallible merge does not check incomplete policies.
     ///
     /// For `Option` fields: CLI value takes precedence; falls back to config.
     /// For `bool` flags: `true` if either CLI or config enables it (OR).
@@ -843,17 +911,18 @@ impl ShipperConfig {
     /// Generate a default configuration file content as TOML string
     pub fn default_toml_template() -> String {
         r#"# Shipper configuration file
-# This file should be placed in your workspace root as .shipper.toml
-
-# Schema version for the configuration file
+# Save as .shipper.toml in the workspace root. Check edits with shipper config validate.
 schema_version = "shipper.config.v1"
+# Set state_dir here, before the first table. Relative paths use the workspace root.
+# state_dir = ".shipper"
 
 [policy]
-# Publishing policy: safe (verify+strict), balanced (verify when needed), or fast (no verify)
+# The safe policy honors the checks below. Set strict ownership separately in [flags].
+# The balanced policy skips the owners query. The fast policy also skips dry runs and readiness.
 mode = "safe"
 
 [verify]
-# Verify mode: workspace (default, safest), package (per-crate), or none (no verify)
+# Use "workspace" for one preflight dry run, "package" for one per crate or "none" to skip.
 mode = "workspace"
 
 [readiness]
@@ -863,13 +932,13 @@ enabled = true
 method = "api"
 # Initial delay before first poll
 initial_delay = "1s"
-# Maximum delay between polls
+# Cap on the poll interval before jitter
 max_delay = "60s"
 # Maximum total time to wait for visibility
 max_total_wait = "5m"
 # Base poll interval
 poll_interval = "2s"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+# Choose 0.0 through 1.0. A factor of 0.5 varies the interval by up to 50% either way.
 jitter_factor = 0.5
 
 [output]
@@ -881,21 +950,18 @@ lines = 50
 timeout = "1h"
 
 [retry]
-# Retry policy: default (balanced), aggressive, conservative, or custom
-# - default: exponential backoff with 6 attempts, 2s base, 2m max
-# - aggressive: exponential backoff with 10 attempts, 500ms base, 30s max
-# - conservative: linear backoff with 3 attempts, 5s base, 60s max
-# - custom: uses explicit strategy settings below
+# Choose a preset (default, aggressive, conservative) or "custom".
+# Set policy = "custom" before editing the five settings below. Presets override them.
 policy = "default"
-# Cumulative max attempts per crate across publish and resume (used when policy is custom)
+# Total attempts per crate across publish and resume, including the first attempt.
 max_attempts = 6
 # Base backoff delay
 base_delay = "2s"
-# Max backoff delay
+# Cap on the retry delay before jitter and registry guidance
 max_delay = "2m"
 # Strategy type: immediate, exponential, linear, constant
 strategy = "exponential"
-# Jitter factor for randomized delays (0.0 = no jitter, 1.0 = full jitter)
+# Choose 0.0 through 1.0. A factor of 0.5 varies the delay by up to 50% either way.
 jitter = 0.5
 
 # Per-error retry policies are unsupported. Configure the global policy above.
@@ -903,9 +969,9 @@ jitter = 0.5
 [flags]
 # Allow publishing from a dirty git working tree (not recommended)
 allow_dirty = false
-# Skip owners/permissions preflight (not recommended)
+# Skip the owners query. A successful query cannot prove permission to publish.
 skip_ownership_check = false
-# Fail preflight if ownership checks fail (recommended)
+# With safe policy, require a token and fail preflight on owners query errors.
 strict_ownership = false
 
 [parallel]
@@ -913,31 +979,34 @@ strict_ownership = false
 enabled = false
 # Maximum number of concurrent publish operations (default: 4)
 max_concurrent = 4
-# Timeout per package publish operation (default: 30 minutes)
+# Cargo publish timeout per package in sequential and parallel mode.
 per_package_timeout = "30m"
 
-# Optional: Custom registry configuration
+## Optional live registry. Use Cargo credentials and keep tokens out of this file.
 # [registry]
 # name = "crates-io"
 # api_base = "https://crates.io"
 # index_base = "https://index.crates.io"
 # allow_private = false  # opt in only for an explicitly trusted private registry
 
-# Optional: explicit local rehearsal/test posture
-# [rehearsal]
-# registry = "local"
-# allow_loopback = true
+## Optional rehearsal. Uncomment the live [registry] above and both tables below.
+## Use an isolated registry also configured in Cargo. Replace the example URLs.
+## Set enabled = true to require a passing receipt. Run shipper rehearse separately.
+# [[registries.registries]]
+# name = "staging"
+# api_base = "https://staging.example.org"
+# index_base = "https://staging.example.org/index"
 
-# Optional: Webhook notifications for publish events
-# [webhook]
-# Enable webhook notifications (default: false - disabled)
+# [rehearsal]
 # enabled = false
-# URL to send POST requests to
-# url = "https://your-webhook-endpoint.com/webhook"
-# Optional secret for signing webhook payloads
-# secret = "your-webhook-secret"
-# Request timeout (default: 30s)
-# timeout = "30s"
+# registry = "staging"
+
+## Optional notifications. A nonblank URL enables delivery. Leave it empty to disable.
+## Use Generic, Slack or Discord. Keep private URLs and signing secrets out of Git.
+# [webhook]
+# url = ""
+# webhook_type = "Generic"
+# timeout_secs = 30
 "#
         .to_string()
     }
@@ -1536,14 +1605,20 @@ registry = "kellnr-local"
 
     #[test]
     fn rehearsal_section_partial_parses_with_field_defaults() {
-        // Only specify enabled — registry stays None; still valid.
+        // Partial input can be decoded for diagnostics or a CLI override.
+        // It must never validate as an execution policy without a name.
         let toml = r#"
 [rehearsal]
 enabled = true
 "#;
-        let config: ShipperConfig = toml::from_str(toml).unwrap();
+        let mut config: ShipperConfig = toml::from_str(toml).unwrap();
         assert!(config.rehearsal.enabled);
         assert!(config.rehearsal.registry.is_none());
+        for name in [None, Some(""), Some("  ")] {
+            config.rehearsal.registry = name.map(str::to_owned);
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("rehearsal.registry"));
+        }
     }
 
     #[test]

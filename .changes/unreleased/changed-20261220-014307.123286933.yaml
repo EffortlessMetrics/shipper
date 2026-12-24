@@ -1,0 +1,6 @@
+kind: changed
+body: Update libc to 0.2.192 in the workspace and embedding example lockfiles. The minimum Rust version stays at 1.95.
+time: 2026-12-20T01:43:07.123286933Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

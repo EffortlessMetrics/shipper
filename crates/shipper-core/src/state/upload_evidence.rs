@@ -51,7 +51,7 @@ pub(crate) enum LegacyRetry {
 pub(crate) struct LegacyWait {
     limit: u32,
     delay_ms: u64,
-    until: chrono::DateTime<chrono::Utc>,
+    until: jiff::Timestamp,
     message: &'static str,
 }
 

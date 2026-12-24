@@ -1,0 +1,6 @@
+kind: fixed
+body: Make the shipper-types examples compile against the public crate and clarify preflight, upload recovery and receipt outcomes.
+time: 2026-12-15T15:41:23.67854797-05:00
+custom:
+    Audience: Embedders
+    Importance: Detailed

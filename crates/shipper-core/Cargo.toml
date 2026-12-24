@@ -27,19 +27,20 @@ anyhow = "1.0.102"
 tempfile = "3.26.0"
 thiserror = "2.0.18"
 cargo_metadata = "0.23.1"
-serde = { version = "1.0.228", features = ["derive"] }
+serde.workspace = true
 serde_json.workspace = true
-reqwest = { version = "0.13.5", features = ["blocking", "json", "rustls"] }
+reqwest.workspace = true
 rand = { version = "0.10.1", features = ["std"] }
-chrono = { version = "0.4.44", features = ["serde"] }
-humantime = "2.3.0"
+jiff.workspace = true
+awhile.workspace = true
 which = "8.0"
-toml = "1.1.2"
+toml.workspace = true
 dirs = "7"
 hex = "0.4.3"
 gethostname = "1.1.0"
-tokio = { version = "1.53.4", features = ["rt", "time", "sync", "macros"] }
-sha2 = "0.11"
+# Keep the patched runtime floor for consumers. Only webhook tests use Tokio macros.
+tokio = { workspace = true, features = ["rt"] }
+sha2.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # Safe nonblocking pipes and process-group supervision; already locked transitively.
@@ -54,6 +55,7 @@ windows-spawn = "=0.1.0"
 workspace = true
 
 [dev-dependencies]
+toml = { workspace = true, features = ["display"] }
 insta = { workspace = true }
 proptest = { workspace = true }
 serial_test = { workspace = true }

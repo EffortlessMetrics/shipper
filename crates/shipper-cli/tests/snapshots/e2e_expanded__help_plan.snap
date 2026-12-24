@@ -4,11 +4,10 @@ expression: normalize_stderr(&stdout)
 ---
 Print the deterministic publish plan (dependency-first ordering).
 
-Reads the workspace via `cargo metadata`, filters publishable crates,
-topologically sorts them, and prints the order in which they will be
-published. The plan is deterministic — the same workspace produces the
-same plan ID on any machine — which is the anchor that makes `resume`
-safe.
+Uses `cargo metadata` to order publishable workspace members with dependencies
+first. Review the target, package selection, exclusions and plan ID before a
+release. For multiple registries, check each target separately. A plan alone
+cannot establish that an interrupted run is safe to resume.
 
 EXAMPLES:
     # Preview the publish order for every publishable workspace member:
@@ -39,13 +38,16 @@ Options:
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
 
       --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
+          Select workspace packages by name (repeatable). Defaults to all publishable members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
+      --registries <REGISTRIES>
+          Select one target from the configured registry catalog
+
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
@@ -54,7 +56,7 @@ Options:
           Show detailed dependency analysis for plan command
 
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

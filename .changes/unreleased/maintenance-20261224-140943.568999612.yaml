@@ -1,0 +1,6 @@
+kind: maintenance
+body: Use nightly Rust for the fuzz inventory and compile every fuzz target without changing the product toolchain.
+time: 2026-12-24T14:09:43.568999612Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

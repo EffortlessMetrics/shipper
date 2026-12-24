@@ -22,6 +22,12 @@ shipper preflight --preflight-only
 release-readiness verdict. Check that verdict for the matching plan. In 0.5,
 `failed` and `not_proven` assessments can also exit `0`.
 
+If Git can identify a repository but cannot read its working tree,
+`doctor` shows `git_dirty: unknown`. In JSON, check the summary's
+`unknown_checks` for `git context`. Only an explicit `git.dirty: false`
+means Git reported a clean tree. Run `git status --porcelain` in the
+selected workspace, resolve the error and run `shipper doctor` again.
+
 `status` is read-only. Its help shows only controls that affect inspection;
 publish and resume controls remain accepted for command-line compatibility but
 are intentionally omitted from that help surface.
@@ -39,8 +45,10 @@ evidence for each targeted registry.
 Workspace configuration and CLI registry overrides are resolved before package
 eligibility, dependency order, and plan ID are computed. A package restricted by
 `publish = ["private-reg"]` is included only when that registry is the effective
-target. Each selected publish/resume target gets its own plan; changing the API
-base changes the plan ID under the existing API-and-ordered-packages hash contract.
+target. Each publish or resume target gets its own plan. The
+[plan ID](../architecture.md#plan) covers the registry API base and the
+ordered package names and versions. Verify the checkout and the archive
+separately. Source changes can leave the plan ID unchanged.
 
 `plan` and `preflight` inspect one target at a time and each emit one JSON
 document. To inspect an entry from `[[registries.registries]]`, select it with
@@ -68,6 +76,39 @@ a mismatch stops before Cargo mutation calls or evidence writes.
 
 Every containment call passes `cargo yank --registry <name>` explicitly,
 including `crates-io`, so Cargo's configured default cannot change the target.
+Check Cargo's registry mapping for that name. A URL cannot redirect Cargo.
+Each reviewed plan runs its recorded steps in order until the first failure.
+Use `--mark-compromised` only for a direct yank. It conflicts with `--plan`.
+
+**Upgrading scripts.** Remove `--package`, `--api-base`, `--registries` and
+`--all-registries` from `yank`, `plan-yank`, `fix-forward`, `remediate` and
+`clean` invocations. Each now returns usage error 2 before discovery for
+these combinations. A filter could previously hide dependents during
+planning or leave every action in scope. `clean` also refuses `--registry`.
+Choose an inactive `--state-dir` explicitly and archive the directory first.
+A relative path resolves from the workspace root. Cleanup visits the selected
+directory and all its immediate subdirectories.
+
+**Graph inputs.** `plan-yank --starting-crate` and `remediate --dry-run`
+require the receipt's registry and the original workspace. If the receipt
+identifies a Git commit, Shipper must observe it in the selected checkout.
+The graph includes the receipt packages and their workspace dependencies,
+including intermediate packages absent from a partial receipt. A missing,
+duplicate or changed receipt package prevents generation. A prior review
+file can still exist after a refusal. Check the exit status before using it.
+
+The receipt does not store dependency edges. Compare the checkout, local
+changes, normal and build path dependencies and affected versions with the
+original release. Without recorded Git identity the command cannot check
+the release commit. Even a matching commit cannot prove a clean tree or
+cover dependencies outside the workspace graph.
+
+**Receipt-only operations.** With no starting crate, `plan-yank` reads
+receipt order. `fix-forward` uses the same order. A supplied `--registry`
+must match the receipt. Neither these operations, cleanup, direct yanks nor
+execution of a reviewed plan require an unrelated member to be publishable.
+They still need Cargo to locate the workspace and resolve configuration.
+
 Cargo executes in the selected workspace root. Default and relative
 `--state-dir` paths resolve from that root, including when `--manifest-path`
 selects a workspace from another directory; absolute state paths retain their
@@ -115,10 +156,9 @@ effect; a receipt replaced for another registry is preserved and not amended.
 
 `yank` and `remediate --execute-plan` support `--format text` only. They reject
 `--format json` with usage exit `2` before workspace discovery, evidence writes,
-or Cargo. The existing remediation dry-run JSON output is unchanged. The broader
-secondary-command format contract is tracked in
-[#277](https://github.com/EffortlessMetrics/shipper-swarm/issues/277); containment
-execution does not define another JSON result envelope.
+or Cargo. Use [the containment guide](../how-to/remediate-a-compromised-release.md)
+to choose between the two JSON plans. The numbered text is review material.
+Neither execution command prompts for confirmation.
 
 ## Commands at a glance
 
@@ -134,19 +174,20 @@ execution does not define another JSON result envelope.
 | `shipper doctor` | Environment / auth / connectivity diagnostics | No retained state (disposable directory-access probe) |
 | `shipper inspect-events` | View the event log | No |
 | `shipper inspect-receipt` | View the end-of-run receipt | No |
-| `shipper clean` | Clean run evidence in the state directory and immediate registry directories. Retain sparse-index data and guard files. | Yes (destructive) |
-| `shipper yank` | Yank one `crate@version`, or execute a reviewed yank plan — containment, not undo | Yes (events; registry-mutating) |
+| `shipper clean` | Clean run evidence in the state directory and every immediate subdirectory. Retain sparse-index data and guard files. | Yes (destructive) |
+| `shipper yank` | Yank one version or execute a reviewed plan for one registry | Yes (events; registry-mutating) |
 | `shipper plan-yank` | Generate a reverse-topological yank plan from a receipt | No (prints the plan) |
 | `shipper fix-forward` | Generate a supersession plan from a receipt marked compromised | No (prints the plan) |
 | `shipper remediate` | Generate or execute a receipt-driven remediation plan | Yes (`remediation-plan.json`; `--execute-plan` yanks) |
 | `shipper config init` | Create a default `.shipper.toml`; refuse an existing output path | No |
 | `shipper config validate` | Validate an existing config | No |
-| `shipper completion <shell>` | Generate shell completion scripts | No |
-| `shipper ci <platform>` | Print a CI workflow template | No |
+| `shipper completion <shell>` | [Generate and load a shell completion script](../how-to/install-shell-completions.md) | No |
+| `shipper ci <platform>` | Print [GitHub Actions steps](../how-to/run-in-github-actions.md) or a [GitLab, CircleCI or Azure release job](../how-to/run-in-ci.md) | No |
 
 `config init` and `config validate` use `.shipper.toml` in the current
 directory by default. To work on a separate file, use the same path for
-both commands. The parent directory must exist.
+both commands. Shipper creates only the file. Create its parent directory
+first if you choose a nested path.
 
 ```sh
 shipper config init --output "release settings.toml"
@@ -165,6 +206,83 @@ port. Use `--registries rehearsal --rehearsal-registry rehearsal` to select an
 entry named `rehearsal`; declaring `[[registries.registries]]` alone does not
 change the command's selected registry. This is a configured-identity guard, not proof of
 DNS, resolved-address, account, namespace, or administrative isolation.
+
+### Output and side effects
+
+Requested reports and generated files printed to the terminal go to stdout.
+Diagnostics go to stderr. A successful read or diagnostic report can describe
+an unsuccessful release. Check the recorded outcome before acting. Workspace
+discovery can ask Cargo to resolve dependencies or update a lockfile even
+when Shipper leaves its own evidence unchanged.
+
+If a pipeline closes or its destination fills up, discard the partial
+output. Check Shipper's own exit code, even if the last pipeline stage
+succeeded. In Bash, `set -o pipefail` helps surface these failures.
+A report write failure exits 1 for `doctor`, `plan`, `preflight`, `status`
+(including `--durable`), `ci`, `completion`, `plan-yank`, `fix-forward`,
+`remediate --dry-run`, `clean` and the config commands. Redirected preflight
+reports use plain text. Set a nonempty `NO_COLOR` to disable preflight
+verdict colors on a terminal.
+Look for the diagnostic on stderr. It can follow a successful local change.
+
+- After `config init`, validate the file at the reported path.
+- After `remediate --dry-run`, inspect the saved `remediation-plan.json`.
+- After `clean`, inspect the state directory. Files already removed stay
+  removed. An inaccessible state directory is an error. Both `clean` and
+  `doctor` treat an unresolved directory link as a blocker, even when the
+  path ends in a slash.
+
+The `e2e_expanded operator_output` cases exercise these failure paths.
+
+Successful `yank`, `yank --plan` and `remediate --execute-plan` use stderr
+for progress and completion. With `--quiet`, both streams can be empty on
+success. Check the exit status and the `PackageYanked` events in
+`events.jsonl`. After any failure, reconcile the registry before acting.
+
+| Command | Inputs and output | What to check next | Executable coverage in `shipper-cli` |
+|---|---|---|---|
+| `--version` | No workspace or state. Plain text on stdout even with `--quiet` or `--format json`. | [Include build details](#check-the-installed-version) when reporting a problem. | `e2e_expanded version_output` |
+| `doctor` | Tools, configuration and registry probes. Text or JSON. | Resolve missing prerequisites. An owners lookup alone cannot prove publish authority. | `e2e_doctor` |
+| `rehearse` | A distinct configured target. Real uploads, a text result and `rehearsal.json`. | Check the selected endpoint, event and rehearsal result before any live run. | `e2e_rehearse` |
+| `inspect-events` | Plaintext journal and audit files. Text labels or JSON Lines. | Check the exit status for completeness and consult the journal for publish history. | `e2e_expanded retained_inspection` |
+| `inspect-receipt` | A plaintext receipt. Text or one JSON object. | Compare the result and package rows with the journal. A missing receipt cannot rule out an upload. | `e2e_expanded retained_inspection` |
+| `clean` | Inactive state directory and its immediate subdirectories. Prints the file actions in text or JSON. | Archive evidence first. `--keep-receipt` also keeps reconciliation. Any current rehearsal receipt becomes history. An active guard, incomplete cleanup or linked evidence file blocks removal. | `e2e_resume clean_cleanup_incomplete` |
+| `config init`, `config validate` | A local path. Text confirmation, silent success with `-q`. | Use a new output path, then validate the same file. No checkout required. | `e2e_expanded config` |
+| `completion`, `ci` | A shell or CI provider. The script or YAML goes to stdout even in quiet mode. | Review the generated output before installing it. Redirect to a new file to avoid replacing an existing one. | `e2e_expanded completion`, `e2e_publish ci_providers`, `e2e_publish ci_github_actions` |
+| `plan-yank`, `fix-forward` | A receipt and workspace. Print review text or JSON without registry changes. | Compare the target, order and versions. A suggested `-next` version is a placeholder. | `e2e_expanded containment_help_examples` |
+| `remediate --dry-run` | A receipt, package, version and reason. Writes `remediation-plan.json` and prints text or JSON. | Review that exact file in the selected state directory. | `e2e_expanded remediate_dry_run` |
+| `yank`, `remediate --execute-plan` | One registry, exclusive state ownership and approval from the operator. Text only. | A nonzero exit can follow a registry change. Reconcile `events.jsonl` and remote facts before acting. | `e2e_expanded containment_context` |
+
+Run a table entry with `cargo test --locked -p shipper-cli --test <suite> <filter>`,
+omitting the filter for a whole suite. The [exit codes](#exit-codes) distinguish
+usage errors and partial execution.
+
+### Offline evidence inspection
+
+With an explicit absolute `--state-dir`, `inspect-events` and
+`inspect-receipt` read plaintext files without loading Cargo metadata,
+configuration or registry state. They report unavailable workspace
+correlation on stderr. Relative and default paths still require a workspace.
+Use [the archive guide](../how-to/inspect-state-and-receipts.md#inspect-a-downloaded-archive)
+for file selection and handling partial output. Only the matching checkout
+can supply the plan for `status --durable`.
+
+Both commands return exit code `1` on a failed stdout write, including a
+closed pipe or a full destination. The error goes to stderr even with
+`--quiet`. Treat any partial output as incomplete. `inspect-receipt` adds
+status colors only on a terminal and honors a nonempty `NO_COLOR`.
+
+## Check the installed version
+
+Use `shipper --version` for the package version on one line.
+`shipper --version --verbose` also prints the CLI source commit, build
+profile and Rust compiler version. A checkout build uses the local Git
+revision. A packaged build uses the short commit recorded by Cargo when
+available. Incomplete, dirty or unreadable package metadata yields
+`unknown`, even if the crate lives inside another Git repository.
+These details help reproduce a problem. They do not verify a release.
+If stdout cannot accept the version output, the command reports the write
+error on stderr and exits with code 1.
 
 ## Most-used flags
 
@@ -207,7 +325,6 @@ workspace discovery.
 ### Publish safety
 
 - `--policy <safe|balanced|fast>` — verification posture
-- `--verify-mode <workspace|package|none>` — dry-run granularity
 - `--readiness-method <api|index|both>` — [visibility checks](../readiness.md) after upload. With readiness enabled, `index` and `both` also check the index alongside the API before pending or retryable uploads.
 - `--max-attempts <N>` — cumulative retry ceiling per crate across the initial
   publish and later resume segments (default 6). A resume whose retained
@@ -215,18 +332,57 @@ workspace discovery.
   events, a Cargo publish attempt, or registry traffic changes; the diagnostic
   reports the minimum larger ceiling that can permit another attempt, or stops
   for investigation if the supported ceiling range is exhausted.
-- `--base-delay <duration>`, `--max-delay <duration>` — backoff envelope
-- `--verify-timeout <duration>`, `--readiness-timeout <duration>` — verification budgets
+- `--base-delay <duration>` sets the starting delay. `--max-delay <duration>`
+  caps the calculated delay before jitter and registry guidance.
+- `--retry-jitter <fraction>` controls how much to randomize the retry delay.
+  Use a finite number from `0.0` (no variation) through `1.0` (up to 100% either way).
+  The [retry settings](../configuration.md#retry) in the file must also be valid.
+- `--readiness-timeout <duration>` and `--readiness-poll <duration>` control
+  registry visibility waits. Legacy `--verify-timeout` and `--verify-poll`
+  still parse but have no effect on this wait.
+- `--rehearsal-registry <name>` normally requires a passing receipt for
+  that plan and registry. Run [the rehearsal](../how-to/rehearse-against-an-alt-registry.md)
+  separately. Preserve `rehearsal.json` and `events.jsonl` together. With
+  rehearsal events present, the latest run must be complete and agree with
+  the receipt. A later interrupted run invalidates an earlier pass. Use
+  regular files for both artifacts. When selecting multiple live registries,
+  provide matching evidence in each registry's state directory. The CLI
+  checks all required rehearsals before starting the first target.
+- `--smoke-install <crate>` on `rehearse` asks Cargo to install a binary
+  package from staging after all uploads. Before starting, [configure the
+  staging index](../how-to/rehearse-against-an-alt-registry.md#configure-the-two-targets)
+  in Cargo home or the environment. This install ignores workspace Cargo
+  configuration. Use the package name even when its executable has a
+  different name. The CLI stops before uploads if the package is absent
+  from the plan or has no binary target. Cargo must install at least one
+  matching executable. Shipper does not run it.
+  On `publish` or `resume` the same option requires a passing v2 rehearsal
+  receipt and matching install evidence in the latest journal. A v1
+  receipt can still establish a basic rehearsal. The option requires a rehearsal
+  registry and conflicts with `--skip-rehearsal`. No live install runs.
+- `--skip-rehearsal` explicitly bypasses the receipt check. It does not create
+  a passing receipt. The bypass warning goes to stderr in ordinary text mode.
+  `--quiet` and JSON execution suppress it. Check the invocation and retained
+  evidence before relying on a rehearsal.
 
 ### Preflight
 
+- `--verify-mode <workspace|package|none>` — dry-run granularity
 - `--preflight-only` — record the assessment in a separate
   `preflight-only-<session>.events.jsonl` file. Use this for a standalone
   check before a fresh run. The generated GitHub Actions publish step
   stops if it finds an existing `events.jsonl`.
 - `--allow-dirty` — permit a dirty git working tree
-- `--skip-ownership-check` — skip the owners preflight
-- `--strict-ownership` — fail preflight on any ownership ambiguity
+- `--skip-ownership-check` — skip the public owners query. If you also
+  select `--strict-ownership` under `safe`, you still need a registry token.
+- `--strict-ownership` — under `safe`, require a registry token and fail
+  preflight if an applicable owners query fails. The `balanced` and `fast`
+  policies disable both checks.
+
+A successful owners query can leave `ownership_verified` false and
+`finishability` at `not_proven`, even when the command exits 0. Check the
+[preflight report](../preflight.md#7-ownership-verification) and confirm
+publish permission separately.
 
 ### Resume
 
@@ -300,21 +456,51 @@ therefore cannot detect every deletion of a leading selected receipt entry. It
 rejects an entirely empty receipt for a nonempty plan and still requires
 whole-plan completion evidence.
 
+When every package in a matching, nonempty plan is already published or
+skipped, the engine can finalize the run without resolving registry hosts.
+A repeat `resume` still checks the workspace and retained evidence, writes
+skip events and a new receipt, and can send configured notifications. Use
+`status --durable` for read-only inspection. A package awaiting visibility
+still needs a registry connection, even after Cargo reports a successful upload.
+
 Completed resume output ends with one typed operator outcome. Human output
 renders `Result`, `Safe to resume`, `Next`, and retained `Evidence`; JSON adds
 the same object at `shipper.resume.v1.outcome` while preserving the existing
 top-level fields. Ambiguous registry truth stops for reconciliation, uploaded
 work waits for registry visibility, permanent failures require repair, and
-only durable pending or retryable work recommends resume.
+only durable pending or retryable work recommends resume. A completed
+success can report `safe_to_resume.value = true` with `none_complete`.
+There is no remaining work. Retain the evidence and stop.
 
 With multiple registries, `shipper resume --format json` writes one JSON
 document per completed target to stdout, in order. Read it as a stream of
-JSON values. A later refusal can leave earlier documents on stdout. For a
-cleanup hold or an exhausted controlled-stop retry ceiling, stderr contains
-one `shipper.resume.error.v1` document without progress or registry banners.
+JSON values. A later refusal can leave earlier documents on stdout.
+
+For an error returned by the resume engine, parse stderr as one
+`shipper.resume.error.v1` document. It contains no receipt or progress
+banners. Check `category`, `safe_to_resume.value`, `next_action` and
+`evidence`. Earlier argument, configuration and planning failures can use
+text. Check the exit code even if stdout or stderr is unavailable.
+
+| Category | Recovery decision |
+|---|---|
+| `no_state` | Check the selected workspace, registry and state directory. Another target may have published. |
+| `state_conflict` | Preserve the directory. Check the original plan, lock, state, journal and any required rehearsal. |
+| `cleanup_incomplete` | Confirm the publisher and its children have stopped before repair. |
+| `interrupted` | Check durable status with the same inputs before continuing. |
+| `registry_unreachable`, `ambiguous`, `resume_failed` | Restore visibility and compare the registry with retained evidence. An upload may already have succeeded. |
+| `recoverable_stop` | The registry confirmed absence after an attempt. Only matching state, events and reconciliation permit a controlled resume. |
+| `retry_budget_exhausted` | This invocation could not start another attempt. Check the cumulative ceiling below. |
+| `report_failed` | Execution returned a receipt. [Check the saved result](../failure-modes.md#recover-from-a-lost-report). |
+
+The human diagnostic gives the same safety decision and next action. A
+commandless action requires a decision using the original release inputs.
+Never treat a missing state file or an error as permission to publish.
+
 JSON publish and resume still send configured webhooks. They suppress
-background delivery warnings on stderr, so check delivery at the receiver.
-Check the process exit code as well. Other failures can use text diagnostics.
+background delivery warnings on stderr. Check the receiver and the
+[webhook delivery summary](webhook-delivery.md) in the target's state
+directory. A missing acknowledgment never warrants another package upload.
 
 A controlled NotPublished stop can remain safe to resume while a particular
 resume invocation is rejected because its cumulative `--max-attempts` ceiling
@@ -459,10 +645,16 @@ workspace publishing and recovery.
 | `shipper publish` | Ambiguous cargo result remains `StillUnknown` before receipt finalization | `1` |
 | `shipper resume` | All packages already terminal | `0` |
 | `shipper resume` | Plan/state mismatch | `1` unless the mismatch permits an explicit override |
+| `shipper publish`, `resume`, `rehearse` | Failed to deliver a final report, including after a successful upload | `1` |
 | `shipper status` | Mixed registry state read succeeds | `0` |
 | `shipper status` | Registry/query failure | `1` |
 | `shipper status --durable` | Valid local evidence posture, including fail-closed classified outcomes | `0` |
 | `shipper status --durable` | Cannot load run evidence, such as an invalid events file | `1` |
+
+With no command, `shipper` writes a short getting-started guide to stderr
+and exits 2. A disconnected diagnostic stream preserves that status.
+It also leaves `inspect-events` and `inspect-receipt` free to return
+their reports on stdout. Check the exit code for incomplete output.
 
 Non-watch `status` is a read-only registry observation. Its additive
 `shipper.status.v1.outcome` reports `all_published`, `partially_published`,
@@ -489,8 +681,8 @@ Read the exit code together with the current invocation's output.
 | Code | Meaning | What CI should do |
 |---:|---|---|
 | `0` | All targeted packages were published or skipped | Check that the intended plan and targets ran |
-| `1` | Operational error, including a controlled stop | Inspect the error, state and events before choosing any recovery action |
-| `2` | Finalized `partial_failure` or a usage error | Distinguish the two from current output and follow the evidence for each target |
+| `1` | Operational error, including a controlled stop or a lost report after finalization | Inspect the error, state and events before choosing any recovery action |
+| `2` | Reported `partial_failure` or a usage error | Distinguish the two from current output and follow the evidence for each target |
 
 A finalized plan with any unfinished package reports `partial_failure`,
 even if every package failed. The current finalizer never emits
@@ -552,6 +744,27 @@ different location. With multiple registries, inspect each
 code reflects the worst result. Shipper emits each registry's output as it
 finishes. A later error can exit `1` after an earlier registry has already
 produced stdout and a receipt. Check each registry before resuming.
+
+### If the final report cannot be written
+
+A closed pipe or full destination can cause exit 1 **after uploads**. Keep
+the state directory, discard incomplete output and check the registry.
+A reporting failure changes neither a saved receipt nor the upload history.
+If stderr was redirected to the same broken pipe, there may be no diagnostic.
+
+- When execution returns a receipt but writing the report fails,
+  `publish --format json` and `resume --format json` send an error envelope
+  to stderr with category `report_failed`. The safety flag is false. The
+  diagnostic identifies the registry, recorded result and evidence paths.
+  Treat `status: failed` as the command status. Compare the receipt with
+  the registry to determine which packages are visible.
+- With multiple targets, earlier documents can be complete and the last
+  one truncated. Shipper stops before starting the next target. In text
+  mode a failed registry heading stops *before* that target runs.
+- For `rehearse`, check `rehearsal.json`, `events.jsonl` and staging.
+  A skipped rehearsal produces no new receipt.
+
+See [recover from a lost report](../failure-modes.md#recover-from-a-lost-report).
 
 ## See also
 

@@ -1,11 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
-use crate::engine::{
-    Reporter, init_registry_client, init_state, prevalidate_publish_registry_tokens, rehearsal,
-};
+use crate::engine::{Reporter, init_state, prevalidate_publish_registry_tokens};
 use crate::git;
 use crate::lock;
 use crate::plan::PlannedWorkspace;
@@ -16,7 +14,7 @@ use crate::state::events;
 use crate::state::execution_state as state;
 use crate::types::{
     AuthEvidence, EnvironmentFingerprint, EventType, ExecutionState, GitContext, PackageProgress,
-    PackageState, PublishEvent, RuntimeOptions,
+    PackageState, PublishEvent, Registry, RuntimeOptions,
 };
 
 pub(in crate::engine) struct PublishBootstrap {
@@ -25,11 +23,11 @@ pub(in crate::engine) struct PublishBootstrap {
     pub(in crate::engine) git_context: Option<GitContext>,
     pub(in crate::engine) environment: EnvironmentFingerprint,
     pub(in crate::engine) auth_evidence: AuthEvidence,
-    pub(in crate::engine) registry: RegistryClient,
+    pub(in crate::engine) registry: Option<RegistryClient>,
     pub(in crate::engine) events_path: PathBuf,
     pub(in crate::engine) event_log: events::EventLog,
     pub(in crate::engine) state: ExecutionState,
-    pub(in crate::engine) run_started: DateTime<Utc>,
+    pub(in crate::engine) run_started: Timestamp,
 }
 
 pub(crate) fn validate_resume_target(ws: &PlannedWorkspace, opts: &RuntimeOptions) -> Result<()> {
@@ -47,17 +45,19 @@ pub(in crate::engine) fn prepare_publish_run(
     opts: &RuntimeOptions,
     reporter: &mut dyn Reporter,
     require_existing_state: bool,
+    build_client: impl FnOnce(Registry, &Path, &RuntimeOptions) -> Result<RegistryClient>,
 ) -> Result<PublishBootstrap> {
     let workspace_root = &ws.workspace_root;
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
     prevalidate_publish_registry_tokens(ws, opts)?;
 
-    // #97 PR 3: rehearsal hard gate. Only fires when a rehearsal registry
-    // is configured; opt-in until rehearsal phase-2 is stable.
-    rehearsal::enforce_gate(ws, opts, &state_dir, reporter)?;
-
-    let (reservation, retained, prior_evidence) =
-        super::admission::reserve_and_admit(ws, opts, &state_dir, require_existing_state)?;
+    let (reservation, retained, prior_evidence) = super::admission::reserve_and_admit(
+        ws,
+        opts,
+        &state_dir,
+        require_existing_state,
+        reporter,
+    )?;
     let lock = reservation
         .claim(Some(&ws.plan.plan_id))
         .context(crate::engine::PublishAdmissionError)?;
@@ -75,11 +75,24 @@ pub(in crate::engine) fn prepare_publish_run(
     let events_path = events::events_path(&state_dir);
     let mut event_log = events::EventLog::new();
     let mut state = load_or_initialize_state(ws, opts, &state_dir, retained, reporter)?;
-    let registry = init_registry_client(ws.plan.registry.clone(), &state_dir, opts)?;
+    // Admission, ownership and the Git gate still apply to a completed run.
+    // Only a matching, fully terminal plan has no registry work. Keep policy
+    // validation and its evidence even when there is no HTTP client.
+    let (registry, policy) = if state.plan_id == ws.plan.plan_id
+        && !ws.plan.packages.is_empty()
+        && super::finalize::whole_plan_is_complete(&ws.plan, &state)
+    {
+        let identity = crate::engine::validated_registry_identity(ws.plan.registry.clone(), opts)?;
+        (None, identity.sanitized_evidence())
+    } else {
+        let client = build_client(ws.plan.registry.clone(), &state_dir, opts)?;
+        let policy = client.policy_evidence();
+        (Some(client), policy)
+    };
 
     reporter.info(&format!("state dir: {}", state_dir.as_path().display()));
 
-    let run_started = Utc::now();
+    let run_started = Timestamp::now();
     record_execution_start(
         ws,
         prior_evidence,
@@ -87,7 +100,7 @@ pub(in crate::engine) fn prepare_publish_run(
         &mut event_log,
         run_started,
         &auth_evidence,
-        &registry.policy_evidence(),
+        &policy,
     )?;
     ensure_plan_package_entries(ws, &state_dir, &mut state)?;
 
@@ -132,7 +145,7 @@ pub(in crate::engine) fn validate_retained_plan(
     let mismatched = existing.plan_id != ws.plan.plan_id;
     if mismatched && !opts.force_resume {
         bail!(
-            "existing state plan_id {} does not match current plan_id {}; delete state or use --force-resume",
+            "existing state plan_id {} does not match current plan_id {}; preserve the evidence and restore the original checkout, configuration and package selection. --force-resume risks duplicate uploads",
             existing.plan_id,
             ws.plan.plan_id
         );
@@ -172,7 +185,7 @@ pub(in crate::engine) fn record_execution_start(
     prior_evidence: super::admission::PriorEvidence,
     events_path: &Path,
     event_log: &mut events::EventLog,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     auth_evidence: &AuthEvidence,
     registry_policy_evidence: &crate::types::RegistryPolicyEvidence,
 ) -> Result<()> {
@@ -237,7 +250,7 @@ pub(in crate::engine) fn ensure_plan_package_entries(
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             });
     }
     // The journal now records the admitted plan. Use the same plan ID and
@@ -248,7 +261,7 @@ pub(in crate::engine) fn ensure_plan_package_entries(
         state.plan_id.clone_from(&ws.plan.plan_id);
         state.registry.clone_from(&ws.plan.registry);
     }
-    state.updated_at = Utc::now();
+    state.updated_at = Timestamp::now();
     state::save_state(state_dir, state)?;
     if changed && state::reconciliation_path(state_dir).try_exists()? {
         crate::state::reconciliation::write_report_from_events(

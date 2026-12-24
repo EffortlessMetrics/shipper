@@ -2,11 +2,17 @@
 source: crates/shipper-cli/tests/e2e_expanded.rs
 expression: normalize_stderr(&stdout)
 ---
-View the authoritative event log.
+Inspect publish history and standalone preflight audits.
 
-Reads `<state-dir>/events.jsonl`, which is the truth source for publish and
-resume state transitions. Use `--follow` while another terminal is running
-publish or resume.
+Reads `<state-dir>/events.jsonl` first, then preflight-only logs in filename
+order. JSON Lines omit filenames. A standalone audit alone can succeed.
+Check the exit status even after output. A damaged log stops inspection
+after any earlier complete logs. With `--follow`, wait for the publish
+journal and stream only that file.
+
+With an absolute `--state-dir`, read retained evidence without loading Cargo
+or workspace configuration. Workspace correlation and rerun permission remain
+unverified.
 
 Events are printed in append order within each log, preserving their original
 wall-clock timestamps. Timestamps can move backward; they do not define replay
@@ -15,6 +21,9 @@ order.
 EXAMPLES:
     # Print the current event log:
     shipper inspect-events
+
+    # Read archived events as JSON Lines without a checkout:
+    shipper inspect-events --state-dir /archive/run --format json
 
     # Follow appended events during a release:
     shipper inspect-events --follow
@@ -34,32 +43,20 @@ Options:
           
           [default: Cargo.toml]
 
-      --registry <REGISTRY>
-          Cargo registry name (default: crates-io)
-
-      --api-base <API_BASE>
-          Registry API base URL (default: <https://crates.io>)
-
       --allow-loopback
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
-
-      --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
-      --verbose
-          Show detailed dependency analysis for plan command
-
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

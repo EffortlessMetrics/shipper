@@ -39,10 +39,14 @@ fn cleanup_process_fixture() {
         // Finite fixture lifetime is a backup to the parent test's watchdog and
         // cleanup. It must substantially exceed the production cleanup bound.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline && !Path::new("stop-descendant").exists() {
+        while !Path::new("stop-descendant").exists() {
+            if Instant::now() >= deadline {
+                fs::write("descendant-expired", "expired").unwrap();
+                std::process::exit(0);
+            }
             thread::sleep(Duration::from_millis(10));
         }
-        fs::write("descendant-finished", "finished").unwrap();
+        fs::write("descendant-finished", "stopped").unwrap();
         std::process::exit(0);
     }
 
@@ -87,7 +91,7 @@ fn cleanup_process_fixture() {
             std::process::exit(55);
         }
         "exit0" | "escape0" | "closed-pipes" | "repeated" | "signal-live" => std::process::exit(0),
-        "exit42" | "escape" => std::process::exit(42),
+        "exit42" | "escape" | "escape-no-timeout" => std::process::exit(42),
         _ => panic!("unknown fixture mode"),
     }
 }
@@ -121,6 +125,24 @@ fn cleanup_fixture(directory: &Path) {
         {
             let _ = kill_process(Pid::from_raw(raw).unwrap(), Signal::KILL);
         }
+    }
+}
+
+fn stop_escaped_descendant(directory: &Path) {
+    // The group leader was reaped. Ask the separate pipe holder to exit
+    // cooperatively and wait for its acknowledgement before removing the files.
+    let finished = directory.join("descendant-finished");
+    assert!(directory.join("descendant-ready").exists());
+    assert!(!finished.exists());
+    fs::write(directory.join("stop-descendant"), "stop").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !finished.exists() {
+        assert!(
+            !directory.join("descendant-expired").exists(),
+            "pipe holder expired"
+        );
+        assert!(Instant::now() < deadline, "pipe holder did not stop");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -163,18 +185,19 @@ fn cleanup_supervisor_probe() {
             std::env::current_exe().unwrap().to_str().unwrap(),
             &["--exact", FIXTURE, "--ignored", "--nocapture"],
             &directory,
-            if mode == "timeout" {
-                Some(Duration::from_millis(500))
-            } else {
-                None
+            match mode.as_str() {
+                "timeout" => Some(Duration::from_millis(500)),
+                // Both publish schedulers set a deadline, even on early exit.
+                "escape0" | "escape" | "escape-timeout" => Some(Duration::from_secs(1)),
+                _ => None,
             },
             50,
         )
         .unwrap();
         let elapsed = started.elapsed();
         // Clean the escaped fixture before assertions can unwind this probe.
-        if mode == "escape" {
-            cleanup_fixture(&directory);
+        if mode.starts_with("escape") {
+            stop_escaped_descendant(&directory);
         }
         assert!(
             elapsed < Duration::from_secs(3),
@@ -202,33 +225,30 @@ fn cleanup_supervisor_probe() {
             let _ = kill_process(read_pid(&directory, "descendant-pid"), Signal::KILL);
             assert_eq!(result.cleanup_failure, Some(CleanupFailure::GroupSignal));
             assert!(!result.capture.is_complete());
-            assert_eq!(result.output.exit_code, 0);
-            assert!(!result.output.timed_out);
         } else {
             assert!(
                 matches!(group_status, Err(rustix::io::Errno::SRCH)),
                 "the invocation group must be empty after completed shutdown"
             );
         }
-        if mode == "escape" {
+        if mode.starts_with("escape") {
             assert_eq!(result.cleanup_failure, Some(CleanupFailure::InheritedPipe));
             assert!(!result.capture.is_complete());
-            assert_eq!(result.output.exit_code, 42);
-            assert!(!result.output.timed_out);
         } else if mode != "signal-live" {
             assert_eq!(result.cleanup_failure, None);
             assert!(result.capture.is_complete());
             assert!(!directory.join("descendant-finished").exists());
+            assert!(!directory.join("descendant-expired").exists());
             assert!(result.output.stdout.contains("direct stdout sentinel"));
             assert!(result.output.stderr.contains("direct stderr sentinel"));
-            assert_eq!(result.output.timed_out, mode == "timeout");
-            let expected = match mode.as_str() {
-                "timeout" => -1,
-                "exit42" => 42,
-                _ => 0,
-            };
-            assert_eq!(result.output.exit_code, expected);
         }
+        let (exit_code, timed_out) = match mode.as_str() {
+            "timeout" | "escape-timeout" => (-1, true),
+            "exit42" | "escape" | "escape-no-timeout" => (42, false),
+            _ => (0, false),
+        };
+        assert_eq!(result.output.exit_code, exit_code);
+        assert_eq!(result.output.timed_out, timed_out);
         println!(
             "{mode} iteration {iteration}: {elapsed:?}, cleanup={:?}",
             result.cleanup_failure
@@ -316,7 +336,9 @@ fn direct_exit_preserves_zero_and_nonzero_status_with_inherited_pipes() {
 #[test]
 #[serial_test::serial]
 fn escaped_inherited_pipe_returns_typed_cleanup_failure_within_allowance() {
-    external_probe("escape");
+    for mode in ["escape-no-timeout", "escape0", "escape", "escape-timeout"] {
+        external_probe(mode);
+    }
 }
 
 #[test]

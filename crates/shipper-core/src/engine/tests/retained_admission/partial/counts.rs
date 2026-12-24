@@ -176,7 +176,7 @@ fn receipt_history_missing_header_cannot_borrow_the_current_count() -> Result<()
         let (original, _) = seed_partial(&fixture)?;
         append_start(&fixture)?;
         let mut altered: Receipt = serde_json::from_slice(&original)?;
-        altered.started_at += chrono::Duration::days(1);
+        altered.started_at += jiff::SignedDuration::from_hours(24);
         refuse_count(&fixture, &serde_json::to_vec(&altered)?, 0)?;
     }
     Ok(())
@@ -206,7 +206,7 @@ fn receipt_history_legacy_visibility_keeps_the_independent_state_count() -> Resu
         let journal = events::events_path(&fixture.state_dir);
         let mut changed_log = events::EventLog::read_from_file(&journal)?;
         changed_log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "demo@0.1.0".into(),
             event_type: EventType::PackageAttempted {
                 attempt: 2,
@@ -329,7 +329,7 @@ fn failed_count_requires_a_numbered_attempt_before_another_precheck() -> Result<
                 if started {
                     let mut prefix = events::EventLog::new();
                     prefix.record(PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "demo@0.1.0".into(),
                         event_type: EventType::PackageStarted {
                             name: "demo".into(),

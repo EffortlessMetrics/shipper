@@ -6,11 +6,48 @@ use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::tempdir;
 
+#[path = "support/checkout.rs"]
+mod checkout;
+
 fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
 }
 
 // ── config init ──────────────────────────────────────────────────────
+
+#[test]
+#[serial_test::serial]
+fn config_help_examples_create_and_validate_both_files_without_a_workspace() {
+    let td = tempdir().expect("tempdir");
+    let help = shipper_cmd()
+        .current_dir(td.path())
+        .args(["config", "--help"])
+        .assert()
+        .success();
+    let text = std::str::from_utf8(&help.get_output().stdout).expect("UTF-8 help");
+    let mut examples = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("shipper config "));
+    for path in [".shipper.toml", "release.toml"] {
+        for action in ["init", "validate"] {
+            let args = examples.next().expect("init and validate examples");
+            assert_eq!(args.split_whitespace().next(), Some(action));
+            shipper_cmd()
+                .current_dir(td.path())
+                .arg("config")
+                .args(args.split_whitespace())
+                .assert()
+                .success()
+                .stdout(contains(path))
+                .stderr("");
+        }
+    }
+    assert!(examples.next().is_none());
+    assert_eq!(
+        fs::read(td.path().join(".shipper.toml")).expect("default configuration"),
+        fs::read(td.path().join("release.toml")).expect("custom configuration")
+    );
+}
 
 #[test]
 #[serial_test::serial]
@@ -120,6 +157,70 @@ fn config_init_generated_file_is_valid() {
 
 #[test]
 #[serial_test::serial]
+fn config_init_generated_defaults_apply() {
+    let td = tempdir().unwrap();
+    let path = td.path().join("example.toml");
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["config", "init", "--quiet", "--output"])
+        .arg(&path)
+        .assert()
+        .success();
+    let generated = shipper_config::ShipperConfig::load_from_file(&path).unwrap();
+    let defaults = generated.build_runtime_options(Default::default());
+    assert_eq!(defaults.max_attempts, 6);
+    assert!(defaults.webhook.url.is_empty());
+    assert!(defaults.rehearsal_registry.is_none());
+}
+
+#[cfg_attr(shipper_packaged, ignore = "needs repository configuration guide")]
+#[test]
+#[serial_test::serial]
+fn configuration_examples_validate_and_apply() {
+    let td = tempdir().unwrap();
+    let path = td.path().join("example.toml");
+    let guide = checkout::fixture("docs/configuration.md");
+    let mut checked_retry = false;
+    let mut checked_rehearsal = false;
+    let mut checked_webhook = false;
+    for block in guide.split("```toml\n").skip(1) {
+        let (example, _) = block.split_once("\n```").expect("closed TOML example");
+        fs::write(&path, example).unwrap();
+        shipper_cmd()
+            .current_dir(td.path())
+            .args(["config", "validate", "--quiet", "--path"])
+            .arg(&path)
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+
+        // Valid TOML can still select a preset or contain ignored settings.
+        let config = shipper_config::ShipperConfig::load_from_file(&path).unwrap();
+        let options = config.build_runtime_options(Default::default());
+        let has_table = |header| example.lines().any(|line| line.trim() == header);
+        if has_table("[retry]") {
+            assert_eq!(options.max_attempts, config.retry.max_attempts);
+            assert_eq!(options.max_delay, config.retry.max_delay);
+            checked_retry |= options.max_attempts == 3;
+        }
+        if has_table("[rehearsal]") {
+            assert_eq!(options.rehearsal_registry.as_deref(), Some("staging"));
+            checked_rehearsal = true;
+        }
+        if has_table("[webhook]") {
+            assert_eq!(options.webhook.timeout_secs, 10);
+            assert!(options.webhook.url.is_empty());
+            checked_webhook = true;
+        }
+    }
+    assert!(checked_retry, "missing retry migration example");
+    assert!(checked_rehearsal, "missing rehearsal example");
+    assert!(checked_webhook, "missing webhook example");
+}
+
+#[test]
+#[serial_test::serial]
 fn config_init_concurrent_creators_have_exactly_one_winner() {
     let td = tempdir().expect("tempdir");
     let config_path = td.path().join(".shipper.toml");
@@ -169,15 +270,24 @@ fn config_init_concurrent_creators_have_exactly_one_winner() {
 fn config_init_creation_failure_does_not_claim_success() {
     let td = tempdir().expect("tempdir");
     let missing_parent = td.path().join("missing/config.toml");
-    let output = shipper_cmd()
-        .args(["config", "init", "--output"])
-        .arg(&missing_parent)
-        .assert()
-        .failure()
-        .get_output()
-        .clone();
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to create new config file"));
+    for quiet in [false, true] {
+        let mut command = shipper_cmd();
+        if quiet {
+            command.arg("--quiet");
+        }
+        let refusal = command
+            .current_dir(td.path())
+            .args(["config", "init", "--output"])
+            .arg(&missing_parent)
+            .assert()
+            .code(1)
+            .stdout("");
+        let stderr = String::from_utf8_lossy(&refusal.get_output().stderr);
+        assert!(stderr.contains("Failed to create new config file"));
+        assert!(stderr.contains("Create the parent directory first"));
+        assert!(stderr.contains("--output"));
+        assert!(!stderr.contains("unused path"));
+    }
     assert!(!missing_parent.exists());
     assert!(!missing_parent.parent().expect("parent").exists());
 }
@@ -326,6 +436,34 @@ fn config_validate_invalid_toml_fails() {
         .assert()
         .failure()
         .stderr(contains("Failed to load config file"));
+}
+
+#[test]
+#[serial_test::serial]
+fn config_validate_points_to_the_error_without_printing_the_webhook_table() {
+    let td = tempdir().expect("tempdir");
+    let path = td.path().join(".shipper.toml");
+    fs::write(
+        &path,
+        r#"# Check the type on the next line
+webhook = { url = "https://example.org/ENDPOINT_MARKER", secret = "SIGNING_MARKER", webhook_type = "VALUE_MARKER" }
+"#,
+    )
+    .unwrap();
+
+    for quiet in [false, true] {
+        let mut command = shipper_cmd();
+        command.current_dir(td.path()).args(["config", "validate"]);
+        if quiet {
+            command.arg("--quiet");
+        }
+        let result = command.assert().code(1).stdout("");
+        let report = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(report.contains(".shipper.toml"));
+        assert!(report.contains("TOML parse error at line 2, column "));
+        assert!(!report.contains("_MARKER"));
+        assert!(report.contains("spelling"));
+    }
 }
 
 #[test]

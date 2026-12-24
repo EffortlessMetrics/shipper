@@ -13,8 +13,8 @@ This file captures durable invariants for human, Claude Code, and Codex review o
 
 ## CI invariants
 
-- **Check [Shipper Rust Small Result](../ci/test-evidence-lanes.md#required-pr-gate) on the current PR.** It requires a successful `Shipper Rust Small (GitHub-hosted)` job. That job verifies Rust and Cargo 1.95.0 on Linux and runs formatting, workspace compilation, Clippy, nextest, doctests, package verification and CLI help.
-- **Look for `MSRV Check` in [weekly or manually triggered full CI](../../.github/workflows/ci.yml).** On ordinary PRs the required Rust job already uses the minimum version. The release workflow has a separate `msrv-gate`.
+- **Check [Shipper Rust Small Result](../ci/test-evidence-lanes.md#required-pr-gate) on both the reviewed PR and the actual group.** Verify admission against the current local receipt. The group requires a successful `Shipper Rust Small (GitHub-hosted)` job. That job verifies Rust and Cargo 1.95.0 on Linux and runs formatting, workspace compilation, Clippy, nextest, doctests, package verification and CLI help.
+- **Look for `MSRV Check` in [weekly or manually triggered full CI](../../.github/workflows/ci.yml).** On the merge queue the required Rust job already uses the minimum version. The release workflow has a separate `msrv-gate`.
 - **Tests that mutate environment variables or filesystem are `#[serial]`** via `serial_test` for isolation.
 - **Registry interactions in tests use `tiny_http` mock servers, never real registries.**
 - **Snapshot tests use `insta`; property-based tests use `proptest`.**

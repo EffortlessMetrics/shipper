@@ -1,0 +1,6 @@
+kind: fixed
+body: Reject non-finite and out-of-range retry and readiness jitter before execution. Check --retry-jitter before loading the workspace. Explain how jitter can extend a wait beyond the configured backoff cap.
+time: 2026-12-15T16:01:49.376887539-05:00
+custom:
+    Audience: Mixed
+    Importance: Detailed

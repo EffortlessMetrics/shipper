@@ -32,10 +32,15 @@ envelopes belong to `shipper-cli`.
 
 ## Embedding shape
 
-```rust,no_run
-use shipper_core::plan::build_plan;
+The [standalone example](https://github.com/EffortlessMetrics/shipper-swarm/tree/main/fixtures/embedding)
+uses the facade's core re-exports to build a plan, run local preflight with
+a custom reporter, and read typed evidence. Its normal dependency graph
+excludes the CLI. From a source checkout, fetch its dependencies once,
+then run the offline check.
 
-// Build a plan, then use the engine entry points that match your workflow.
+```sh
+cargo fetch --locked --manifest-path fixtures/embedding/Cargo.toml
+sh fixtures/embedding/check.sh
 ```
 
 The main public modules cover planning, engine execution, types, configuration,
@@ -56,8 +61,7 @@ unknown. Lock acquisition and age-based lock stealing are not made
 liveness-aware by the read-only observation surface.
 
 See the current [support tiers](https://github.com/EffortlessMetrics/shipper/blob/main/docs/status/SUPPORT_TIERS.md)
-and [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/v0.5.0/docs/release/0.5.0-migration.md)
-(which resolves only after release authority creates that tag).
+and [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/release/0.5.0-migration.md).
 
 ## Architecture
 

@@ -1,0 +1,6 @@
+kind: maintenance
+body: Isolate Git and Cargo test fixtures from the calling checkout and run packaged Doctor and encrypted status checks with the workspace test optimizations.
+time: 2026-12-15T21:20:57.123824518-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

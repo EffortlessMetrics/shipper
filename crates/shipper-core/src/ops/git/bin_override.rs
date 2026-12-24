@@ -132,7 +132,7 @@ pub(super) fn get_git_dirty_status(repo_root: &Path, git_program: &str) -> Optio
 mod tests {
     use super::*;
 
-    use std::process::Command as StdCommand;
+    use super::super::fixture::{non_repo_dir, run_git};
 
     use tempfile::TempDir;
 
@@ -156,20 +156,6 @@ mod tests {
         dir
     }
 
-    fn run_git(args: &[&str], cwd: &Path) {
-        let out = StdCommand::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .output()
-            .expect("git binary available in test environment");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: stdout={} stderr={}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
     // NOTE: `git_program()` reads `SHIPPER_GIT_BIN` directly. Mutating the
     // process environment from a test would require `unsafe { env::set_var }`,
     // which the workspace forbids (`#![forbid(unsafe_code)]`). The downstream
@@ -188,7 +174,7 @@ mod tests {
 
     #[test]
     fn is_repo_root_false_for_non_repo_dir() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = non_repo_dir();
         assert!(!is_repo_root(dir.path(), "git"));
     }
 
@@ -231,7 +217,7 @@ mod tests {
         // Run inside a non-repo directory: git status exits non-zero. The
         // module's contract is to bail with the historical "git status
         // failed:" prefix.
-        let dir = TempDir::new().expect("tempdir");
+        let dir = non_repo_dir();
         let err = local_is_git_clean(dir.path(), "git")
             .expect_err("non-repo dir should produce an error");
         let msg = format!("{err:#}");
@@ -259,7 +245,7 @@ mod tests {
 
     #[test]
     fn get_git_commit_none_in_non_repo_dir() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = non_repo_dir();
         assert!(get_git_commit(dir.path(), "git").is_none());
     }
 
@@ -292,7 +278,7 @@ mod tests {
 
     #[test]
     fn get_git_branch_none_in_non_repo_dir() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = non_repo_dir();
         assert!(get_git_branch(dir.path(), "git").is_none());
     }
 
@@ -341,7 +327,7 @@ mod tests {
 
     #[test]
     fn get_git_dirty_status_none_in_non_repo_dir() {
-        let dir = TempDir::new().expect("tempdir");
+        let dir = non_repo_dir();
         // status exits non-zero outside a repo ⇒ None.
         assert!(get_git_dirty_status(dir.path(), "git").is_none());
     }

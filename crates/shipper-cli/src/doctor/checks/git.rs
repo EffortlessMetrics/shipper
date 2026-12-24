@@ -16,22 +16,29 @@ pub(in crate::doctor) struct GitCheck {
     pub findings: Vec<Finding>,
 }
 
-pub(in crate::doctor) fn check(ws: &plan::PlannedWorkspace) -> GitCheck {
-    let check = inspect(ws);
+pub(in crate::doctor) fn write_human(
+    out: &mut impl std::io::Write,
+    check: &GitCheck,
+) -> std::io::Result<()> {
     if check.is_repository {
-        println!(
+        writeln!(
+            out,
             "git_commit: {}",
             check.commit.clone().unwrap_or_else(|| "-".into())
-        );
-        println!(
+        )?;
+        writeln!(
+            out,
             "git_branch: {}",
             check.branch.clone().unwrap_or_else(|| "-".into())
-        );
-        println!("git_dirty: {}", check.dirty.unwrap_or(false));
+        )?;
+        match check.dirty {
+            Some(dirty) => writeln!(out, "git_dirty: {dirty}")?,
+            None => writeln!(out, "git_dirty: unknown")?,
+        }
     } else {
-        println!("git_context: not a git repository");
+        writeln!(out, "git_context: not a git repository")?;
     }
-    check
+    Ok(())
 }
 
 pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {
@@ -39,8 +46,7 @@ pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {
 
     match shipper_core::git::collect_git_context_at(&ws.workspace_root) {
         Some(git) => {
-            let dirty = git.dirty.unwrap_or(false);
-            if dirty {
+            if git.dirty == Some(true) {
                 findings.push(Finding {
                     id: "git-working-tree-dirty",
                     severity: FindingLevel::Blocked,
@@ -61,7 +67,7 @@ pub(in crate::doctor) fn inspect(ws: &plan::PlannedWorkspace) -> GitCheck {
                 is_repository: true,
                 commit: git.commit,
                 branch: git.branch,
-                dirty: Some(dirty),
+                dirty: git.dirty,
                 findings,
             }
         }

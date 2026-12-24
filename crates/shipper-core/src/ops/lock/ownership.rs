@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -83,7 +83,7 @@ impl OsGuard {
                         path.display(),
                         info.pid,
                         info.hostname,
-                        info.acquired_at,
+                        lock_time(info.acquired_at),
                         info.plan_id
                     );
                 }
@@ -345,7 +345,7 @@ impl LockReservation {
             None => LockContents::Missing,
             Some(Ok(stored)) => {
                 if let Some((timeout, force)) = recovery {
-                    require_recoverable(&stored, timeout, force, Utc::now())?;
+                    require_recoverable(&stored, timeout, force, Timestamp::now())?;
                 }
                 LockContents::Present(stored.record)
             }
@@ -398,7 +398,7 @@ impl LockReservation {
                 info: LockInfo {
                     pid,
                     hostname: local_hostname(),
-                    acquired_at: Utc::now(),
+                    acquired_at: Timestamp::now(),
                     plan_id: plan_id.map(str::to_owned),
                 },
                 process_identity: current_process_identity(pid),
@@ -607,12 +607,24 @@ fn local_hostname() -> String {
     gethostname::gethostname().to_string_lossy().into_owned()
 }
 
+// Keep the operator-facing UTC spelling, including subsecond precision,
+// separate from the RFC 3339 value stored in the lock file.
+fn lock_time(at: Timestamp) -> String {
+    let format = match at.subsec_nanosecond() {
+        0 => "%F %T UTC",
+        n if n % 1_000_000 == 0 => "%F %T%.3f UTC",
+        n if n % 1_000 == 0 => "%F %T%.6f UTC",
+        _ => "%F %T%.9f UTC",
+    };
+    at.strftime(format).to_string()
+}
+
 fn held_record_error(info: &LockInfo) -> anyhow::Error {
     anyhow::anyhow!(
         "lock already held by pid {} on {} since {} (plan_id: {:?})",
         info.pid,
         info.hostname,
-        info.acquired_at,
+        lock_time(info.acquired_at),
         info.plan_id
     )
 }
@@ -658,8 +670,8 @@ fn observe_predecessor(stored: &StoredRecord) -> Predecessor {
 
 fn recovery_allowed(
     predecessor: Predecessor,
-    acquired_at: DateTime<Utc>,
-    now: DateTime<Utc>,
+    acquired_at: Timestamp,
+    now: Timestamp,
     timeout: Duration,
     force: bool,
 ) -> bool {
@@ -667,11 +679,7 @@ fn recovery_allowed(
         Predecessor::ReleasedProtocol => true,
         Predecessor::LiveLegacy => false,
         Predecessor::AbsentLegacy => {
-            force
-                || now
-                    .signed_duration_since(acquired_at)
-                    .to_std()
-                    .is_ok_and(|age| age > timeout)
+            force || Duration::try_from(now - acquired_at).is_ok_and(|age| age > timeout)
         }
         Predecessor::Unknown => force,
     }
@@ -681,7 +689,7 @@ fn require_recoverable(
     stored: &StoredRecord,
     timeout: Duration,
     force: bool,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<()> {
     let predecessor = observe_predecessor(stored);
     ensure!(

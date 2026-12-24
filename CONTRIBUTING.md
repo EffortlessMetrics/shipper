@@ -288,10 +288,8 @@ cargo build --workspace --release
 ### Running
 
 ```bash
-# Run the CLI locally
-cargo run --package shipper -- <command>
-
-# Example
+# List commands, then inspect the plan options
+cargo run --package shipper -- --help
 cargo run --package shipper -- plan --help
 ```
 
@@ -444,26 +442,30 @@ cargo test --workspace --lib --all-features --locked
    cargo precommit
    ```
 
-2. **Format your code:**
+2. **Format the workspace**
    ```bash
-   cargo fmt
+   cargo fmt --all
    ```
 
-3. **Run clippy:**
+3. **Check the [lint policy](docs/CLIPPY_POLICY.md) and run Clippy**
    ```bash
-   cargo clippy --workspace -- -D warnings
+   cargo xtask check-lint-policy
+   cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
    ```
-   All warnings must be resolved.
 
-4. **Run all tests:**
+4. **Run all tests**, including the compiler fixtures in `xtask`
    ```bash
-   cargo test --workspace
+   cargo test --workspace --all-features --locked
    ```
 
 5. **Update documentation** if your changes affect user-facing behavior.
 
 6. **Check the Changie disposition:** include a fragment for a relevant change,
    or state the explicit exemption reason in the PR.
+
+If a policy check fails, use the [policy file index](docs/POLICY_ALLOWLISTS.md#allowlist-files)
+to find the responsible file. The [local CI commands](docs/POLICY_ALLOWLISTS.md#full-policy-report)
+show how to reproduce the check and where to read its findings.
 
 ### PR Guidelines
 
@@ -482,17 +484,30 @@ cargo test --workspace --lib --all-features --locked
 - **Review map**: name semantic owners, callers/consumers, highest-risk
   invariants, required adversarial/platform proof, and schema/docs/package/
   support/release impact.
-- **Required gate**: `shipper-swarm/main` requires `Shipper Rust Small Result`;
-  do not require route-specific implementation jobs directly because only one
-  route runs per attempt.
-- **Merge method**: use squash merge for normal `shipper-swarm` PRs.
-  Source-backfill PRs that merge release-authority commits from `shipper/main`
-  are the exception and must use merge commits.
+- **Review and queue.** Opening, editing or marking a PR ready launches no CI.
+  [Run the local proof](docs/ci/test-evidence-lanes.md#prepare-a-local-review-for-the-merge-queue)
+  on the current GitHub test merge. Have an independent reviewer inspect it
+  and resolve conversations before a maintainer submits the review receipt.
+- **Required gate.** `shipper-swarm/main` requires `Shipper Rust Small Result`
+  from GitHub Actions for admission and again on the actual merge group.
+  Recheck admission against protected main, then enqueue the exact reviewed
+  head. Only a ready same-repository PR can qualify.
+- **Merge method.** The queue squash-merges normal `shipper-swarm` PRs.
+  [Source backfill](docs/status/SWARM_OPERATION.md#source-backfill-exception)
+  requires a history-preserving merge. Leave it to the release owner and
+  stop while the squash-only queue is required.
 
 ### Review Process
 
 A PR needs both a substantive **candidate judgment** and a separate live
 **integration posture**. An approval or green check list alone is not enough.
+
+For **directed review**, keep the same reviewer in one conversation across
+these steps. Ask a focused question, verify the answer, then follow its
+weakest assumption. For example, after a resume test reports success,
+ask how many uploads the independent Cargo ledger recorded. If the answer
+covers only the happy path, repeat the check with a lost acknowledgement.
+Keep one concise review with the decisive evidence and unresolved gaps.
 
 1. Reconstruct the cumulative claim, non-goals, controlling authority, exact
    head/base/merge-base identities, changed semantic surfaces, proof, prior
@@ -529,11 +544,11 @@ A PR needs both a substantive **candidate judgment** and a separate live
    NOT_PROVEN
    ```
 
-7. Merge only when the reviewed effective subject remains current, required
-   checks are terminal and successful or explicitly not applicable,
-   substantive threads are resolved with evidence, and the PR is actually
-   mergeable. Squash-merge normal development PRs; use the separate
-   history-preserving contract for source-backfill PRs.
+7. [Enqueue the reviewed head](docs/ci/test-evidence-lanes.md#enter-and-verify-the-queue)
+   only when its source and review remain current, admission succeeds and
+   substantive threads are resolved with evidence. Verify the successful
+   checks on the current group and its squash commit. Source backfills
+   require a separate history-preserving operation.
 8. Verify merged `main`, reconcile the controlling issue and dependent PRs,
    and retain the review/proof record after merge.
 

@@ -87,39 +87,11 @@ pub(super) fn ensure_git_clean_legacy(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixture::{init_git_repo, make_commit, run_git};
     use super::*;
     use serial_test::serial;
     use std::fs;
-    use std::process::Command;
     use tempfile::tempdir;
-
-    fn init_git_repo(dir: &Path) {
-        Command::new("git")
-            .args(["init"])
-            .current_dir(dir)
-            .output()
-            .expect("git init");
-
-        Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(dir)
-            .output()
-            .expect("git config");
-
-        Command::new("git")
-            .args(["config", "user.name", "Test User"])
-            .current_dir(dir)
-            .output()
-            .expect("git config");
-    }
-
-    fn make_commit(dir: &Path, msg: &str) {
-        Command::new("git")
-            .args(["commit", "--allow-empty", "-m", msg])
-            .current_dir(dir)
-            .output()
-            .expect("git commit");
-    }
 
     #[test]
     fn is_git_clean_for_empty_repo() {
@@ -146,11 +118,7 @@ mod tests {
 
         // Create, add, and commit a file
         fs::write(td.path().join("file.txt"), "initial").expect("write file");
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "."], td.path());
         make_commit(td.path(), "initial");
 
         // Modify it

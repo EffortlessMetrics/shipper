@@ -31,7 +31,14 @@ Use this file with [CLAUDE.md](./CLAUDE.md) before making changes in this direct
 ## Invariants
 
 - Detects TTY vs non-TTY output and degrades gracefully (no spinner spam in CI logs).
-- Silent / quiet mode fully suppresses output.
+- Silent / quiet mode fully suppresses progress.
+- A disconnected progress stream must not unwind the release. Check the
+  final command report separately. Exercise a closed diagnostic stream with
+  `cargo test --locked -p shipper-cli --test e2e_publish -- rejected_notification`.
+  Verify exit 0, the rejected delivery and one successful Cargo invocation.
+- Exercise a shared closed pipe with
+  `cargo test --locked -p shipper-cli --test e2e_rehearse -- output::closed_publish`.
+  Verify exit 1, the actual receipt result and the fake Cargo call count.
 - `total_packages()` is immutable after construction.
 - `current_name()` always has the form `"name@version"` after `set_package`.
 

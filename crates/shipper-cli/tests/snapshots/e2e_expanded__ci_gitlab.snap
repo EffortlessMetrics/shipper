@@ -1,27 +1,37 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
-expression: normalize_output(&stdout)
+expression: stdout
 ---
-# GitLab CI snippet for Shipper
-# Add this to your .gitlab-ci.yml
-
+# GitLab CI job for a fresh, approved publication from a protected tag.
+# Review the exact checkout, plan and preflight --preflight-only report first.
+# Use the default deploy stage. Configure SHIPPER_VERSION and a masked,
+# protected CARGO_REGISTRY_TOKEN. Ignore /target/ and the evidence directory.
 publish:
-  image: rust:latest
-  stage: publish
+  image: rust:1.95
+  stage: deploy
+  rules:
+    - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: manual
   cache:
-    key: ${CI_COMMIT_REF_SLUG}
+    key: shipper-archives-$CI_COMMIT_REF_SLUG
     paths:
-      - <STATE_DIR>/
-      - target/
+      - target/shipper-install/registry/cache/
   script:
-    - cargo install shipper --locked
-    - shipper publish --quiet
-  variables:
-    CARGO_TERM_COLOR: "always"
-    # Configure this in GitLab CI/CD settings (masked, protected)
-    # CARGO_REGISTRY_TOKEN: "..."
+    - CARGO_HOME="$CI_PROJECT_DIR/target/shipper-install" cargo install shipper --locked --version "=${SHIPPER_VERSION:?Set SHIPPER_VERSION to the approved version}" --root "$HOME/.cargo"
+    - |
+      set -eu
+      export PATH="$HOME/.cargo/bin:$PATH"
+      SHIPPER_STATE_DIR='./.shipper'
+      if [ -e "$SHIPPER_STATE_DIR" ] || [ -L "$SHIPPER_STATE_DIR" ]; then
+        retained=$(find -L "$SHIPPER_STATE_DIR" \( -name state.json -o -name events.jsonl -o -name receipt.json -o -name reconciliation.json \) -print -quit)
+        if [ -n "$retained" ]; then
+          printf '%s\n' 'Retained release evidence is present. Inspect the selected source artifact and choose an approved recovery operation before publishing.' >&2
+          exit 1
+        fi
+      fi
+      shipper publish --quiet --state-dir "$SHIPPER_STATE_DIR"
   artifacts:
-    paths:
-      - <STATE_DIR>/
-    expire_in: 1 day
     when: always
+    paths:
+      - "./.shipper/"
+    expire_in: 30 days

@@ -14,11 +14,8 @@ Token Detected: ✗
 Finishability: NOT PROVEN
 
 Packages:
-┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐
-│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │
-├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤
-│ demo                │ 0.1.0   │ No       │ Yes      │ -             │ unverified  │ passed      │
-└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘
+Package     Published New Auth    Owners  Authority  Dry-run
+demo@0.1.0  No        Yes -       skipped unverified passed
 
 Summary:
   Total packages: 1
@@ -43,7 +40,7 @@ Proof explanation:
     - registry acceptance and post-publish visibility are recorded during publish/resume.
 
 Result: preflight completed with advisory proof gaps; no packages were published
-Next: ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection
+Next: Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection.
 --- stderr ---
 [info] initializing registry client...
 [info] running workspace dry-run verification...

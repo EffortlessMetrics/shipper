@@ -15,7 +15,7 @@ shipper workspace.
 | **Snapshot tests** | `crates/shipper-cli/tests/cli_snapshots.rs` and crate-local snapshot tests | `cargo test --workspace` + `cargo insta review` | Pin CLI help text, plans, and structured output |
 | **Property tests** | `crates/shipper-core/src/property_tests.rs` and inline modules throughout the workspace | `cargo test --workspace` | Verify invariants hold for arbitrary inputs |
 | **Stress tests** | `crates/shipper-core/src/stress_tests.rs` | `cargo test -p shipper-core --lib stress_tests` | Concurrent state access and lock contention |
-| **Fuzz tests** | `fuzz/fuzz_targets/*.rs` | `cargo fuzz run <target>` (nightly) | Find panics/crashes from malformed input |
+| **Fuzz tests** | `fuzz/fuzz_targets/*.rs` | `cargo +nightly fuzz run <target>` | Find panics/crashes from malformed input |
 | **Mutation tests** | Selected crates or changed files | `cargo mutants` | Detect undertested code via code mutations |
 | **Doc tests** | Inline in source | `cargo test --workspace --doc` | Validate documentation examples |
 
@@ -29,7 +29,31 @@ such as `shipper-core` are compiled, but their own test targets are not selected
 Use `--workspace` to include the engine, support crates, and xtask. The `fuzz/`
 package is excluded from the product workspace and has its own commands below.
 
+### Standalone Rust consumer
+
+When changing the facade, engine features, planning, preflight or event
+types, run the [embedding example](../fixtures/embedding/README.md).
+It has its own lockfile and workspace, so root workspace tests do not
+compile it. The check uses a POSIX shell, `jq`, and a loopback registry.
+
+```sh
+cargo fetch --locked --manifest-path fixtures/embedding/Cargo.toml
+sh fixtures/embedding/check.sh
+```
+
+The offline check builds the facade with its default CLI feature disabled,
+checks the normal dependency graph and compares a typed preflight result
+with the saved event. See the example for the expected `NotProven` verdict.
+
 ### Workspace tests
+
+Run these commands from the checkout so rustup can read
+[`rust-toolchain.toml`](../rust-toolchain.toml). If you normally use another
+compiler, install the pinned toolchain once with
+`rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy`.
+The synthetic release archive test uses this pin even when the outer test
+runner uses `+stable`. It disables automatic toolchain downloads. The release
+verifier still checks the actual Rust and Cargo versions.
 
 ```bash
 # Standard runner: workspace tests and doc tests, with all features
@@ -81,6 +105,97 @@ cargo test -p shipper-cli       # CLI adapter + integration tests
 cargo test -p shipper-core      # engine/library tests
 cargo test -p shipper-cargo-failure  # failure classifier
 ```
+
+### Test the packaged CLI
+
+Cargo verifies the build of each package. To compile the integration tests
+as a downstream maintainer would, use the unpacked archives in a fresh
+directory. In a checkout, the tests also read the CI templates, release
+workflow and examples from the configuration, recovery, readiness, state files
+and GitHub Actions guides. A missing file fails its test.
+In a Git-backed Cargo archive those files live outside the crate, so the
+test runner marks the corresponding cases as ignored and prints the reason.
+
+The example also runs the core metadata tests. Check that
+`workspace_metadata_loads_current_workspace` passes in the unpacked
+`shipper-core` directory. Its workspace contains only that package.
+
+When comparing package checksums, use the same commit and Cargo version.
+Check `git rev-parse HEAD` and `cargo -V` first. A checksum covers the
+compressed `.crate` file. Two Cargo versions can compress identical contents
+differently, which also changes the sibling checksums in the packaged
+`Cargo.lock` files. Investigate any remaining differences before using
+the archives.
+
+Before publication, the matching sibling versions may be unavailable on
+crates.io. Run this Bash example from a clean checkout after the workspace
+tests have cached the development dependencies. Keep the checkout's Rust
+toolchain when changing directories. The core tests start `cargo metadata`,
+which needs the same offline sibling packages as the test build.
+
+After the core tests, rename the temporary configuration and pass it to
+the CLI build with `--config`. This keeps the CLI's fixture workspaces
+from inheriting the patches. Otherwise Cargo can add unused patches to
+their lockfiles and make a clean Git fixture look dirty.
+
+The unpacked crates also lose the workspace's test profiles. Copy the
+two optimization settings below so the encrypted status checks can
+finish within their process timeouts. They exercise all 600,000 PBKDF2
+iterations. A timed-out child can have no exit code and empty output.
+
+```bash
+(
+  set -eu
+  export RUSTUP_TOOLCHAIN=1.95.0
+  stage=$(mktemp -d)
+  stage=$(cd "$stage" && pwd -P)
+  echo "Package and test builds are in $stage"
+  CARGO_TARGET_DIR="$stage" CARGO_BUILD_BUILD_DIR="$stage" \
+    cargo package --workspace --locked --exclude xtask
+  cd "$stage/package"
+  mkdir .cargo
+  {
+    echo '[patch.crates-io]'
+    for manifest in shipper-*/Cargo.toml; do
+      dir=${manifest%/Cargo.toml}
+      name=${dir%%-[0-9]*}
+      [[ $name == shipper || $name == shipper-cli ]] && continue
+      printf '%s = { path = "%s" }\n' "$name" "$dir"
+    done
+    echo '[profile.test.package.shipper-encrypt]'
+    echo 'opt-level = 3'
+    echo '[profile.test.package.sha2]'
+    echo 'opt-level = 3'
+  } > .cargo/config.toml
+  export CARGO_NET_OFFLINE=true
+  export CARGO_TARGET_DIR="$stage/tests"
+  export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+  cargo test --manifest-path shipper-core-*/Cargo.toml --lib workspace_metadata_
+  mv .cargo/config.toml .cargo/siblings.toml
+  cargo --config .cargo/siblings.toml test \
+    --manifest-path shipper-cli-*/Cargo.toml \
+    --test e2e_doctor_summary --test e2e_status_durable
+  cargo --config .cargo/siblings.toml test \
+    --manifest-path shipper-cli-*/Cargo.toml --no-run
+)
+```
+
+Drop `--no-run` to run the packaged suite. Start with a new directory for
+each candidate, even at the same version. Cargo normalizes archive timestamps
+and a reused build directory can supply stale build scripts. Cargo also
+caches sibling sources by temporary registry path in your Cargo home.
+Recreating an old path can select those sources again.
+
+Keep both variables set to the same absolute path. If Cargo 1.95 sees a
+relative path and an absolute path for the same directory, it can wait
+on its own artifact lock. Remove the printed temporary directory once
+you finish inspecting the results.
+
+To check just the recovery examples from a checkout, run
+`cargo test --locked -p shipper-cli --test e2e_publish recovery_guide`.
+These tests replay the sample journal, read the sample receipt and compare
+the documented waits with the registry client's polling events using a
+temporary local index. They require no registry or publish credentials.
 
 ### Specific test binary or name
 
@@ -148,6 +263,11 @@ job for `bdd_publish`, `bdd_resume`, and `e2e_rehearse`. It runs weekly and on m
 dispatch. Earlier RCs ran a feature-flag matrix toggling
 `micro-*` backends; both the flags and that matrix were removed during decrating.
 
+On Linux, `e2e_rehearse` includes a [process interruption and recovery
+test](how-to/run-recover-rehearsal.md#stop-a-real-publisher-after-one-upload-on-linux).
+Run it when changing the CLI, admission, event replay, status or recovery.
+It uses a local Git checkout and loopback HTTP. All uploads are intercepted.
+
 ### Property tests
 
 Property tests use [proptest](https://proptest-rs.github.io/proptest/) and live
@@ -165,45 +285,61 @@ PROPTEST_CASES=1000 cargo test -p shipper-core --lib property_tests
 
 This filter does not select property tests in other modules or crates; the
 workspace commands above include them. The
-[required PR workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
+[required merge-group workflow](../.github/workflows/em-ci-routed-rust.yml) and the ordinary
 nextest step in [broad CI](../.github/workflows/ci.yml) set `PROPTEST_CASES=16`
 and `PROPTEST_MAX_SHRINK_ITERS=1000`. Broad CI's separate
 `crypto-proptests-heavy` job sets `PROPTEST_CASES=256` only for
-`cargo nextest run -p shipper-encrypt --all-features --profile ci`. That job
+`cargo nextest run -p shipper-encrypt --locked --all-features --profile ci`. That job
 does not establish a 256-case workspace run. Individual tests can also set
 their own proptest configuration.
 
 ### Fuzz tests
 
-Fuzz tests require **nightly Rust** and `cargo-fuzz`.
+Use **nightly Rust** for the hosted compile check and for running fuzz targets.
+Select it explicitly from the pinned checkout.
 
 ```bash
 # Install prerequisites
-rustup install nightly
-cargo install cargo-fuzz
+rustup toolchain install nightly --profile minimal
+cargo +nightly install cargo-fuzz --locked
+
+# Compile every declared binary, as in the queue
+cargo +nightly check --manifest-path fuzz/Cargo.toml --bins
 
 # List available targets
-cargo fuzz list
+cargo +nightly fuzz list
 
 # Run a target (60-second smoke test)
-cargo fuzz run load_state -- -max_total_time=60
+cargo +nightly fuzz run load_state -- -max_total_time=60
 
 # Run with a corpus directory
-cargo fuzz run load_state fuzz/corpus/load_state
+cargo +nightly fuzz run load_state fuzz/corpus/load_state
 ```
 
-Available targets are declared in [fuzz/Cargo.toml](../fuzz/Cargo.toml); use
-`cargo fuzz list` for the current names. CI compiles every declared fuzz binary,
-while the runtime campaigns select subsets described in
-[CI Integration](#ci-integration).
+[fuzz/Cargo.toml](../fuzz/Cargo.toml) uses Cargo resolver 3 and declares the
+workspace MSRV so fresh dependency resolution prefers versions that also build
+on Rust 1.95. You can check all binaries locally with
+`cargo +1.95.0 check --manifest-path fuzz/Cargo.toml --bins` without installing
+`cargo-fuzz`. The [runtime campaigns](#ci-integration) run subsets on nightly.
 
-Crashers are stored in `fuzz/artifacts/`, corpus seeds in `fuzz/corpus/`.
+The fuzz package has its own ignored `fuzz/Cargo.lock`. If a previous run
+locked `cargo-platform 0.3.5` and Cargo reports that it requires Rust 1.97,
+update just that dependency and recheck the result.
+
+```bash
+cargo +1.95.0 update --manifest-path fuzz/Cargo.toml -p cargo-platform@0.3.5 --precise 0.3.3
+cargo +1.95.0 check --manifest-path fuzz/Cargo.toml --bins --locked
+```
+
+Local runs use `fuzz/artifacts/` and `fuzz/corpus/`. For hosted runs, see the
+[rotation, selection commands and evidence checks](ci/test-evidence-lanes.md#fuzz-campaigns).
 
 ### Mutation tests
 
 Mutation testing uses [cargo-mutants](https://mutants.rs/). The
 [mutation workflow](../.github/workflows/mutation.yml) has weekly/manual runs
-over selected crates and a separate label-gated PR lane over changed files.
+over selected crates. Apply `mutation` or `full-ci` before queue entry to
+test changed production files in the merge group.
 
 ```bash
 cargo install cargo-mutants
@@ -236,7 +372,7 @@ Results are written to `mutants.out/`.
 | `proptest` | 1.11 | Property-based / generative testing |
 | `serial_test` | 4.x | `#[serial]` attribute for test isolation |
 | `temp-env` | 0.3 | Safe scoped environment variable manipulation |
-| `serde_yaml` | 0.9 | YAML (de)serialization in BDD tests |
+| `yaml_serde` | 0.10.7 | Parse generated CI snippets and round-trip GitHub Actions steps |
 
 ### Nextest profiles
 
@@ -413,8 +549,12 @@ doc = false
 bench = false
 ```
 
-3. Add corpus seeds in `fuzz/corpus/my_target/`.
-4. Add the target to `.github/workflows/fuzz.yml` matrix.
+3. Add the name and a small synthetic input to a weekday in
+   [`fuzz_campaign.py`](../scripts/ci/fuzz_campaign.py). Check that a seed
+   reaches the intended operation. Keep the daily budget tests green.
+4. Run `python3 -IB scripts/ci/fuzz_campaign.py plan --targets inventory` and
+   `python3 -IB -m unittest discover -s scripts/ci -p test_fuzz_campaign.py`.
+   A manifest target missing from the rotation fails the planning step.
 
 ---
 
@@ -439,9 +579,9 @@ open target/llvm-cov/html/index.html
 cargo llvm-cov --workspace --all-features
 ```
 
-The [coverage workflow](../.github/workflows/coverage.yml) selects path-filtered
-main pushes, manual dispatch, and same-repository PRs carrying `coverage` or
-`full-ci` labels. It generates workspace coverage with `PROPTEST_CASES=16` and
+The [coverage workflow](../.github/workflows/coverage.yml) runs for matching
+queue paths, groups with the `coverage` or `full-ci` label, and manual
+dispatch. It generates workspace coverage with `PROPTEST_CASES=16` and
 handles Codecov upload separately. Inspect that run and its artifacts before
 claiming coverage for a candidate.
 
@@ -456,35 +596,40 @@ artifacts when making a proof claim. The
 [Test Evidence Lanes](ci/test-evidence-lanes.md) document owns the detailed lane
 map and manual dispatch procedure.
 
-### PR and broad CI lanes
+### Queue and full CI
+
+Ordinary PR events, including marking a PR ready, launch no CI. Follow the
+[local proof and review procedure](ci/test-evidence-lanes.md#prepare-a-local-review-for-the-merge-queue)
+on the current test merge. The admission check verifies the review record.
+Inspect the separate group result before attributing integration proof.
 
 | Lane and source | Trigger and runner | Configured proof |
 |---|---|---|
-| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Trusted ready PRs, main pushes, merge groups and manual dispatch | GitHub-hosted Ubuntu 24.04 with Rust 1.95.0. Runs fmt, workspace check, Clippy, locked workspace nextest with all targets and features, doc tests, package verification and CLI help. `Shipper Rust Small Result` requires a successful producer. |
-| [CI](../.github/workflows/ci.yml) on PRs and main | Trusted ready PRs to main and main pushes | Seven blocking policy checks and advisory doc contracts. Main also runs `cargo audit`. |
+| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Merge groups and manual dispatch | GitHub-hosted Ubuntu 24.04 with Rust 1.95.0. Runs fmt, workspace check, Clippy, locked workspace nextest with all targets and features, doc tests, package verification and CLI help. `Shipper Rust Small Result` requires a successful producer. |
+| [CI](../.github/workflows/ci.yml) on the queue | Verified merge group | Seven blocking policy checks, advisory doc contracts and `cargo audit`. |
 | [Full CI](ci/test-evidence-lanes.md#manual-full-ci-proof-for-a-pr) | Sunday 01:17 UTC or manual dispatch | Twelve hosted jobs cover lint, nextest and doc tests, MSRV, policy, audit, documentation, install smoke, BDD, the Linux target, fuzz smoke, a release-profile build and 256-case crypto tests for `shipper-encrypt`. |
 
 Check the run's source SHA, individual jobs and artifacts before attributing
-full CI to a candidate. The ordinary push jobs cover a smaller scope.
+full CI to a candidate. The queue selects a smaller set of jobs.
 
 ### Fuzz and mutation scope
 
 | Source | Trigger | Configured proof |
 |---|---|---|
 | `fuzz-smoke` in [broad CI](../.github/workflows/ci.yml) | Weekly in swarm or manual dispatch in either repository | Five targets (`load_state`, `resolve_token`, `schema_version`, `release_levels`, `redact_output`) with a 60-second budget each. |
-| `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Path-filtered PRs/main pushes, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
-| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly in swarm at 03:00 UTC and manual dispatch in either repository | Up to three targets run concurrently. The six default targets each get 300 seconds and include `load_state`, `resolve_token`, `encrypt_decrypt`, `retry_strategy`, `types_serialization`, and `redact_output`. Manual `targets=all` selects this six-target set; explicit target names select a different set. |
-| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC in swarm or manual dispatch in either repository; separate same-repository PR lane gated by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The PR lane scopes mutation to changed files and ignores unrelated label applications. |
+| `check-targets` in [fuzz.yml](../.github/workflows/fuzz.yml) | Matching queue groups, nightly schedule, and manual dispatch | Nightly Rust `cargo check --manifest-path fuzz/Cargo.toml --bins` compiles every declared fuzz binary. Compilation does not execute fuzz campaigns. |
+| `fuzz` in [fuzz.yml](../.github/workflows/fuzz.yml) | Nightly in swarm at 03:00 UTC and manual dispatch in either repository | Three hosted workers run six daily targets and a [weekday rotation](ci/test-evidence-lanes.md#fuzz-campaigns). Use `targets=inventory` for every binary, `targets=all` for the six core targets or an explicit list. |
+| [mutation.yml](../.github/workflows/mutation.yml) | Sunday 04:00 UTC in swarm or manual dispatch in either repository; a separate merge group job selected by `mutation`/`full-ci` labels | Weekly/manual runs target `shipper-duration`, `shipper-types`, and `shipper-config`. The group job targets changed files. Label edits do not launch workflows. |
 
 ### Platform and release-build limits
 
-Workspace test and doc-test execution in both ordinary CI workflows is on
-Linux. The `cross-platform` job in `ci.yml` currently runs
-`cargo check --workspace --target x86_64-unknown-linux-gnu`; it does not execute
-tests or supply a Windows/macOS compile matrix. A cross-target compile check,
-when configured, would still be distinct from runtime tests on that platform.
+Both CI workflows run workspace tests and doc tests on Linux with Rust 1.95.0.
+To check the workspace on current stable as the `cross-platform` job does,
+run `cargo +stable check --workspace --locked --target x86_64-unknown-linux-gnu`.
+This compiles for one Linux target. Use the pinned toolchain for the full
+test suite, which also checks the release compiler identity.
 
-Broad CI's `release-build` runs `cargo build --release` for the default members
+Broad CI's `release-build` runs `cargo build --release --locked` for the default members
 on weekly and manual runs, then uploads the Linux CLI artifact. The release authority's separate
 [`release.yml`](../.github/workflows/release.yml) configures native Linux,
 macOS (x86_64 and aarch64), and Windows binary builds plus packaged-executable

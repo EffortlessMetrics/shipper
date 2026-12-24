@@ -50,6 +50,22 @@ Select:
 
 Stage the generated `.changes/unreleased/*.yaml` file with the implementation.
 
+### Preview a fragment
+
+Run this from the repository root to check the wording and metadata without
+creating a file. Substitute the kind, audience, importance and body for your change.
+
+```bash
+changie new --dry-run --interactive=false --kind fixed \
+  --custom Audience=Operators --custom Importance=Detailed \
+  --body 'Keep archived receipt output readable when stderr closes.'
+```
+
+With [the current configuration](../../.changie.yaml), Changie v1.25.1 accepts
+12 to 240 **UTF-8 bytes** in the body. Some characters take several bytes.
+After editing a fragment by hand, preview the revised wording again. The
+hook's batch preview can render a body that `changie new` would reject.
+
 ## What the hook checks
 
 `cargo precommit` performs only local, inexpensive checks over the staged Git index:

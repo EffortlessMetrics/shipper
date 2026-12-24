@@ -3,16 +3,16 @@ source: crates/shipper-cli/tests/e2e_expanded.rs
 expression: normalize_output(&normalize_stderr(&stderr))
 ---
 [info] checking git cleanliness...
-Error: preflight failed — next steps:
-  * run `shipper doctor` to diagnose auth / git / registry
-  * inspect .shipper/events.jsonl for the authoritative event log
-  * `shipper preflight --format json` for machine-readable detail
+Error: preflight failed — check the cause below
+  * look in <STATE_DIR> for this assessment's audit, if written
+  * check `events.jsonl` for a new run, or `preflight-only-*.events.jsonl` alongside retained execution evidence
+  * use the same manifest, packages, config, registry and state directory
   Common blockers to check:
-  * missing token/auth: run `shipper doctor` for guidance scoped to the selected registry before changing credentials
-  * dirty git: commit or stash changes, or pass `--allow-dirty` only for intentional rehearsal
-  * version already exists: run `shipper status`, then bump or skip the crate version
-  * ownership failure: confirm the token can publish with `cargo owner --list <crate>`
-  * registry unreachable: verify `--registry`, `--api-base`, and network access
+  * missing token/auth — run `shipper doctor` for the selected registry
+  * dirty git — commit intended changes or stash local edits before a release
+  * version already exists — compare `shipper status` with the selected plan
+  * ownership failure — check the account and token scope. Listing owners cannot prove publish permission
+  * registry unreachable — check `--registry`, `--api-base` and network access
 
 Caused by:
     git status failed: git status failed: fatal: not a git repository (or any of the parent directories): .git

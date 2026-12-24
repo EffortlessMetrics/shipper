@@ -97,7 +97,8 @@ Error: registry request failed
 
 ### 4. Dry-Run Verification
 
-Runs `cargo publish --dry-run` to verify all packages compile and pass packaging checks. The scope depends on the verify mode:
+Shipper asks Cargo to package and verify crates without uploading them.
+The verification mode controls which crates Cargo checks together.
 
 | Verify Mode | Behavior |
 |-------------|----------|
@@ -105,12 +106,26 @@ Runs `cargo publish --dry-run` to verify all packages compile and pass packaging
 | `package` | Runs `cargo publish -p <name> --dry-run` individually for each package |
 | `none` | Skips dry-run entirely |
 
+Workspace mode passes `--workspace` to Cargo even when a Shipper package
+filter narrows the plan. Cargo can check sibling crates together before
+their new versions reach the registry. In package mode, Cargo checks each
+planned crate separately. A dependent crate can then fail to resolve a
+sibling version that exists only in the checkout.
+
+For each workspace check, Shipper gives Cargo a new temporary directory
+for both build and target files. Otherwise Cargo can verify a dependent
+crate against a cached copy of a sibling you edited without changing its
+version. Deleting files and reusing the same path can still hit that cache.
+Shipper keeps your Cargo home and registry settings. Allow space for a
+clean build and choose a temporary location where build scripts can run.
+On Unix, set `TMPDIR` before starting Shipper to select that location.
+
 **Controlled by:** `--no-verify` flag, `--verify-mode` flag, `--policy` flag, or `[verify] mode` / `[policy] mode` in config.
 
 **Skipped when:**
 - `--no-verify` is set
 - `--verify-mode none` is set
-- `--policy fast` is set (disables all verification)
+- `--policy fast` is set (version and crate lookups still run)
 
 **Error output on failure:**
 
@@ -187,8 +202,8 @@ All flags are global (work with any subcommand, including `preflight` and `publi
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--allow-dirty` | Allow publishing from a dirty git working tree | `false` |
-| `--skip-ownership-check` | Skip the owners/permissions preflight check | `false` |
-| `--strict-ownership` | Fail preflight if ownership checks fail or no token is available | `false` |
+| `--skip-ownership-check` | Skip the public owners query. Under `safe`, `--strict-ownership` still requires a token. | `false` |
+| `--strict-ownership` | Under `safe`, require a registry token and fail on errors from applicable owners queries. | `false` |
 | `--no-verify` | Pass `--no-verify` to `cargo publish` (skips dry-run) | `false` |
 | `--verify-mode <MODE>` | Dry-run scope: `workspace` (default), `package`, or `none` | `workspace` |
 | `--policy <POLICY>` | Publish policy preset (see below) | `safe` |
@@ -221,10 +236,10 @@ Controls git-cleanliness and ownership behavior:
 # Allow publishing from a dirty git working tree (default: false)
 allow_dirty = false
 
-# Skip owners/permissions preflight (default: false)
+# Skip the public owners query (default: false)
 skip_ownership_check = false
 
-# Fail preflight if ownership checks fail (default: false)
+# Under safe, require a token and fail on owners query errors (default: false)
 strict_ownership = false
 ```
 
@@ -277,9 +292,9 @@ owner metadata still leaves publishing authority unproved. A `proven` assessment
 is evidence about selected inputs, not release authorization or a guarantee that
 a later registry operation will succeed.
 
-**Action:** Deliberately publish or rehearse with the same manifest, package,
-configuration, and registry selection. Shipper does not reconstruct a command
-that could silently drop that context.
+Get explicit approval before publishing or rehearsing with the same manifest,
+package, configuration and registry selection. Shipper leaves the command
+empty so copying a suggestion cannot silently drop that context.
 
 ### NotProven
 
@@ -288,10 +303,17 @@ missing. Examples include unverified publishing authority after a successful
 public owners query, a first publication, and skipped or unavailable dry-run
 evidence. A detected token is not proof of its actor or scopes.
 
-**Action:** If every selected package is new, no selected version is already
-published, and every selected dry run actually passed, review the advisory and
-deliberately publish or rehearse with the same selection. Otherwise investigate
-the named gaps before rerunning preflight. Skipped or missing verification,
+When no packages qualify for this registry, the report names the
+`no_publishable_packages` gap. Review `shipper plan` with the same manifest,
+package and registry selection. Check the workspace members and their Cargo
+`publish` settings. A failed workspace dry run still yields `failed`, even
+when the selection is empty.
+
+If every selected package is new, no selected version is already published
+and every selected dry run passed, review the gaps with the release owner.
+The first-publish suggestion requires explicit approval before any publish or
+rehearsal with that selection. The verdict remains `not_proven`. Otherwise,
+investigate the named gaps before rerunning preflight. Skipped or missing verification,
 contradictory registry observations, and uncertainty about an existing crate
 do not justify a first-publication recommendation.
 
@@ -337,7 +359,7 @@ agents and CI can route on:
 | `outcome` | Typed finishability, no-publication posture, and context-preserving next action used by both human and JSON rendering |
 | `proofs[]` | Checks Shipper completed and can treat as evidence |
 | `gaps[]` | Checks that did not prove a release prerequisite |
-| `failed_checks[]` | Checks that failed and block a proven release |
+| `failed_checks[]` | Executed checks that failed, including non-strict owner lookups. Read `outcome.status` for the overall verdict. |
 | `live_release_evidence[]` | Evidence Shipper records during `publish`/`resume`, not local preflight |
 | `registry_profile` | Registry pacing profile summary derived during preflight |
 | `artifacts[]` | Artifact descriptors for captured preflight evidence |
@@ -353,11 +375,13 @@ mean `unknown`; do not infer execution from a legacy boolean. The retained
 
 | Column | Meaning |
 |--------|---------|
-| `Published` | Whether the version already exists on the registry |
-| `New Crate` | Whether the crate doesn't exist on the registry yet |
-| `Auth Type` | Authentication method detected (`Token`, `Trusted`, `Unknown`, or `-`) |
-| `Ownership` | Whether publishing authority was established; a public owners query alone leaves it unverified |
-| `Dry-run` | The actual verification result; a skipped or unknown check is not an executed pass |
+| `Package` | The full Cargo name and version, including any prerelease and build identifiers |
+| `Published` | Whether the registry reports this version as published |
+| `New` | Whether the registry has no entry for this crate |
+| `Auth` | Authentication method detected (`Token`, `Trusted`, `Unknown`, or `-`) |
+| `Owners` | Result of the public owners query. Disabled checks show `skipped`. With checks enabled, new crates show `n/a`. |
+| `Authority` | Whether publishing authority was established. A public owners query alone leaves it unverified. |
+| `Dry-run` | Factual verification result. Only executed passes count toward the summary. |
 
 ## CI Integration
 
@@ -469,24 +493,53 @@ listing as publication authorization.
 
 The owners query was refused or could not complete. In strict mode this stops
 the command with an error. In non-strict mode the package has
-`owners_query_status: "failed"` and its authority remains unverified; a
-successful dry run can still yield `not_proven`. Inspect the actual error.
-Neither a failed query nor a public owners response establishes the
-credential's scopes.
+`owners_query_status: "failed"` and appears under `failed_checks` with
+`id: "owners_query"`. A successful dry run can still yield `not_proven`.
+A dry-run failure remains `failed` and both failures are listed.
 
-**Solutions:**
-1. Verify you're listed as an owner: `cargo owner --list <crate-name>`
-2. Check your token has the correct scopes
-3. Contact the crate owner to add you
+The `owners_query` proof names only successful lookups. Its status is
+`completed` for the full selection and `partial` for a nonempty subset.
+If none succeeded, the proof is absent. A skipped, unknown or inapplicable
+query does not count as a failure. Check the package rows and the named
+failures before retrying. Public owner information alone cannot establish
+the credential's scopes.
+
+For an existing crate, use
+`cargo owner --list --registry <registry> <crate-name>` to inspect the
+owner list on the selected registry. Confirm the publishing account and
+the token's package and operation scopes separately. If the account
+lacks access, contact a crate owner.
 
 ### Preflight shows "FAILED" for dry run
 
-**Cause:** The dry-run check failed, indicating issues with the package.
+In the JSON report, read `dry_run_output` for workspace mode or
+`packages[].dry_run_output` for the failing package in package mode.
+The workspace summary can name a file containing both Cargo streams.
+Use the path after `sidecar=` in this assessment. An earlier assessment
+may already own `preflight_workspace_verify.txt`. If the summary says
+`sidecar=unavailable`, check the write warning and the captured error
+summary. An older file cannot explain the current run.
 
-**Solutions:**
-1. Run `cargo publish --dry-run` manually to see the full error
-2. Check for missing dependencies or version conflicts
-3. Verify the package's `Cargo.toml` is valid
+Reproduce the [same verification mode](#4-dry-run-verification) from the
+selected workspace root. For example, for a clean checkout targeting
+crates.io in workspace mode, run
+
+```bash
+(
+  check_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$check_dir"' EXIT
+  CARGO_TARGET_DIR="$check_dir" CARGO_BUILD_BUILD_DIR="$check_dir" \
+    cargo publish --workspace --dry-run --registry crates-io
+)
+```
+
+For package mode, use your usual build directories and run
+`cargo publish -p "$package" --dry-run --registry crates-io` with `package`
+set to the failing crate. Use the same Cargo registry name as the plan.
+Check index access, version requirements and the packaged manifest.
+If a sibling version is missing,
+compare it with the planned versions. A pass in another mode does not clear
+the failed assessment. Resolve the cause and run preflight again.
 
 ### `git status failed` error
 

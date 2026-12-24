@@ -2,11 +2,14 @@
 source: crates/shipper-cli/tests/e2e_expanded.rs
 expression: normalize_stderr(&stdout)
 ---
-Generate a fix-forward supersession plan from a compromised receipt.
+Planning only. Suggest successors in dependency order for all published
+versions marked compromised in a receipt. This command makes no manifest
+edits, yanks or uploads. Review and implement the changes separately.
 
-Reads a prior `receipt.json`, finds packages whose receipt entry carries a `compromised_at` marker (populated by `shipper yank ... --mark-compromised`), and prints an ordered list of successor versions to publish. Dependencies go first (opposite of plan-yank) so downstream consumers can upgrade to a clean chain on `cargo update`.
+EXAMPLES:
+    shipper fix-forward --format json
+    shipper fix-forward --from-receipt archive/receipt.json
 
-**Planning only.** This command does NOT edit Cargo.toml or invoke publish — that's operator territory. It prints the steps, you execute them.
 
 Usage: shipper-cli fix-forward [OPTIONS]
 
@@ -25,29 +28,20 @@ Options:
       --registry <REGISTRY>
           Cargo registry name (default: crates-io)
 
-      --api-base <API_BASE>
-          Registry API base URL (default: <https://crates.io>)
-
       --allow-loopback
           Permit loopback HTTP for an explicitly configured local test or rehearsal registry. Does not permit private-network destinations
-
-      --package <PACKAGES>
-          Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members
 
       --state-dir <STATE_DIR>
           Directory for shipper state and receipts (default: .shipper)
 
       --format <FORMAT>
-          Output format: text (default) or json
+          Choose text or JSON on commands that support both
           
           [default: text]
           [possible values: text, json]
 
-      --verbose
-          Show detailed dependency analysis for plan command
-
   -q, --quiet
-          Suppress informational output
+          Hide routine messages and progress. Keep requested output and blocking errors
 
   -h, --help
           Print help (see a summary with '-h')

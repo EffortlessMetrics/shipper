@@ -273,6 +273,7 @@ fn finish_publish_capture(
 #[cfg(test)]
 mod bounded_capture_tests;
 
+/// Verify the current workspace archives with a fresh Cargo build directory.
 pub fn cargo_publish_dry_run_workspace(
     workspace_root: &Path,
     registry_name: &str,
@@ -288,23 +289,36 @@ pub fn cargo_publish_dry_run_workspace(
         args.push("--allow-dirty");
     }
 
-    let output = process::run_command_with_timeout(&cargo_program(), &args, workspace_root, None)
-        .context(
-        "failed to execute cargo publish --dry-run --workspace; is Cargo installed?",
-    )?;
-
-    let duration = start.elapsed();
-    let exit_code = output.exit_code;
-    let stdout = output.stdout;
-    let stderr = output.stderr;
-    let timed_out = output.timed_out;
+    // Cargo caches unpacked siblings by temporary registry path and version
+    // in CARGO_HOME. Even deleting a previous build at the same path can
+    // leave a stale sibling. A separate build-dir can override target-dir.
+    let mut scratch = tempfile::Builder::new();
+    // The build contains unpublished sources. TempDir defaults to 0777
+    // minus the umask on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        scratch.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let build = scratch
+        .prefix("shipper-preflight-")
+        .tempdir()
+        .context("failed to create a temporary build directory for workspace verification")?;
+    let path = build.path().as_os_str();
+    let output = process::run_command_in_dir_with_env(
+        &cargo_program(),
+        &args,
+        workspace_root,
+        &[("CARGO_TARGET_DIR", path), ("CARGO_BUILD_BUILD_DIR", path)],
+    )
+    .context("failed to execute cargo publish --dry-run --workspace; is Cargo installed?")?;
 
     Ok(CargoOutput {
-        exit_code,
-        stdout_tail: tail_lines(&stdout, output_lines),
-        stderr_tail: tail_lines(&stderr, output_lines),
-        duration,
-        timed_out,
+        exit_code: output.exit_code.unwrap_or(-1),
+        stdout_tail: tail_lines(&output.stdout, output_lines),
+        stderr_tail: tail_lines(&output.stderr, output_lines),
+        duration: start.elapsed(),
+        timed_out: false,
     })
 }
 
@@ -1912,15 +1926,23 @@ mod tests {
         assert!(json.contains("\"publish\":[\"custom-registry\"]"));
     }
 
-    // Keep one smoke test for the actual checkout. The serial lock prevents
-    // a concurrent credentials fixture from swapping Cargo's home or PATH.
+    // Cargo runs this test from the package directory in both the checkout
+    // and the standalone .crate. Only the checkout includes the CLI facade.
+    // Serialize with fixtures that temporarily replace Cargo's home or PATH.
     #[test]
     #[serial]
     fn workspace_metadata_loads_current_workspace() {
         let metadata = WorkspaceMetadata::load_from_current_dir().expect("load metadata");
-        let members = workspace_member_names(&metadata);
-        assert!(members.iter().any(|name| name == "shipper"));
-        assert!(members.iter().any(|name| name == "shipper-core"));
+        let current = metadata
+            .workspace_members()
+            .into_iter()
+            .find(|package| package.name.as_str() == env!("CARGO_PKG_NAME"))
+            .expect("the tested crate must be a workspace member");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(
+            current.manifest_path.as_std_path().canonicalize().unwrap(),
+            manifest.canonicalize().unwrap()
+        );
         assert!(metadata.workspace_root().join("Cargo.toml").is_file());
     }
 

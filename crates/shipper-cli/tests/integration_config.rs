@@ -455,14 +455,15 @@ index_base = "https://index.registry.example.com"
 // ── 5. Invalid config file causes CLI to report error ───────────────
 
 #[test]
+#[serial]
 fn invalid_toml_in_workspace_config_fails() {
     let td = tempdir().expect("tempdir");
     create_workspace(td.path());
 
-    // Write broken TOML to .shipper.toml.
+    // A missing quote must not copy the full setting into an error.
     write_file(
         &td.path().join(".shipper.toml"),
-        "this is not valid toml {{{{",
+        &format!("[registry]\ntoken = \"{CONFIG_SECRET}"),
     );
 
     let state_dir = td.path().join("state-malformed");
@@ -481,6 +482,7 @@ fn invalid_toml_in_workspace_config_fails() {
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("Failed to load config from workspace")
     );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("TOML parse error at line 2"));
     assert_secret_absent_and_no_execution_state(&output, td.path(), &state_dir);
 }
 

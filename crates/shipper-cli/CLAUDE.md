@@ -6,8 +6,8 @@ This file provides agent-specific guidance for working in crate shipper-cli.
 
 - Crate: shipper-cli
 - Path: crates/shipper-cli
-- Workspace root: h:\Code\Rust\shipper
-- Primary entry: src/main.rs
+- Use the current checkout root for workspace commands.
+- `src/lib.rs` owns `run()` and `run_process()`. The binary in `src/main.rs` calls `run_process()` and forwards the exit code.
 
 ## Useful commands
 
@@ -25,6 +25,26 @@ cargo clippy -p shipper-cli --all-targets --all-features -- -D warnings
 - Preserve public API compatibility unless the request explicitly asks for breaking changes.
 - When touching serialization or state formats, update tests and related snapshots in the same crate.
 - Prefer using existing fixtures and helpers rather than introducing inline test data.
+
+## Keep process fixtures local
+
+Use `tests/support/git_fixture.rs` for Git writes in a temporary repository.
+A hook can export a different index and worktree. Check that a caller's staged
+and untracked files survive the test. Run lockfile creation and Doctor from
+the same fixture directory with the same temporary Cargo home.
+
+When a fake Cargo directory leads `PATH`, use
+`tests/support/cargo_proxy.rs` for the real executable. A bare `cargo`
+can start the proxy again. Test the selected path before forwarding.
+Give bounded metadata and interruption tests their own offline
+`CARGO_HOME`. A concurrent build can otherwise hold the shared package
+cache lock past a recovery deadline. Check the fixture controls below.
+
+```bash
+cargo test --locked -p shipper-cli --test e2e_doctor_summary
+cargo test --locked -p shipper-cli --test e2e_publish fake_cargo_forwarding
+cargo test --locked -p shipper-cli --test e2e_resume interruption:: # Linux
+```
 
 ## GitHub Actions recipe
 

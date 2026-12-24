@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Result;
-use chrono::Utc;
+use jiff::Timestamp;
 
 use super::Reporter;
 use crate::registry::RegistryClient;
@@ -42,7 +42,7 @@ pub(crate) fn verify_published(
         event_log,
         events_path,
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessStarted {
                 method: config.method,
             },
@@ -104,7 +104,7 @@ fn verify_published_inner(
             event_log,
             events_path,
             PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::ReadinessComplete {
                     duration_ms: started_at.elapsed().as_millis() as u64,
                     attempts,
@@ -129,7 +129,7 @@ fn verify_published_inner(
             event_log,
             events_path,
             PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::ReadinessTimeout {
                     max_wait_ms: config.max_total_wait.as_millis() as u64,
                 },
@@ -158,7 +158,7 @@ fn record_readiness_error(
         event_log,
         events_path,
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessError { duration_ms },
             package: pkg_label.to_string(),
         },

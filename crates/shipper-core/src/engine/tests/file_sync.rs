@@ -706,7 +706,7 @@ fn assert_cleanup_file_sync_failure(rehearsal: bool, owner_already_failed: bool)
     if owner_already_failed {
         let mut log = shared_log.lock().unwrap();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "demo@0.1.0".into(),
             event_type: EventType::PackageStarted {
                 name: "demo".into(),
@@ -725,7 +725,7 @@ fn assert_cleanup_file_sync_failure(rehearsal: bool, owner_already_failed: bool)
             message,
         )
     } else {
-        let now = Utc::now();
+        let now = Timestamp::now();
         cleanup::stop_publish(
             &shared_state,
             &state_dir,

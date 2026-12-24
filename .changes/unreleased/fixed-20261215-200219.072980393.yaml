@@ -1,0 +1,6 @@
+kind: fixed
+body: Explain how to check saved receipts when the final report fails and how to read partial 0.4.0 receipts without mistaking a missing result for success.
+time: 2026-12-15T20:02:19.072980393-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

@@ -140,7 +140,9 @@ adapter, and reusable engine separate:
 | [`shipper-core`](crates/shipper-core/README.md) | Reusable publishing engine without CLI dependencies. |
 
 Direct `shipper-cli` embedding is specialized. Engine consumers should normally
-use `shipper-core` or the curated `shipper` re-exports.
+use `shipper-core` or the curated `shipper` re-exports. The
+[standalone Rust example](fixtures/embedding/README.md) shows how to plan
+a workspace and read preflight evidence with the CLI feature disabled.
 
 ## Documentation
 
@@ -149,6 +151,7 @@ use `shipper-core` or the curated `shipper` re-exports.
 | Learn the documentation journey | [Documentation index](docs/README.md) |
 | Publish missing workspace crates | [Publishing guide](docs/how-to/publish-missing-workspace-crates.md) |
 | Run in GitHub Actions | [GitHub Actions guide](docs/how-to/run-in-github-actions.md) |
+| Run in GitLab CI, CircleCI or Azure Pipelines | [CI setup and recovery](docs/how-to/run-in-ci.md) |
 | Recover after interruption | [Recovery tutorial](docs/tutorials/recover-from-interruption.md) |
 | Look up commands and flags | [CLI reference](docs/reference/cli.md) |
 | Configure Shipper | [Configuration reference](docs/configuration.md) |
