@@ -339,20 +339,33 @@ For an admitted merge group the Rust controller calls only `policy`
 and `security`. It checks their individual step outcomes as well as
 the reusable workflow conclusion.
 
+The workspace jobs install and select Rust 1.95.0 from the start. Only the
+Linux target check follows stable. Fuzz smoke uses nightly. To reproduce the
+stable check locally, run the command in the table from the workspace root.
+The `+stable` selector overrides `rust-toolchain.toml` for that command.
+Use the pinned toolchain for the test suite and release verification.
+
 | Job | Predicate | Configured check |
 |---|---|---|
-| `lint` | Weekly or manual | `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings`. |
+| `lint` | Weekly or manual | `cargo fmt --all -- --check` and `cargo clippy --workspace --locked --all-targets --all-features -- -D warnings`. |
 | `policy` | Group, weekly or manual | Run `policy-report` before the seven `--mode blocking-allowlist` checks so the uploaded reports retain the enforced results. Doc contracts stay advisory. See [non-Rust rollout](../policy/NON_RUST_ROLLOUT.md). |
-| `test` (nextest) | Weekly or manual | `cargo nextest run --workspace --all-features --profile ci` with `INSTA_UPDATE=no`, `PROPTEST_CASES=16`, and `PROPTEST_MAX_SHRINK_ITERS=1000`; then `cargo test --workspace --doc`. Execution is on Linux. |
+| `test` (nextest) | Weekly or manual | `cargo nextest run --workspace --locked --all-features --profile ci` with `INSTA_UPDATE=no`, `PROPTEST_CASES=16`, and `PROPTEST_MAX_SHRINK_ITERS=1000`; then `cargo test --workspace --locked --doc`. Execution is on Linux. |
 | `install-smoke` | Weekly or manual | Install the `shipper` facade from its local path, then run version/help commands. The required Rust producer verifies `.crate` packages separately. |
-| `crypto-proptests-heavy` | Weekly or manual | `cargo nextest run -p shipper-encrypt --all-features --profile ci` with `PROPTEST_CASES=256`; only this crate receives the heavier job. |
+| `crypto-proptests-heavy` | Weekly or manual | `cargo nextest run -p shipper-encrypt --locked --all-features --profile ci` with `PROPTEST_CASES=256`; only this crate receives the heavier job. |
 | `msrv` | Weekly or manual | Verify the checkout SHA and compiler, log the lockfile digest, then run `cargo +1.95.0 check --workspace --locked`. |
 | `security` | Group, weekly or manual | `cargo audit` against the advisory database fetched by the run. |
-| `docs` | Weekly or manual | `cargo doc --workspace --no-deps --document-private-items` with `RUSTDOCFLAGS=-Dwarnings`. |
+| `docs` | Weekly or manual | `cargo doc --workspace --locked --no-deps --document-private-items` with `RUSTDOCFLAGS=-Dwarnings`. |
 | `bdd` | Weekly or manual | Run the `bdd_publish`, `bdd_resume`, and `e2e_rehearse` CLI integration binaries. |
 | `fuzz-smoke` | Weekly or manual | Five targets with a 60-second budget each: `load_state`, `resolve_token`, `schema_version`, `release_levels`, and `redact_output`. |
-| `cross-platform` | Weekly or manual | `cargo check --workspace --target x86_64-unknown-linux-gnu`. The current matrix contains only that Linux target and does not execute tests. |
-| `release-build` | Weekly or manual | `cargo build --release` for the default members, followed by a Linux CLI artifact upload. This is release-profile compilation, not publication. |
+| `cross-platform` | Weekly or manual | `cargo +stable check --workspace --locked --target x86_64-unknown-linux-gnu`. This checks compilation on the current stable toolchain for one Linux target. |
+| `release-build` | Weekly or manual | `cargo build --release --locked` for the default members, followed by a Linux CLI artifact upload. This is release-profile compilation, not publication. |
+
+Policy and both nextest jobs cache `target/debug` so that their report
+directories start empty. The full nextest job saves a build cache that BDD
+can restore. Lint has a separate cache. The stable check keys its cache
+by target and compiler build. The release build can reuse intermediate
+files, but its cache excludes the `target/release/shipper` upload path.
+Missing JUnit, policy or binary files fail their upload steps.
 
 ## Manual Full-CI Proof for a PR
 
@@ -408,18 +421,18 @@ in the PR so future queue stewards can audit what was proven.
 
 ## Native archive and cleanup checks
 
-To test the verifier locally on Linux x64 or either supported macOS host,
-run the workflow fixtures with the release toolchain from the repository
-root. A newer toolchain override can trigger
-`Rust and Cargo toolchain evidence must match 1.95.0` before the verifier
-reaches the archive checks.
+On Linux x64 or either supported macOS host, run the verifier fixtures
+from the repository root. If the pinned compiler is missing, install it
+with `rustup toolchain install 1.95.0`.
 
 ```bash
 cargo +1.95.0 test --locked -p xtask --test release_binary_workflow
 ```
 
-These tests use synthetic archives. The native jobs below check the built
-Shipper executables.
+Even under `cargo +stable test`, the fixture selects Rust 1.95.0 for its
+synthetic archives without downloading a toolchain. The verifier checks
+the actual Rust and Cargo versions. The native jobs below run the built
+Shipper executables on each matching platform.
 
 After the candidate merges, fetch the current swarm main commit and tree.
 Run this once for the selected source. Use the intended version from the
@@ -620,8 +633,8 @@ different purposes. See the [release runbook](../release-runbook.md).
 | `release-resume` | A fresh recovery dispatch needs the immediate predecessor, protected artifact approval, the original tag object, current approved main and remaining cumulative attempt budget. Verify and finalize the release separately. |
 
 The development recovery workflows use fake Cargo and loopback registries.
-The full-CI proof is the synthetic side: `ci.yml` runs
-`cargo test -p shipper-cli --test e2e_rehearse -- --nocapture`, which exercises
+The BDD job in `ci.yml` runs
+`cargo test -p shipper-cli --locked --test e2e_rehearse -- --nocapture`, which exercises
 a real `shipper publish` interruption/resume sequence against fake Cargo and a
 mock registry, then checks `state.json`, append-only `events.jsonl`, skipped
 published crates, and duplicate-publish invariants.

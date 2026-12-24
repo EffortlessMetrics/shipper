@@ -25,6 +25,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Use the same Rust as the reviewed workspace, including the policy and audit
+  # jobs called by the queue. Only the stable target check and fuzzing opt out.
+  RUSTUP_TOOLCHAIN: "1.95.0"
   CARGO_TERM_COLOR: always
   # Keep debug symbols and incremental state out of ephemeral build caches.
   CARGO_INCREMENTAL: "0"
@@ -51,8 +54,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
 
       - name: Cache Cargo
@@ -61,15 +65,15 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: hosted-ci-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: hosted-ci-${{ runner.os }}-cargo-
+            target/debug
+          key: hosted-ci-${{ runner.os }}-cargo-lint-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-ci-${{ runner.os }}-cargo-lint-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: Format check
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
 
   policy:
     # Build the advisory summary before enforcement. Both write under
@@ -88,7 +92,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Cache Cargo
         uses: actions/cache@v6
@@ -96,7 +102,7 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            target/debug
           key: hosted-ci-${{ runner.os }}-cargo-policy-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: hosted-ci-${{ runner.os }}-cargo-policy-
 
@@ -152,25 +158,30 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          # xtask's lint contract runs cargo clippy in a temporary crate.
+          components: clippy
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
 
+      # Keep JUnit out of the cache, even when a later build fails before tests run.
       - name: Cache Cargo
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: hosted-ci-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: hosted-ci-${{ runner.os }}-cargo-
+            target/debug
+          key: hosted-ci-${{ runner.os }}-cargo-tests-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-ci-${{ runner.os }}-cargo-tests-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: Run tests
-        run: cargo nextest run --workspace --all-features --profile ci
+        run: cargo nextest run --workspace --locked --all-features --profile ci
         env:
           # Keep snapshots from updating in CI
           INSTA_UPDATE: "no"
@@ -179,7 +190,7 @@ jobs:
           PROPTEST_MAX_SHRINK_ITERS: "1000"
 
       - name: Run doc tests
-        run: cargo test --workspace --doc
+        run: cargo test --workspace --locked --doc
 
       - name: Upload JUnit
         if: always()
@@ -187,6 +198,7 @@ jobs:
         with:
           name: junit-tests
           path: target/nextest/ci/junit.xml
+          if-no-files-found: error
           retention-days: 14
 
   install-smoke:
@@ -200,7 +212,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Cache Cargo
         uses: actions/cache@v6
@@ -237,7 +251,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
@@ -250,12 +266,12 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            target/debug
           key: hosted-ci-${{ runner.os }}-cargo-crypto-heavy-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: hosted-ci-${{ runner.os }}-cargo-crypto-heavy-
 
       - name: Run shipper-encrypt proptests at full strength
-        run: cargo nextest run -p shipper-encrypt --all-features --profile ci
+        run: cargo nextest run -p shipper-encrypt --locked --all-features --profile ci
         env:
           INSTA_UPDATE: "no"
           PROPTEST_CASES: "256"
@@ -266,6 +282,7 @@ jobs:
         with:
           name: junit-crypto-heavy
           path: target/nextest/ci/junit.xml
+          if-no-files-found: error
           retention-days: 14
 
   msrv:
@@ -325,7 +342,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
@@ -345,7 +364,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
       - name: Cache Cargo
         uses: actions/cache@v6
@@ -358,7 +379,7 @@ jobs:
           restore-keys: hosted-ci-${{ runner.os }}-cargo-docs-
 
       - name: Build documentation
-        run: cargo doc --workspace --no-deps --document-private-items
+        run: cargo doc --workspace --locked --no-deps --document-private-items
         env:
           RUSTDOCFLAGS: -Dwarnings
 
@@ -372,31 +393,38 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo
-        uses: actions/cache@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+
+      # Only the complete nextest build saves this shared cache.
+      - name: Restore test build
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: hosted-ci-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: hosted-ci-${{ runner.os }}-cargo-
+            target/debug
+          key: hosted-ci-${{ runner.os }}-cargo-tests-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-ci-${{ runner.os }}-cargo-tests-${{ env.RUSTUP_TOOLCHAIN }}-
 
       - name: Run publish BDD tests
-        run: cargo test -p shipper-cli --test bdd_publish -- --nocapture
+        run: cargo test -p shipper-cli --locked --test bdd_publish -- --nocapture
 
       - name: Run resume BDD tests
-        run: cargo test -p shipper-cli --test bdd_resume -- --nocapture
+        run: cargo test -p shipper-cli --locked --test bdd_resume -- --nocapture
 
       - name: Run synthetic interruption resume rehearsal
-        run: cargo test -p shipper-cli --test e2e_rehearse -- --nocapture
+        run: cargo test -p shipper-cli --locked --test e2e_rehearse -- --nocapture
 
   fuzz-smoke:
     name: Fuzz Smoke
     if: *full_suite
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     timeout-minutes: 30
     needs: [lint]
     steps:
@@ -405,9 +433,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust nightly
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rust-src
 
       - name: Install cargo-fuzz
@@ -427,8 +455,6 @@ jobs:
           restore-keys: hosted-ci-${{ runner.os }}-fuzz-
 
       - name: Run fuzz targets briefly
-        env:
-          RUSTUP_TOOLCHAIN: nightly
         run: |
           cargo fuzz run load_state --target x86_64-unknown-linux-gnu -- -max_total_time=60
           cargo fuzz run resolve_token --target x86_64-unknown-linux-gnu -- -max_total_time=60
@@ -440,6 +466,8 @@ jobs:
     name: Target Check (${{ matrix.target }})
     if: *full_suite
     runs-on: ubuntu-24.04
+    env:
+      RUSTUP_TOOLCHAIN: stable
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -451,13 +479,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install stable Rust and target
+        id: stable
+        uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-
-      - name: Add cross-compilation target
-        run: rustup target add ${{ matrix.target }}
 
       - name: Cache Cargo
         uses: actions/cache@v6
@@ -466,11 +493,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: hosted-ci-${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: hosted-ci-${{ runner.os }}-${{ matrix.target }}-cargo-
+          key: hosted-ci-${{ runner.os }}-stable-${{ matrix.target }}-${{ steps.stable.outputs.cachekey }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: hosted-ci-${{ runner.os }}-stable-${{ matrix.target }}-${{ steps.stable.outputs.cachekey }}-
 
-      - name: Check target
-        run: cargo check --workspace --target ${{ matrix.target }}
+      - name: Check the locked workspace on stable
+        run: cargo +stable check --workspace --locked --target ${{ matrix.target }}
 
   release-build:
     name: Release Build
@@ -485,24 +512,30 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
 
+      # Reuse compilation intermediates. Never restore the upload path.
       - name: Cache Cargo
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
+            target/release/.fingerprint
+            target/release/build
+            target/release/deps
           key: hosted-ci-${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: hosted-ci-${{ runner.os }}-cargo-release-
 
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Upload release binary
         uses: actions/upload-artifact@v7
         with:
           name: shipper-linux-x86_64
           path: target/release/shipper
+          if-no-files-found: error
           retention-days: 7

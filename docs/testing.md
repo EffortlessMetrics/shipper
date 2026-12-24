@@ -15,7 +15,7 @@ shipper workspace.
 | **Snapshot tests** | `crates/shipper-cli/tests/cli_snapshots.rs` and crate-local snapshot tests | `cargo test --workspace` + `cargo insta review` | Pin CLI help text, plans, and structured output |
 | **Property tests** | `crates/shipper-core/src/property_tests.rs` and inline modules throughout the workspace | `cargo test --workspace` | Verify invariants hold for arbitrary inputs |
 | **Stress tests** | `crates/shipper-core/src/stress_tests.rs` | `cargo test -p shipper-core --lib stress_tests` | Concurrent state access and lock contention |
-| **Fuzz tests** | `fuzz/fuzz_targets/*.rs` | `cargo fuzz run <target>` (nightly) | Find panics/crashes from malformed input |
+| **Fuzz tests** | `fuzz/fuzz_targets/*.rs` | `cargo +nightly fuzz run <target>` | Find panics/crashes from malformed input |
 | **Mutation tests** | Selected crates or changed files | `cargo mutants` | Detect undertested code via code mutations |
 | **Doc tests** | Inline in source | `cargo test --workspace --doc` | Validate documentation examples |
 
@@ -46,6 +46,14 @@ checks the normal dependency graph and compares a typed preflight result
 with the saved event. See the example for the expected `NotProven` verdict.
 
 ### Workspace tests
+
+Run these commands from the checkout so rustup can read
+[`rust-toolchain.toml`](../rust-toolchain.toml). If you normally use another
+compiler, install the pinned toolchain once with
+`rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy`.
+The synthetic release archive test uses this pin even when the outer test
+runner uses `+stable`. It disables automatic toolchain downloads. The release
+verifier still checks the actual Rust and Cargo versions.
 
 ```bash
 # Standard runner: workspace tests and doc tests, with all features
@@ -111,6 +119,13 @@ test runner marks the corresponding cases as ignored and prints the reason.
 The example also runs the core metadata tests. Check that
 `workspace_metadata_loads_current_workspace` passes in the unpacked
 `shipper-core` directory. Its workspace contains only that package.
+
+When comparing package checksums, use the same commit and Cargo version.
+Check `git rev-parse HEAD` and `cargo -V` first. A checksum covers the
+compressed `.crate` file. Two Cargo versions can compress identical contents
+differently, which also changes the sibling checksums in the packaged
+`Cargo.lock` files. Investigate any remaining differences before using
+the archives.
 
 Before publication, the matching sibling versions may be unavailable on
 crates.io. Run this Bash example from a clean checkout after the workspace
@@ -274,33 +289,47 @@ workspace commands above include them. The
 nextest step in [broad CI](../.github/workflows/ci.yml) set `PROPTEST_CASES=16`
 and `PROPTEST_MAX_SHRINK_ITERS=1000`. Broad CI's separate
 `crypto-proptests-heavy` job sets `PROPTEST_CASES=256` only for
-`cargo nextest run -p shipper-encrypt --all-features --profile ci`. That job
+`cargo nextest run -p shipper-encrypt --locked --all-features --profile ci`. That job
 does not establish a 256-case workspace run. Individual tests can also set
 their own proptest configuration.
 
 ### Fuzz tests
 
-Fuzz tests require **nightly Rust** and `cargo-fuzz`.
+Use **nightly Rust** for the hosted compile check and for running fuzz targets.
+Select it explicitly from the pinned checkout.
 
 ```bash
 # Install prerequisites
-rustup install nightly
-cargo install cargo-fuzz
+rustup toolchain install nightly --profile minimal
+cargo +nightly install cargo-fuzz --locked
+
+# Compile every declared binary, as in the queue
+cargo +nightly check --manifest-path fuzz/Cargo.toml --bins
 
 # List available targets
-cargo fuzz list
+cargo +nightly fuzz list
 
 # Run a target (60-second smoke test)
-cargo fuzz run load_state -- -max_total_time=60
+cargo +nightly fuzz run load_state -- -max_total_time=60
 
 # Run with a corpus directory
-cargo fuzz run load_state fuzz/corpus/load_state
+cargo +nightly fuzz run load_state fuzz/corpus/load_state
 ```
 
-Available targets are declared in [fuzz/Cargo.toml](../fuzz/Cargo.toml); use
-`cargo fuzz list` for the current names. CI compiles every declared fuzz binary,
-while the runtime campaigns select subsets described in
-[CI Integration](#ci-integration).
+[fuzz/Cargo.toml](../fuzz/Cargo.toml) uses Cargo resolver 3 and declares the
+workspace MSRV so fresh dependency resolution prefers versions that also build
+on Rust 1.95. You can check all binaries locally with
+`cargo +1.95.0 check --manifest-path fuzz/Cargo.toml --bins` without installing
+`cargo-fuzz`. The [runtime campaigns](#ci-integration) run subsets on nightly.
+
+The fuzz package has its own ignored `fuzz/Cargo.lock`. If a previous run
+locked `cargo-platform 0.3.5` and Cargo reports that it requires Rust 1.97,
+update just that dependency and recheck the result.
+
+```bash
+cargo +1.95.0 update --manifest-path fuzz/Cargo.toml -p cargo-platform@0.3.5 --precise 0.3.3
+cargo +1.95.0 check --manifest-path fuzz/Cargo.toml --bins --locked
+```
 
 Local runs use `fuzz/artifacts/` and `fuzz/corpus/`. For hosted runs, see the
 [rotation, selection commands and evidence checks](ci/test-evidence-lanes.md#fuzz-campaigns).
@@ -594,13 +623,13 @@ full CI to a candidate. The queue selects a smaller set of jobs.
 
 ### Platform and release-build limits
 
-Workspace test and doc-test execution in both ordinary CI workflows is on
-Linux. The `cross-platform` job in `ci.yml` currently runs
-`cargo check --workspace --target x86_64-unknown-linux-gnu`; it does not execute
-tests or supply a Windows/macOS compile matrix. A cross-target compile check,
-when configured, would still be distinct from runtime tests on that platform.
+Both CI workflows run workspace tests and doc tests on Linux with Rust 1.95.0.
+To check the workspace on current stable as the `cross-platform` job does,
+run `cargo +stable check --workspace --locked --target x86_64-unknown-linux-gnu`.
+This compiles for one Linux target. Use the pinned toolchain for the full
+test suite, which also checks the release compiler identity.
 
-Broad CI's `release-build` runs `cargo build --release` for the default members
+Broad CI's `release-build` runs `cargo build --release --locked` for the default members
 on weekly and manual runs, then uploads the Linux CLI artifact. The release authority's separate
 [`release.yml`](../.github/workflows/release.yml) configures native Linux,
 macOS (x86_64 and aarch64), and Windows binary builds plus packaged-executable

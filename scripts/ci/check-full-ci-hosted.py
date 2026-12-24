@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import tomllib
 
 
 SWARM = "github.repository == 'EffortlessMetrics/shipper-swarm'"
@@ -37,6 +38,17 @@ DEPENDENCIES = {
     "release-build": ["lint", "test"],
 }
 CACHE_PREFIX = "hosted-ci-"
+CHANNELS = {"cross-platform": "stable", "fuzz-smoke": "nightly"}
+ARTIFACTS = {
+    "policy": ("policy-reports", "target/policy/", "30"),
+    "test": ("junit-tests", "target/nextest/ci/junit.xml", "14"),
+    "crypto-proptests-heavy": ("junit-crypto-heavy", "target/nextest/ci/junit.xml", "14"),
+    "release-build": ("shipper-linux-x86_64", "target/release/shipper", "7"),
+}
+LINT_CACHE = "hosted-ci-${{ runner.os }}-cargo-lint-${{ env.RUSTUP_TOOLCHAIN }}-"
+TEST_CACHE = "hosted-ci-${{ runner.os }}-cargo-tests-${{ env.RUSTUP_TOOLCHAIN }}-"
+STABLE_CACHE = "hosted-ci-${{ runner.os }}-stable-${{ matrix.target }}-${{ steps.stable.outputs.cachekey }}-"
+CACHE_SCOPES = {"lint": LINT_CACHE, "test": TEST_CACHE, "bdd": TEST_CACHE, "cross-platform": STABLE_CACHE}
 POLICY_CHECKS = (
     "python3 scripts/ci/check-full-ci-hosted.py --test",
     "cargo xtask check-file-policy --mode blocking-allowlist",
@@ -48,6 +60,54 @@ POLICY_CHECKS = (
     "cargo xtask check-network-policy --mode blocking-allowlist",
     "cargo xtask check-doc-contracts --mode advisory",
 )
+
+# Each tuple is the complete list of run steps between setup and upload.
+# An extra command can change GITHUB_ENV or replace a report before upload.
+WORKSPACE_TEST = "cargo nextest run --workspace --locked --all-features --profile ci"
+REPORT = "cargo xtask policy-report"
+MSRV_CHECK = r"""|
+set -euo pipefail
+printf 'checkout_sha=%s\n' "$CHECKOUT_SHA"
+[[ -n "$CHECKOUT_SHA" && "$CHECKOUT_SHA" == "$GITHUB_SHA" ]]
+sha256sum Cargo.lock
+RUSTC=$(rustup which --toolchain 1.95.0 rustc)
+export RUSTC CARGO_BUILD_RUSTC="$RUSTC"
+export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
+export CARGO_BUILD_RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=""
+rustc_version=$("$RUSTC" -vV)
+printf '%s\n' "$rustc_version"
+[[ $'\n'"$rustc_version"$'\n' == *$'\nrelease: 1.95.0\n'* ]]
+cargo +1.95.0 -vV
+cargo +1.95.0 check --workspace --locked"""
+COMMANDS = {
+    "lint": ("cargo fmt --all -- --check",
+             "cargo clippy --workspace --locked --all-targets --all-features -- -D warnings"),
+    # The advisory report would overwrite enforced results if run last.
+    "policy": (POLICY_CHECKS[0], REPORT, *POLICY_CHECKS[1:]),
+    "test": (WORKSPACE_TEST, "cargo test --workspace --locked --doc"),
+    "install-smoke": (
+        '|\ncargo install --path crates/shipper --locked --root "$RUNNER_TEMP/shipper-install"\n'
+        'echo "$RUNNER_TEMP/shipper-install/bin" >> "$GITHUB_PATH"',
+        "|\nshipper --version\nshipper --help\nshipper doctor --help\n"
+        "shipper plan --help\nshipper preflight --help",
+    ),
+    "crypto-proptests-heavy": ("cargo nextest run -p shipper-encrypt --locked --all-features --profile ci",),
+    "msrv": (MSRV_CHECK,),
+    "security": ("cargo audit",),
+    "docs": ("cargo doc --workspace --locked --no-deps --document-private-items",),
+    "bdd": tuple(f"cargo test -p shipper-cli --locked --test {test} -- --nocapture"
+                 for test in ("bdd_publish", "bdd_resume", "e2e_rehearse")),
+    "fuzz-smoke": ("|\n" + "\n".join(
+        f"cargo fuzz run {target} --target x86_64-unknown-linux-gnu -- -max_total_time=60"
+        for target in ("load_state", "resolve_token", "schema_version", "release_levels", "redact_output")
+    ),),
+    "cross-platform": ("cargo +stable check --workspace --locked --target ${{ matrix.target }}",),
+    "release-build": ("cargo build --release --locked",),
+}
+INSTALLERS = {
+    "test": "cargo-nextest", "crypto-proptests-heavy": "cargo-nextest",
+    "fuzz-smoke": "cargo-fuzz", "security": "cargo-audit",
+}
 
 
 def sections(text, indentation):
@@ -81,6 +141,119 @@ def job_steps(jobs, job):
     ]
 
 
+def check_setup(job, checkout, rust, require):
+    expected = {"uses": "actions/checkout@v7.0.1", "with": "          persist-credentials: false"}
+    inputs = {"toolchain": "${{ env.RUSTUP_TOOLCHAIN }}"}
+    fields = {"name", "uses", "with"}
+    if job == "msrv":
+        expected["id"] = "msrv-checkout"
+        inputs["toolchain"] = "1.95.0"
+        require(rust.get("name") == "Install Rust (MSRV)", "MSRV install step changed")
+    elif job == "lint":
+        inputs["components"] = "rustfmt, clippy"
+    elif job == "test":
+        inputs["components"] = "clippy"
+    elif job == "fuzz-smoke":
+        inputs["components"] = "rust-src"
+    elif job == "cross-platform":
+        inputs["targets"] = "${{ matrix.target }}"
+        fields.add("id")
+        require(rust.get("id") == "stable", "bind the target cache to the stable compiler")
+    require(checkout == expected, f"{job}: check out the event source without persisting credentials")
+    require(set(rust) == fields and rust["uses"] == "dtolnay/rust-toolchain@v1"
+            and sections(rust["with"], 10) == inputs,
+            f"{job}: install the selected toolchain and components unconditionally")
+
+
+def check_build_cache(job, step, require):
+    action = "actions/cache/restore@v6" if job == "bdd" else "actions/cache@v6"
+    require(set(step) == {"name", "uses", "with"} and step["uses"] == action,
+            f"{job}: expected one unconditional {action} step")
+    inputs = sections(step.get("with", ""), 10)
+    prefix = inputs.get("restore-keys", "")
+    digest = ("${{ hashFiles('**/Cargo.lock', 'fuzz/Cargo.toml') }}" if job == "fuzz-smoke"
+              else "${{ hashFiles('**/Cargo.lock') }}")
+    require(set(inputs) == {"key", "restore-keys", "path"} and prefix.startswith(CACHE_PREFIX)
+            and inputs.get("key") == prefix + digest, f"{job}: keep cache writes and restores scoped together")
+    if job in CACHE_SCOPES:
+        require(prefix == CACHE_SCOPES[job], f"{job}: build cache scope changed")
+    # Never restore a previous run's JUnit, policy results or uploaded binary.
+    if job in ("lint", "policy", "test", "crypto-proptests-heavy", "bdd"):
+        targets = ["target/debug"]
+    elif job == "release-build":
+        targets = ["target/release/.fingerprint", "target/release/build", "target/release/deps"]
+    elif job == "fuzz-smoke":
+        targets = ["target", "fuzz/target"]
+    else:
+        targets = ["target"]
+    require(inputs.get("path", "").split() == ["|", "~/.cargo/registry", "~/.cargo/git", *targets],
+            f"{job}: cache build outputs without reports or uploaded binaries")
+    return prefix
+
+
+def check_command(job, step, command, require):
+    expected = {"name": step.get("name"), "run": command}
+    if command == REPORT:
+        expected["if"] = "always()"
+    elif command == "cargo xtask check-network-policy --mode blocking-allowlist":
+        expected["id"] = "enforce"
+    elif command == WORKSPACE_TEST:
+        expected["env"] = {"INSTA_UPDATE": '"no"', "PROPTEST_CASES": '"16"', "PROPTEST_MAX_SHRINK_ITERS": '"1000"'}
+    elif job == "crypto-proptests-heavy":
+        expected["env"] = {"INSTA_UPDATE": '"no"', "PROPTEST_CASES": '"256"'}
+    elif job == "msrv":
+        expected["name"] = "Check locked workspace with Rust 1.95.0"
+        expected["env"] = {"CHECKOUT_SHA": "${{ steps.msrv-checkout.outputs.commit }}"}
+    elif job == "security":
+        expected["id"] = "audit"
+    elif job == "docs":
+        expected["env"] = {"RUSTDOCFLAGS": "-Dwarnings"}
+    actual = step.copy()
+    if "env" in actual:
+        actual["env"] = sections(actual["env"], 10)
+    if "run" in actual:
+        actual["run"] = "\n".join(line.strip() for line in actual["run"].splitlines())
+    require(actual == expected, f"{job}: expected ordered command and environment for {command.splitlines()[-1]}")
+
+
+def check_upload(job, step, require):
+    name, path, days = ARTIFACTS[job]
+    condition = {} if job == "release-build" else {"if": "always()"}
+    require(set(step) == {"name", "uses", "with", *condition}
+            and step["uses"] == "actions/upload-artifact@v7"
+            and step.get("if") == condition.get("if")
+            and sections(step["with"], 10) == {
+                "name": name, "path": path, "retention-days": days, "if-no-files-found": "error",
+            }, f"{job}: upload the expected artifact last and fail if missing")
+
+
+def check_steps(job, steps, require):
+    """Consume each step once, including the tools that precede the checks."""
+    commands = COMMANDS[job]
+    cached = job != "security"
+    count = 2 + (job in INSTALLERS) + cached + len(commands) + (job in ARTIFACTS)
+    if len(steps) != count:
+        require(False, f"{job}: expected {count} ordered steps, found {len(steps)}")
+        return
+    sequence = iter(steps)
+    check_setup(job, next(sequence), next(sequence), require)
+    if job in INSTALLERS:
+        step = next(sequence)
+        tool = INSTALLERS[job]
+        if tool == "cargo-audit":
+            valid = set(step) == {"name", "uses"} and step["uses"] == "taiki-e/install-action@cargo-audit"
+        else:
+            valid = (set(step) == {"name", "uses", "with"} and step["uses"] == "taiki-e/install-action@v2"
+                     and sections(step["with"], 10) == {"tool": tool})
+        require(valid, f"{job}: install {tool} unconditionally")
+    prefix = check_build_cache(job, next(sequence), require) if cached else None
+    for command in commands:
+        check_command(job, next(sequence), command, require)
+    if job in ARTIFACTS:
+        check_upload(job, next(sequence), require)
+    return prefix
+
+
 def check(text):
     failures = []
 
@@ -89,6 +262,7 @@ def check(text):
             failures.append(message)
 
     document = sections(text, 0)
+    require("defaults" not in document, "workflow defaults can override the compiler or hide failed commands")
     jobs = sections(document.get("jobs", ""), 2)
     require(set(jobs) == set(JOBS), "full CI must retain exactly twelve hosted jobs")
     events = sections(document.get("on", ""), 2)
@@ -108,12 +282,17 @@ def check(text):
             and route.get("default") == "github-hosted" and route.get("options") == "[github-hosted]",
             "dispatch must default to the only supported hosted route")
     require(document.get("permissions", "").strip() == "contents: read", "CI must retain read-only permissions")
+    require(sections(document.get("env", ""), 2) == {
+        "RUSTUP_TOOLCHAIN": '"1.95.0"', "RUSTFLAGS": "-Dwarnings", "CARGO_TERM_COLOR": "always",
+        "CARGO_INCREMENTAL": '"0"', "CARGO_PROFILE_DEV_DEBUG": '"0"', "CARGO_PROFILE_TEST_DEBUG": '"0"',
+    }, "full CI must retain the Rust pin, warnings and build profile")
     expected_group = ("ci-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && "
                       "'-manual-hosted' || github.event_name == 'schedule' && '-weekly' || '' }}")
     concurrency = sections(document.get("concurrency", ""), 2)
     require(concurrency.get("group") == expected_group, "keep manual and weekly runs isolated from queue groups")
     require(concurrency.get("cancel-in-progress") == "true", "repeated runs must remain cancellable")
     require("continue-on-error:" not in text, "full CI must not waive failed checks")
+    writers = set()
     for job, timeout in JOBS.items():
         fields = sections(jobs.get(job, ""), 4)
         gate = BASELINE if job in ("policy", "security") else FULL
@@ -124,14 +303,19 @@ def check(text):
         require(fields.get("runs-on") == "ubuntu-24.04", f"{job}: expected GitHub-hosted Ubuntu")
         require(fields.get("timeout-minutes") == str(timeout), f"{job}: runtime budget changed")
         steps = job_steps(jobs, job)
-        require(steps and steps[0].get("uses") == "actions/checkout@v7.0.1"
-                and steps[0].get("with", "").strip() == "persist-credentials: false"
-                and set(steps[0]) == ({"uses", "with", "id"} if job == "msrv" else {"uses", "with"}),
-                f"{job}: check out the event source without persisting credentials")
         deps = DEPENDENCIES.get(job)
         require(fields.get("needs") == ("[" + ", ".join(deps) + "]" if deps else None),
                 f"{job}: dependencies changed")
         allowed = {"name", "if", "runs-on", "timeout-minutes", "steps"}
+        if job in CHANNELS:
+            allowed.add("env")
+            require(sections(fields.get("env", ""), 6) == {"RUSTUP_TOOLCHAIN": CHANNELS[job]},
+                    f"{job}: expected {CHANNELS[job]} for setup and execution")
+        prefix = check_steps(job, steps, require)
+        if prefix and job != "bdd":
+            require(not any(prefix.startswith(p) or p.startswith(prefix) for p in writers),
+                    f"{job}: overlapping build cache writers")
+            writers.add(prefix)
         if job in ("policy", "security"):
             allowed.add("outputs")
             step = "enforce" if job == "policy" else "audit"
@@ -145,123 +329,7 @@ def check(text):
                     "fail-fast: false matrix: include: - target: x86_64-unknown-linux-gnu",
                     "target matrix changed")
         require(set(fields) == allowed, f"{job}: unexpected environment or permission override")
-        for cache in re.findall(r"^\s+(?:key|restore-keys): (.+)$", fields.get("steps", ""), re.M):
-            require(cache.startswith(CACHE_PREFIX), f"{job}: hosted cache must have its own namespace")
 
-    # Inspect actual step fields, not strings that may occur in a disabled
-    # step, an echo, or a command whose failure is swallowed. This remains a
-    # bounded source-layout oracle; actionlint owns general YAML validation.
-    steps = job_steps(jobs, "policy")
-    for command in POLICY_CHECKS:
-        matching = [step for step in steps if step.get("run") == command]
-        fields = {"name", "run"}
-        if command == "cargo xtask check-network-policy --mode blocking-allowlist":
-            fields.add("id")
-            require(matching and matching[0].get("id") == "enforce", "misbound policy result")
-        require(len(matching) == 1 and set(matching[0]) == fields,
-                f"policy check must be one unconditional exact command: {command}")
-
-    reports = [step for step in steps if step.get("run") == "cargo xtask policy-report"]
-    require(len(reports) == 1 and set(reports[0]) == {"name", "if", "run"}
-            and reports[0].get("if") == "always()",
-            "unified policy report must retain its exact command and always condition")
-    uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
-    require(len(uploads) == 1 and set(uploads[0]) == {"name", "if", "uses", "with"}
-            and uploads[0].get("uses") == "actions/upload-artifact@v7"
-            and uploads[0].get("if") == "always()"
-            and sections(uploads[0].get("with", ""), 10) == {
-                "name": "policy-reports",
-                "path": "target/policy/",
-                "if-no-files-found": "error",
-                "retention-days": "30",
-            }, "policy artifact must always retain the canonical report directory without missing-file waivers")
-    # policy-report writes the same files in advisory mode. Running it
-    # after enforcement would replace the very receipts we want to keep.
-    if len(reports) == len(uploads) == 1:
-        report = steps.index(reports[0])
-        upload = steps.index(uploads[0])
-        checks = [i for i, step in enumerate(steps) if step.get("run") in POLICY_CHECKS
-                  and step["run"].startswith("cargo xtask ")]
-        require(all(report < index < upload for index in checks),
-                "policy checks must run after the summary and before upload")
-
-    # Check the ordered MSRV checkout, compiler install and locked build.
-    steps = job_steps(jobs, "msrv")
-    checkout = {"uses": "actions/checkout@v7.0.1", "id": "msrv-checkout",
-                "with": "          persist-credentials: false"}
-    install = {
-        "name": "Install Rust (MSRV)",
-        "uses": "dtolnay/rust-toolchain@v1",
-        "with": "          toolchain: 1.95.0",
-    }
-    proof = [step for step in steps if step.get("name") == "Check locked workspace with Rust 1.95.0"]
-    require(len(steps) == 4 and steps[:2] == [checkout, install]
-            and set(steps[2]) == {"name", "uses", "with"}
-            and steps[2]["uses"] == "actions/cache@v6",
-            "MSRV must check out the event source and install the exact compiler before its cache and proof")
-    require(len(proof) == 1 and steps[-1] == proof[0]
-            and set(proof[0]) == {"name", "env", "run"}
-            and sections(proof[0]["env"], 10) == {
-                "CHECKOUT_SHA": "${{ steps.msrv-checkout.outputs.commit }}",
-            }
-            and [line.strip() for line in proof[0]["run"].splitlines()] == r"""|
-set -euo pipefail
-printf 'checkout_sha=%s\n' "$CHECKOUT_SHA"
-[[ -n "$CHECKOUT_SHA" && "$CHECKOUT_SHA" == "$GITHUB_SHA" ]]
-sha256sum Cargo.lock
-RUSTC=$(rustup which --toolchain 1.95.0 rustc)
-export RUSTC CARGO_BUILD_RUSTC="$RUSTC"
-export RUSTC_WRAPPER="" RUSTC_WORKSPACE_WRAPPER=""
-export CARGO_BUILD_RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=""
-rustc_version=$("$RUSTC" -vV)
-printf '%s\n' "$rustc_version"
-[[ $'\n'"$rustc_version"$'\n' == *$'\nrelease: 1.95.0\n'* ]]
-cargo +1.95.0 -vV
-cargo +1.95.0 check --workspace --locked""".splitlines(),
-            "MSRV proof must run unconditionally and bind checkout, compiler and locked check")
-
-    # An echoed command or a disabled step supplies no proof.
-    for job, command in [
-        ("lint", "cargo fmt --all -- --check"),
-        ("lint", "cargo clippy --workspace --all-targets --all-features -- -D warnings"),
-        ("test", "cargo nextest run --workspace --all-features --profile ci"),
-        ("test", "cargo test --workspace --doc"),
-        ("crypto-proptests-heavy", "cargo nextest run -p shipper-encrypt --all-features --profile ci"),
-        ("security", "cargo audit"),
-        ("docs", "cargo doc --workspace --no-deps --document-private-items"),
-        ("bdd", "cargo test -p shipper-cli --test bdd_publish -- --nocapture"),
-        ("bdd", "cargo test -p shipper-cli --test bdd_resume -- --nocapture"),
-        ("bdd", "cargo test -p shipper-cli --test e2e_rehearse -- --nocapture"),
-        ("release-build", "cargo build --release"),
-        ("cross-platform", "cargo check --workspace --target ${{ matrix.target }}"),
-    ]:
-        matching = [step for step in job_steps(jobs, job) if step.get("run") == command]
-        fields = {"name", "run", "env"}
-        if job == "security":
-            fields = {"name", "run", "id"}
-            require(matching and matching[0].get("id") == "audit", "misbound audit result")
-        require(len(matching) == 1 and set(matching[0]) <= fields,
-                f"{job}: missing unconditional proof: {command}")
-        if job == "crypto-proptests-heavy" and matching:
-            require(sections(matching[0].get("env", ""), 10).get("PROPTEST_CASES") == '"256"',
-                    "deep crypto proof must exercise 256 cases")
-    for job, expected in [
-        ("install-smoke", [
-            ['cargo install --path crates/shipper --locked --root "$RUNNER_TEMP/shipper-install"',
-             'echo "$RUNNER_TEMP/shipper-install/bin" >> "$GITHUB_PATH"'],
-            ["shipper --version", "shipper --help", "shipper doctor --help",
-             "shipper plan --help", "shipper preflight --help"],
-        ]),
-        ("fuzz-smoke", [[
-            f"cargo fuzz run {target} --target x86_64-unknown-linux-gnu -- -max_total_time=60"
-            for target in ("load_state", "resolve_token", "schema_version", "release_levels", "redact_output")
-        ]]),
-    ]:
-        scripts = [step for step in job_steps(jobs, job) if "run" in step]
-        commands = [[line.strip() for line in step["run"].removeprefix("|").strip().splitlines()]
-                    for step in scripts]
-        require(all(set(step) <= {"name", "run", "env"} for step in scripts) and commands == expected,
-                f"{job}: unconditional smoke commands changed")
     return failures
 
 
@@ -333,7 +401,7 @@ def test_mutations(text):
         ("retired option", "options: [github-hosted]", "options: [github-hosted, self-hosted]"),
         ("unscoped hosted", "runs-on: ubuntu-24.04", "runs-on: self-hosted"),
         ("persisted credentials", "persist-credentials: false", "persist-credentials: true"),
-        ("partial commands", "run: cargo test --workspace --doc", "run: true"),
+        ("partial commands", "run: cargo test --workspace --locked --doc", "run: true"),
         ("disabled fuzz smoke", "name: Run fuzz targets briefly", "name: Run fuzz targets briefly\n        if: false"),
         ("removed fuzz target", "cargo fuzz run schema_version", "true"),
         ("disabled install", "name: Install shipper facade crate", "name: Install shipper facade crate\n        if: false"),
@@ -343,8 +411,53 @@ def test_mutations(text):
         ("matrix drift", "target: x86_64-unknown-linux-gnu", "target: aarch64-unknown-linux-gnu"),
         ("environment override", "    steps:", '    env:\n      PROPTEST_CASES: "1"\n    steps:'),
         ("permission expansion", "contents: read", "contents: write"),
+        ("masked shell failure", "\non:\n", "\ndefaults:\n  run:\n    shell: bash {0}\n\non:\n"),
         ("weakened deep proof", 'PROPTEST_CASES: "256"', 'PROPTEST_CASES: "16"'),
         ("cache mixing", "key: " + CACHE_PREFIX, "key: "),
+        ("floating workspace", 'RUSTUP_TOOLCHAIN: "1.95.0"', "RUSTUP_TOOLCHAIN: stable"),
+        ("unbound setup", "toolchain: ${{ env.RUSTUP_TOOLCHAIN }}", "toolchain: stable"),
+        ("missing test clippy", "components: clippy", "components: rustfmt"),
+        ("step override", 'INSTA_UPDATE: "no"', "RUSTUP_TOOLCHAIN: stable"),
+        ("inline override", "run: cargo fmt", "env: {RUSTUP_TOOLCHAIN: stable}\n        run: cargo fmt"),
+        ("snapshot edits", 'INSTA_UPDATE: "no"', 'INSTA_UPDATE: "always"'),
+        ("weakened tests", 'PROPTEST_CASES: "16"', 'PROPTEST_CASES: "1"'),
+        ("waived doc warnings", "RUSTDOCFLAGS: -Dwarnings", "RUSTDOCFLAGS: -Awarnings"),
+        ("wrong fuzz channel", "RUSTUP_TOOLCHAIN: nightly", "RUSTUP_TOOLCHAIN: stable"),
+        ("wrong target setup", "RUSTUP_TOOLCHAIN: stable", "RUSTUP_TOOLCHAIN: nightly"),
+        ("unselected stable check", "cargo +stable check", "cargo check"),
+        ("repeated target setup", "run: cargo +stable check",
+         "run: rustup target add ${{ matrix.target }}\n      - name: Check\n        run: cargo +stable check"),
+        ("unlocked nextest", "nextest run --workspace --locked", "nextest run --workspace"),
+        ("unlocked release build", "build --release --locked", "build --release"),
+        ("broad lint restore", "restore-keys: " + LINT_CACHE, "restore-keys: hosted-ci-${{ runner.os }}-cargo-"),
+        ("stale reports", "target/debug\n          key: hosted-ci-${{ runner.os }}-cargo-policy-",
+         "target\n          key: hosted-ci-${{ runner.os }}-cargo-policy-"),
+        ("stale JUnit", "target/debug\n          key: " + TEST_CACHE, "target\n          key: " + TEST_CACHE),
+        ("duplicate test cache writer", "actions/cache/restore@v6", "actions/cache@v6"),
+        ("disabled test restore", "uses: actions/cache/restore@v6", "uses: actions/cache/restore@v6\n        if: false"),
+        ("wrong crypto cache", "key: hosted-ci-${{ runner.os }}-cargo-crypto-heavy-", "key: " + TEST_CACHE),
+        ("colliding writers", "hosted-ci-${{ runner.os }}-cargo-crypto-heavy-${{ hashFiles('**/Cargo.lock') }}\n"
+         "          restore-keys: hosted-ci-${{ runner.os }}-cargo-crypto-heavy-",
+         TEST_CACHE + "${{ hashFiles('**/Cargo.lock') }}\n          restore-keys: " + TEST_CACHE),
+        ("unstamped stable cache", STABLE_CACHE, CACHE_PREFIX),
+        ("wrong JUnit source", "path: target/nextest/ci/junit.xml", "path: target/other.xml"),
+        ("missing binary", "shipper\n          if-no-files-found: error",
+         "shipper\n          if-no-files-found: warn"),
+        ("extra environment write", "      - name: Build release\n",
+         "      - name: Select other Rust\n        run: echo RUSTUP_TOOLCHAIN=stable >> \"$GITHUB_ENV\"\n\n"
+         "      - name: Build release\n"),
+        ("overwritten JUnit", "      - name: Run doc tests\n",
+         "      - name: Partial suite\n"
+         "        run: cargo nextest run --locked --profile ci -p shipper-cli --test bdd_publish\n\n"
+         "      - name: Run doc tests\n"),
+        ("extra checkout", "      - name: Run doc tests\n",
+         "      - uses: actions/checkout@v7.0.1\n\n      - name: Run doc tests\n"),
+        ("installer drift", "tool: cargo-nextest", "tool: cargo-audit"),
+        ("disabled installer", "name: Install cargo-nextest", "name: Install cargo-nextest\n        if: false"),
+        ("missing lock digest", "cargo-policy-${{ hashFiles('**/Cargo.lock') }}",
+         "cargo-policy-${{ hashFiles('**/Cargo.toml') }}"),
+        ("stale binary", "target/release/.fingerprint", "target/release"),
+        ("stale binary sibling", "target/release/deps", "target/release/shipper"),
         ("missing job", "  release-build:", "  omitted-release-proof:"),
         ("unbounded runtime", "timeout-minutes: 75", "timeout-minutes: 360"),
         ("concurrency collision", "'-manual-hosted'", "''"),
@@ -446,6 +559,9 @@ def main():
     text = workflow.read_text(encoding="utf-8")
     failures = check(text)
     if args.workflow is None:
+        toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text(encoding="utf-8"))
+        if toolchain.get("toolchain", {}).get("channel") != "1.95.0":
+            failures.append("full CI must agree with the checkout's Rust pin")
         schedules = {
             name: workflow.with_name(f"{name}.yml").read_text(encoding="utf-8")
             for name in ("fuzz", "mutation")
@@ -455,7 +571,7 @@ def main():
         for failure in failures:
             print(f"ERROR: {failure}", file=sys.stderr)
         return 1
-    print("Hosted triggers, twelve jobs, executable policy proof, MSRV receipt and report retention verified.")
+    print("Hosted triggers, twelve jobs, toolchains, locked builds, policy and artifact settings verified.")
     if args.test:
         if args.workflow is None:
             test_schedules(schedules)
