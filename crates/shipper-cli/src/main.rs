@@ -2,7 +2,7 @@
 //!
 //! `shipper-cli` is a real CLI adapter (not a shim). Operators should
 //! prefer the `shipper` facade package. It installs a binary named
-//! `shipper` that forwards to this same [`run`]. This binary exists for
+//! `shipper` that calls the same [`shipper_cli::run_process`]. This binary exists for
 //! two reasons:
 //!
 //! 1. Backward compatibility for anyone with `cargo install shipper-cli`

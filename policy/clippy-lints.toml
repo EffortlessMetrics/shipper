@@ -1,20 +1,5 @@
-# Clippy lint ledger.
-#
-# Authoritative record of active and planned Clippy lints for the shipper
-# workspace. Mirrors the tables in docs/CLIPPY_POLICY.md.
-#
-# `msrv` here must equal the MSRV set in clippy.toml and
-# `[workspace.package] rust-version` in Cargo.toml. The `cargo xtask
-# check-lint-policy` command verifies all three agree.
-#
-# `[[active]]` entries are the lints that are (or will be, at lint-activation
-# time) live in `[workspace.lints.clippy]`. The check-lint-policy command
-# verifies every member of `[workspace.lints.clippy]` has a ledger entry
-# here. Reverse direction is NOT enforced — entries here may be
-# aspirational until the activation PR lands (see PR 7 / #191).
-#
-# `[[planned]]` entries activate once MSRV reaches `min_msrv`. Activation
-# itself is a separate PR after measurement; see docs/CLIPPY_POLICY.md.
+# Active entries must match both workspace lint tables by name and level.
+# Add future proposals under [[planned]] only. See docs/CLIPPY_POLICY.md.
 
 schema_version = "1.0"
 policy = "clippy-lints"
@@ -22,7 +7,7 @@ owner = "rust/lints"
 status = "active"
 msrv = "1.95"
 
-# ─── Active lints ───────────────────────────────────────────────────────────
+# Compiler
 
 [[active]]
 name = "rust::unsafe_code"
@@ -32,39 +17,166 @@ reason = "shipper has no unsafe code"
 since = "1.92"
 
 [[active]]
+name = "rust::unsafe_op_in_unsafe_fn"
+level = "deny"
+class = "unsafe-memory"
+reason = "Require an explicit safety boundary even in unsafe functions"
+since = "1.95"
+
+[[active]]
+name = "rust::unused_must_use"
+level = "deny"
+class = "correctness"
+reason = "Do not silently drop results that require handling"
+since = "1.95"
+
+[[active]]
+name = "rust::unexpected_cfgs"
+level = "warn"
+class = "correctness"
+reason = "Catch misspelled configuration names and feature values"
+since = "1.95"
+
+[[active]]
+name = "rust::const_item_mutation"
+level = "deny"
+class = "correctness"
+reason = "Reject writes to a temporary copy of a constant"
+since = "1.95"
+
+[[active]]
+name = "rust::function_casts_as_integer"
+level = "deny"
+class = "correctness"
+reason = "Distinguish a function address from the result of calling it"
+since = "1.95"
+
+[[active]]
+name = "rust::unused_visibilities"
+level = "deny"
+class = "hygiene"
+reason = "Reject ineffective visibility on anonymous constants"
+since = "1.95"
+
+[[active]]
+name = "rust::unknown_lints"
+level = "deny"
+class = "hygiene"
+reason = "Reject misspelled and unavailable lint names"
+since = "1.95"
+
+[[active]]
+name = "rust::renamed_and_removed_lints"
+level = "deny"
+class = "hygiene"
+reason = "Update retired lint names instead of losing enforcement"
+since = "1.95"
+
+[[active]]
+name = "rust::unfulfilled_lint_expectations"
+level = "deny"
+class = "hygiene"
+reason = "Remove stale lint expectations as soon as their cause disappears"
+since = "1.95"
+
+# Clippy
+
+[[active]]
 name = "clippy::dbg_macro"
 level = "deny"
 class = "hygiene"
 reason = "Debug macros are not a reviewable diagnostics path"
-since = "0.0.0"
+since = "1.95"
 
 [[active]]
 name = "clippy::todo"
 level = "deny"
 class = "panic"
 reason = "TODO execution paths are not allowed"
-since = "0.0.0"
+since = "1.95"
 
 [[active]]
 name = "clippy::unimplemented"
 level = "deny"
 class = "panic"
 reason = "Unimplemented execution paths are not allowed"
-since = "0.0.0"
+since = "1.95"
 
-# ─── 1.94/1.95 ratchet activations (#191) ───────────────────────────────────
-#
-# Moved from [[planned]] to [[active]] after the activation PR (#191)
-# verified each name via clippy round-trip and measured zero fallout
-# across the workspace. `since = "1.95"` records the MSRV at activation
-# time (the lints themselves stabilised at their `min_msrv` from the
-# previous planned entries).
+[[active]]
+name = "clippy::debug_assert_with_mut_call"
+level = "deny"
+class = "correctness"
+reason = "Keep mutations out of assertions omitted from release builds"
+since = "1.95"
+
+[[active]]
+name = "clippy::fallible_impl_from"
+level = "deny"
+class = "panic"
+reason = "Keep From conversions infallible and use TryFrom for invalid input"
+since = "1.95"
+
+[[active]]
+name = "clippy::ignore_without_reason"
+level = "warn"
+class = "testing"
+reason = "Explain why a test needs a separate execution environment"
+since = "1.95"
+
+[[active]]
+name = "clippy::unused_result_ok"
+level = "warn"
+class = "correctness"
+reason = "Handle errors or make the decision to discard them explicit"
+since = "1.95"
 
 [[active]]
 name = "clippy::same_length_and_capacity"
 level = "deny"
 class = "correctness"
 reason = "Catch raw-parts reconstruction mistakes"
+since = "1.95"
+
+[[active]]
+name = "clippy::read_zero_byte_vec"
+level = "deny"
+class = "correctness"
+reason = "Read into an initialized buffer with nonzero length"
+since = "1.95"
+
+[[active]]
+name = "clippy::path_buf_push_overwrite"
+level = "deny"
+class = "correctness"
+reason = "Keep an absolute component from silently replacing a base path"
+since = "1.95"
+
+[[active]]
+name = "clippy::suspicious_xor_used_as_pow"
+level = "deny"
+class = "correctness"
+reason = "Distinguish powers from bitwise XOR in limits and masks"
+since = "1.95"
+
+[[active]]
+name = "clippy::unchecked_time_subtraction"
+level = "warn"
+class = "panic"
+reason = "Use checked subtraction when a timestamp or duration might underflow"
+since = "1.95"
+
+[[active]]
+name = "clippy::manual_midpoint"
+level = "warn"
+class = "correctness"
+reason = "Avoid intermediate overflow when computing a midpoint"
+since = "1.95"
+
+[[active]]
+name = "clippy::manual_instant_elapsed"
+level = "warn"
+class = "style"
+reason = "Use Instant::elapsed to express elapsed time directly"
 since = "1.95"
 
 [[active]]
@@ -110,25 +222,29 @@ reason = "Keep format macro calls clean"
 since = "1.95"
 
 [[active]]
-name = "clippy::disallowed_fields"
-level = "deny"
-class = "boundary"
-reason = "Ban direct field access across protected seams (pending seam configuration; see docs/CLIPPY_POLICY.md)"
-since = "1.95"
-
-[[active]]
 name = "clippy::duration_suboptimal_units"
 level = "warn"
 class = "style"
-reason = "Make durations legible by using the largest available unit. Activated after a focused cleanup PR reduced all 204 fallout sites (config/runtime/retry/types/lock APIs) to optimal units via `cargo clippy --fix`."
+reason = "Use readable units for durations"
 since = "1.95"
 
-# ─── Planned lints (MSRV-gated) ─────────────────────────────────────────────
+[[active]]
+name = "clippy::too_many_arguments"
+level = "warn"
+class = "complexity"
+reason = "Keep parameter lists within the workspace threshold"
+since = "1.95"
 
-# ─── Fabricated names rejected by the activation audit ──────────────────────
-#
-# `clippy::manual_pop_if` was listed in #191's original plan but is not a
-# real clippy lint in 1.95 — clippy emits E0602 (unknown lint) when it is
-# referenced. Recorded here so future readers can see that the omission
-# was intentional, not an oversight. Same pattern as the rustc fabrications
-# recorded in [workspace.lints.rust] in Cargo.toml (#198).
+[[active]]
+name = "clippy::type_complexity"
+level = "warn"
+class = "complexity"
+reason = "Name complex types that exceed the workspace threshold"
+since = "1.95"
+
+[[active]]
+name = "clippy::disallowed_fields"
+level = "deny"
+class = "boundary"
+reason = "Enforce fields configured in clippy.toml when a restriction is adopted"
+since = "1.95"

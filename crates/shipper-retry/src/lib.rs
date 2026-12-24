@@ -1,9 +1,12 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Retry strategies and backoff policies for distributed systems.
 //!
 //! This crate provides configurable retry strategies with support for:
 //! - Multiple backoff strategies (immediate, exponential, linear, constant)
 //! - Jitter for avoiding thundering herd problems
-//! - Per-error-type configuration
+//! - Per-error configuration for standalone callers. Shipper execution
+//!   accepts only global retry settings.
 //! - Predefined policies for common use cases
 //!
 //! # Example

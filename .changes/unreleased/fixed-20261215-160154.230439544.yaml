@@ -1,0 +1,6 @@
+kind: fixed
+body: Distinguish workspace dry runs from single-package checks when a release includes unpublished dependencies, and show how to find the failing preflight output.
+time: 2026-12-15T16:01:54.230439544-05:00
+custom:
+    Audience: Maintainers
+    Importance: Detailed

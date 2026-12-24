@@ -21,7 +21,7 @@ fn invoke(root: &Path) -> Command {
         .env("CARGO_HOME", root.join("cargo-home"))
         .env("CARGO_NET_OFFLINE", "true")
         .env_remove("CARGO_REGISTRY_TOKEN")
-        .args(["--allow-loopback", "--api-base", "http://127.0.0.1:1"])
+        .env("SHIPPER_CARGO_BIN", root.join("log-cargo"))
         .args([
             "--manifest-path",
             "member/Cargo.toml",
@@ -87,7 +87,11 @@ fn encryption_refuses_all_evidence_writers_before_cargo_for_explicit_flag() {
             "fixture only",
         ],
     ] {
-        let output = invoke(td.path())
+        let mut cmd = invoke(td.path());
+        if !matches!(args[0], "yank" | "remediate") {
+            cmd.args(["--allow-loopback", "--api-base", "http://127.0.0.1:1"]);
+        }
+        let output = cmd
             .args(["--encrypt", "--encrypt-passphrase", SECRET])
             .args(args)
             .output()
@@ -116,6 +120,7 @@ fn explicit_encryption_config_refuses_publish_with_existing_json_error_shape() {
     )
     .unwrap();
     let output = invoke(td.path())
+        .args(["--allow-loopback", "--api-base", "http://127.0.0.1:1"])
         .args(["--config", "custom.toml", "--format", "json", "publish"])
         .output()
         .unwrap();
@@ -154,7 +159,11 @@ fn implicit_workspace_policy_permits_only_discovery_and_preserves_resume_bytes()
     for (file, bytes) in before {
         fs::write(root.join("evidence").join(file), bytes).unwrap();
     }
-    let output = invoke(root).arg("resume").output().unwrap();
+    let output = invoke(root)
+        .args(["--allow-loopback", "--api-base", "http://127.0.0.1:1"])
+        .arg("resume")
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
         String::from_utf8(output.stderr)
@@ -188,4 +197,57 @@ fn implicit_workspace_policy_permits_only_discovery_and_preserves_resume_bytes()
         fs::read_to_string(root.join("cargo-calls")).unwrap(),
         "locate-project\nmetadata\n"
     );
+}
+
+#[test]
+#[serial_test::serial]
+fn containment_encryption_precedes_workspace_discovery_for_explicit_config() {
+    for explicit in [true, false] {
+        for args in [
+            &["yank", "--plan", "reviewed.json"][..],
+            &["remediate", "--execute-plan", "reviewed.json"],
+            &[
+                "remediate",
+                "--dry-run",
+                "--crate",
+                "encryption-fixture",
+                "--target-version",
+                "0.0.0",
+                "--reason",
+                "fixture",
+            ],
+        ] {
+            let td = tempfile::tempdir().unwrap();
+            let root = td.path();
+            fixture(root);
+            let path = if explicit {
+                "custom.toml"
+            } else {
+                ".shipper.toml"
+            };
+            fs::write(
+                root.join(path),
+                format!("[encryption]\nenabled = true\npassphrase = '{SECRET}'\n"),
+            )
+            .unwrap();
+            let mut command = invoke(root);
+            if explicit {
+                command.args(["--config", path]);
+            }
+            let output = command.args(args).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains("encrypted execution evidence is not supported"));
+            assert!(!stderr.contains(SECRET));
+            assert!(output.stdout.is_empty());
+            let calls = root.join("cargo-calls");
+            if explicit {
+                assert!(!calls.exists(), "explicit config must refuse before Cargo");
+            } else {
+                assert_eq!(fs::read_to_string(calls).unwrap(), "locate-project\n");
+            }
+            assert!(!root.join("evidence").exists());
+            assert!(!root.join("Cargo.lock").exists());
+        }
+    }
 }

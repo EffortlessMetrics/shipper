@@ -17,9 +17,18 @@
 //!
 //! ## Install
 //!
-//! ```text
-//! cargo install shipper --version <published-prerelease> --locked
+//! Install the version available from the public registry. From the workspace
+//! root, check the installed version and preview the publication order.
+//!
+//! ```bash
+//! cargo install shipper --locked
+//! shipper --version
+//! shipper plan
 //! ```
+//!
+//! Review the registry, packages and versions before proceeding. See the
+//! [publishing guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/how-to/publish-missing-workspace-crates.md)
+//! for the separate assessment and approval steps.
 //!
 //! ## Embedding
 //!

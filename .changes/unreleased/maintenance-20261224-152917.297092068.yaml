@@ -1,0 +1,6 @@
+kind: maintenance
+body: Use Rust 1.95.0 for hosted workspace checks and current stable for the Linux compile check. Keep test reports out of build caches and fail missing artifact uploads.
+time: 2026-12-24T15:29:17.297092068Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

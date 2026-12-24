@@ -1,0 +1,6 @@
+kind: changed
+body: Explain exactly what a plan ID covers. Check the source, archives and release authorization separately even when the ID matches.
+time: 2026-12-15T20:27:36.071631225-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

@@ -6,9 +6,8 @@
 //! `target/policy/*-report.json` artifact, and writes a unified
 //! `target/policy/policy-report.{md,json}`.
 //!
-//! Always advisory. Promotion to blocking lands in PRs 10/11/12 by
-//! changing how CI invokes the individual sub-checks, not by adding modes
-//! here.
+//! This report is advisory. CI runs the individual checks in blocking
+//! mode after collecting it.
 //!
 //! See `docs/policy/NON_RUST_ROLLOUT.md`.
 
@@ -49,8 +48,8 @@ pub fn policy_report() -> Result<()> {
     let workspace_root = workspace_root()?;
 
     // Step 1: run every advisory check. Each writes its own
-    // `target/policy/*-report.json`. Advisory mode never bails, so we
-    // don't have to worry about short-circuiting.
+    // `target/policy/*-report.json`. Findings are advisory. If a check
+    // cannot finish, do not combine stale artifacts into a new report.
     println!("running all advisory checks for unified report…");
     package_surface::package_surface()?;
     check_file_policy::check(check_file_policy::Mode::Advisory)?;
@@ -103,7 +102,7 @@ pub fn policy_report() -> Result<()> {
     // Step 3: write the unified artifacts.
     let unified = UnifiedReport {
         tool: "cargo xtask policy-report",
-        generated_at: today_iso(),
+        generated_at: crate::dates::today_iso(),
         areas,
         headline,
     };
@@ -132,6 +131,14 @@ fn headline_for(area: &'static str, summary: &Value) -> Option<HeadlineRow> {
     const DEFAULT_PRIORITY: &[&str] = &[
         "unreceipted",
         "invalid_policy_refs",
+        // A live, exact exception is acceptable. Surface the unresolved
+        // findings from workflow_blocking_count, not all authority matches.
+        "repository_guard_violations",
+        "unexcepted_authority",
+        "expired_exceptions",
+        "drifted_exceptions",
+        "unused_exceptions",
+        "invalid_authority_ledger",
         "unknown_total",
         "blocking_findings",
         "findings",
@@ -152,13 +159,13 @@ fn headline_for(area: &'static str, summary: &Value) -> Option<HeadlineRow> {
         "Process policy" | "Network policy" => PROFILE_PRIORITY,
         _ => DEFAULT_PRIORITY,
     };
-    for metric in metric_priority {
-        if let Some(v) = s.get(*metric).and_then(|v| v.as_u64())
+    for &metric in metric_priority {
+        if let Some(v) = s.get(metric).and_then(|v| v.as_u64())
             && v > 0
         {
             return Some(HeadlineRow {
                 area,
-                metric: static_metric(metric),
+                metric,
                 value: v,
             });
         }
@@ -170,6 +177,7 @@ fn headline_for(area: &'static str, summary: &Value) -> Option<HeadlineRow> {
         "tracked_workflow_files",
         "workflows",
         "documents_checked",
+        "files_scanned",
         "baseline_entries",
         "workspace_packages",
     ]
@@ -181,24 +189,6 @@ fn headline_for(area: &'static str, summary: &Value) -> Option<HeadlineRow> {
         metric: "clean",
         value: universe,
     })
-}
-
-fn static_metric(name: &str) -> &'static str {
-    match name {
-        "unreceipted" => "unreceipted",
-        "invalid_policy_refs" => "invalid_policy_refs",
-        "unknown_total" => "unknown_total",
-        "blocking_findings" => "blocking_findings",
-        "findings" => "findings",
-        "violations" => "violations",
-        "missing_fields" => "missing_fields",
-        "invalid_profiles" => "invalid_profiles",
-        "expired" => "expired",
-        "stale" => "stale",
-        "orphaned" => "orphaned",
-        "unused" => "unused",
-        _ => "other",
-    }
 }
 
 fn render_md(r: &UnifiedReport) -> String {
@@ -268,17 +258,46 @@ fn workspace_root() -> Result<PathBuf> {
     Ok(root)
 }
 
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn no_panic_headline_shows_violations_or_scan_size() {
+        for (violations, metric, value) in [(0, "clean", 7), (2, "violations", 2)] {
+            let summary =
+                json!({"files_scanned": 7, "baseline_entries": 0, "violations": violations});
+            let row = headline_for("No-panic baseline", &summary).expect("scan headline");
+            assert_eq!((row.metric, row.value), (metric, value));
+        }
+    }
+
+    #[test]
+    fn workflow_headline_shows_blockers_even_after_lifecycle_cleanup() {
+        let mut summary = json!({
+            "tracked_workflow_files": 12,
+            "authority_violations": 1,
+            "authorized_exceptions": 1,
+        });
+        let headline =
+            |summary: &Value| headline_for("Workflow surfaces", summary).expect("workflow row");
+        let accepted = headline(&summary);
+        assert_eq!((accepted.metric, accepted.value), ("clean", 12));
+        for blocker in [
+            "repository_guard_violations",
+            "unexcepted_authority",
+            "expired_exceptions",
+            "drifted_exceptions",
+            "unused_exceptions",
+            "invalid_authority_ledger",
+        ] {
+            summary[blocker] = json!(1);
+            let row = headline(&summary);
+            assert_eq!((row.metric, row.value), (blocker, 1));
+            summary[blocker] = json!(0);
+        }
+    }
 
     #[test]
     fn profile_headline_preserves_lifecycle_priority() {

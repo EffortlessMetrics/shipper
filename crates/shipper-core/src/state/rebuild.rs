@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use shipper_types::{
     AttemptDetail, ErrorClass, EventType, ExecutionState, PackageProgress, PackageState,
     PublishEvent, ReconciliationOutcome, Registry,
@@ -78,7 +78,7 @@ pub(super) fn rebuild_state_from_prefix(
     events: &[PublishEvent],
     options: StateRebuildOptions,
 ) -> Result<ExecutionState> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let created_at = events.first().map(|event| event.timestamp).unwrap_or(now);
     let updated_at = events.last().map(|event| event.timestamp).unwrap_or(now);
     let mut plan_id = options.fallback_plan_id;
@@ -544,10 +544,10 @@ struct RebuildAttemptDetail {
     version: String,
     attempt: u32,
     max_attempts: u32,
-    started_at: DateTime<Utc>,
-    ended_at: DateTime<Utc>,
+    started_at: Timestamp,
+    ended_at: Timestamp,
     error_class: Option<ErrorClass>,
-    next_attempt_at: Option<DateTime<Utc>>,
+    next_attempt_at: Option<Timestamp>,
     redacted_message: Option<String>,
     saw_failure: bool,
     upload_checkpoint: Option<UploadCheckpoint>,
@@ -567,7 +567,7 @@ fn start_rebuild_attempt(
     version: &str,
     attempt: u32,
     max_attempts: u32,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
 ) {
     let max_attempts = if max_attempts == 0 {
         attempt
@@ -602,7 +602,7 @@ fn apply_package_failed(
     package_key: &str,
     _name: &str,
     _version: &str,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     class: &ErrorClass,
     message: &str,
 ) {
@@ -631,10 +631,10 @@ fn apply_package_failed(
 fn apply_retry_wait(
     active: &mut RebuildAttemptDetail,
     max_attempts: u32,
-    next_attempt_at: DateTime<Utc>,
+    next_attempt_at: Timestamp,
     reason: &ErrorClass,
     message: &str,
-    _timestamp: DateTime<Utc>,
+    _timestamp: Timestamp,
 ) {
     active.max_attempts = max_attempts;
     active.next_attempt_at = Some(next_attempt_at);
@@ -721,7 +721,7 @@ fn rebuild_attempt_to_detail(active: RebuildAttemptDetail) -> AttemptDetail {
 fn ensure_event_package<'a>(
     packages: &'a mut BTreeMap<String, PackageProgress>,
     event: &PublishEvent,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
 ) -> Option<&'a mut PackageProgress> {
     split_package_label(&event.package)
         .map(|(name, version)| ensure_package(packages, &event.package, name, version, timestamp))
@@ -732,7 +732,7 @@ fn ensure_package<'a>(
     key: &str,
     name: &str,
     version: &str,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
 ) -> &'a mut PackageProgress {
     packages
         .entry(key.to_string())
@@ -754,15 +754,15 @@ fn split_package_label(package: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+    use jiff::Timestamp;
     use shipper_types::{ErrorClass, ReadinessMethod, ReconciliationOutcome};
     use tempfile::tempdir;
 
     use super::*;
 
-    fn ts(second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 5, 17, 12, 0, second)
-            .single()
+    fn ts(second: u32) -> Timestamp {
+        format!("2026-05-17T12:00:{second:02}Z")
+            .parse::<Timestamp>()
             .expect("valid timestamp")
     }
 

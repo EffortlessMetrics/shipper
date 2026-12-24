@@ -5,8 +5,8 @@ expression: normalize_output(&normalize_stderr(&combined))
 exit_code: Some(1)
 --- stdout ---
 --- stderr ---
+Workspace correlation unavailable. Inspecting retained evidence only.
 Error: failed to read event log from <STATE_DIR>/events.jsonl
 
 Caused by:
-    0: failed to parse event JSON from line: NOT JSON AT ALL
-    1: expected value at line 1 column 1
+    failed to parse event JSON in <STATE_DIR>/events.jsonl at line 1, column 1

@@ -206,53 +206,17 @@ pub(super) fn is_on_tag(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixture::{fixture_git, init_git_repo, make_commit, non_repo_dir, run_git};
     use super::*;
     use std::fs;
-    use std::process::Command;
     use tempfile::tempdir;
 
-    fn init_git_repo(dir: &Path) {
-        Command::new("git")
-            .args(["init"])
-            .current_dir(dir)
-            .output()
-            .expect("git init");
-
-        Command::new("git")
-            .args(["config", "user.email", "test@example.com"])
-            .current_dir(dir)
-            .output()
-            .expect("git config");
-
-        Command::new("git")
-            .args(["config", "user.name", "Test User"])
-            .current_dir(dir)
-            .output()
-            .expect("git config");
-    }
-
-    fn make_commit(dir: &Path, msg: &str) {
-        Command::new("git")
-            .args(["commit", "--allow-empty", "-m", msg])
-            .current_dir(dir)
-            .output()
-            .expect("git commit");
-    }
-
     fn create_tag(dir: &Path, tag: &str) {
-        Command::new("git")
-            .args(["tag", tag])
-            .current_dir(dir)
-            .output()
-            .expect("git tag");
+        run_git(&["tag", tag], dir);
     }
 
     fn add_remote(dir: &Path, name: &str, url: &str) {
-        Command::new("git")
-            .args(["remote", "add", name, url])
-            .current_dir(dir)
-            .output()
-            .expect("git remote add");
+        run_git(&["remote", "add", name, url], dir);
     }
 
     // ── is_git_repo ──
@@ -267,7 +231,7 @@ mod tests {
 
     #[test]
     fn is_git_repo_returns_false_for_non_repo() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(!is_git_repo(td.path()));
     }
 
@@ -299,11 +263,7 @@ mod tests {
 
         let file = td.path().join("tracked.txt");
         fs::write(&file, "original").expect("write");
-        Command::new("git")
-            .args(["add", "tracked.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "tracked.txt"], td.path());
         make_commit(td.path(), "add tracked");
 
         fs::write(&file, "modified").expect("modify");
@@ -317,18 +277,14 @@ mod tests {
         make_commit(td.path(), "initial");
 
         fs::write(td.path().join("staged.txt"), "content").expect("write");
-        Command::new("git")
-            .args(["add", "staged.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "staged.txt"], td.path());
 
         assert!(!is_git_clean(td.path()).expect("git status"));
     }
 
     #[test]
     fn is_git_clean_errors_on_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(is_git_clean(td.path()).is_err());
     }
 
@@ -377,7 +333,7 @@ mod tests {
 
     #[test]
     fn get_commit_hash_errors_on_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(get_commit_hash(td.path()).is_err());
     }
 
@@ -419,11 +375,7 @@ mod tests {
         init_git_repo(td.path());
         make_commit(td.path(), "initial");
 
-        Command::new("git")
-            .args(["checkout", "-b", "feature/my-branch"])
-            .current_dir(td.path())
-            .output()
-            .expect("git checkout");
+        run_git(&["checkout", "-b", "feature/my-branch"], td.path());
 
         let branch = get_branch(td.path()).expect("branch").expect("some branch");
         assert_eq!(branch, "feature/my-branch");
@@ -436,11 +388,7 @@ mod tests {
         make_commit(td.path(), "initial");
 
         let hash = get_commit_hash(td.path()).expect("hash");
-        Command::new("git")
-            .args(["checkout", &hash])
-            .current_dir(td.path())
-            .output()
-            .expect("git checkout detached");
+        run_git(&["checkout", &hash], td.path());
 
         let branch = get_branch(td.path()).expect("branch");
         assert!(branch.is_none());
@@ -454,11 +402,7 @@ mod tests {
         init_git_repo(td.path());
         make_commit(td.path(), "initial");
 
-        Command::new("git")
-            .args(["checkout", "-b", "release"])
-            .current_dir(td.path())
-            .output()
-            .expect("git checkout");
+        run_git(&["checkout", "-b", "release"], td.path());
 
         assert!(is_on_branch(td.path(), "release"));
         assert!(!is_on_branch(td.path(), "main"));
@@ -467,7 +411,7 @@ mod tests {
 
     #[test]
     fn is_on_branch_false_for_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(!is_on_branch(td.path(), "main"));
     }
 
@@ -546,7 +490,7 @@ mod tests {
 
     #[test]
     fn is_on_tag_false_for_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(!is_on_tag(td.path()));
     }
 
@@ -581,11 +525,7 @@ mod tests {
 
         let file = td.path().join("file.txt");
         fs::write(&file, "v1").expect("write");
-        Command::new("git")
-            .args(["add", "file.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "file.txt"], td.path());
         make_commit(td.path(), "add file");
 
         fs::write(&file, "v2").expect("modify");
@@ -595,7 +535,7 @@ mod tests {
 
     #[test]
     fn get_changed_files_errors_on_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(get_changed_files(td.path()).is_err());
     }
 
@@ -744,7 +684,7 @@ mod tests {
 
     #[test]
     fn get_git_context_non_git_dir_returns_empty() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         let context = get_git_context(td.path());
         assert!(!context.has_commit());
         assert!(context.branch.is_none());
@@ -989,7 +929,7 @@ mod tests {
 
     #[test]
     fn uninitialized_dir_is_not_git_repo() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         assert!(!is_git_repo(td.path()));
         assert!(get_commit_hash(td.path()).is_err());
         assert!(get_changed_files(td.path()).is_err());
@@ -1031,11 +971,7 @@ mod tests {
         make_commit(td.path(), "first");
         let hash = get_commit_hash(td.path()).expect("hash");
 
-        Command::new("git")
-            .args(["checkout", &hash])
-            .current_dir(td.path())
-            .output()
-            .expect("detach HEAD");
+        run_git(&["checkout", &hash], td.path());
 
         let ctx = get_git_context(td.path());
         assert!(ctx.has_commit());
@@ -1050,11 +986,7 @@ mod tests {
         make_commit(td.path(), "first");
         let hash = get_commit_hash(td.path()).expect("hash");
 
-        Command::new("git")
-            .args(["checkout", &hash])
-            .current_dir(td.path())
-            .output()
-            .expect("detach HEAD");
+        run_git(&["checkout", &hash], td.path());
 
         assert!(!is_on_branch(td.path(), "main"));
         assert!(!is_on_branch(td.path(), "master"));
@@ -1067,11 +999,7 @@ mod tests {
         make_commit(td.path(), "first");
         let hash = get_commit_hash(td.path()).expect("hash");
 
-        Command::new("git")
-            .args(["checkout", &hash])
-            .current_dir(td.path())
-            .output()
-            .expect("detach HEAD");
+        run_git(&["checkout", &hash], td.path());
 
         fs::write(td.path().join("dirty.txt"), "content").expect("write");
         assert!(!is_git_clean(td.path()).unwrap());
@@ -1154,7 +1082,7 @@ mod tests {
         init_git_repo(sub_src.path());
         make_commit(sub_src.path(), "sub commit");
 
-        let result = Command::new("git")
+        let result = fixture_git()
             .args([
                 "submodule",
                 "add",
@@ -1193,11 +1121,7 @@ mod tests {
         fs::write(path.join(&long_name), "content").expect("write");
 
         // Stage the file so porcelain shows the full path
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "."], td.path());
 
         assert!(!is_git_clean(td.path()).unwrap());
         let files = get_changed_files(td.path()).expect("changed files");
@@ -1217,11 +1141,7 @@ mod tests {
         fs::write(nested.join(&fname), "fn main() {}").expect("write");
 
         // Stage so porcelain shows file path, not just directory
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "."], td.path());
 
         let files = get_changed_files(td.path()).expect("changed files");
         assert!(files.iter().any(|f| f.contains(&fname)));
@@ -1280,11 +1200,7 @@ mod tests {
 
         let file = td.path().join("to_delete.txt");
         fs::write(&file, "will be deleted").expect("write");
-        Command::new("git")
-            .args(["add", "to_delete.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "to_delete.txt"], td.path());
         make_commit(td.path(), "add file");
 
         fs::remove_file(&file).expect("delete file");
@@ -1316,11 +1232,7 @@ mod tests {
         init_git_repo(td.path());
 
         fs::write(td.path().join("empty.txt"), "").expect("write empty file");
-        Command::new("git")
-            .args(["add", "empty.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "empty.txt"], td.path());
         make_commit(td.path(), "add empty file");
 
         assert!(is_git_clean(td.path()).unwrap());
@@ -1375,19 +1287,11 @@ mod tests {
 
         let file = td.path().join("dual.txt");
         fs::write(&file, "v1").expect("write");
-        Command::new("git")
-            .args(["add", "dual.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "dual.txt"], td.path());
         make_commit(td.path(), "add dual");
 
         fs::write(&file, "v2").expect("write v2");
-        Command::new("git")
-            .args(["add", "dual.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add v2");
+        run_git(&["add", "dual.txt"], td.path());
         fs::write(&file, "v3").expect("write v3");
 
         assert!(!is_git_clean(td.path()).unwrap());
@@ -1404,18 +1308,10 @@ mod tests {
 
         let file = td.path().join("old_name.txt");
         fs::write(&file, "content").expect("write");
-        Command::new("git")
-            .args(["add", "old_name.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "old_name.txt"], td.path());
         make_commit(td.path(), "add file");
 
-        Command::new("git")
-            .args(["mv", "old_name.txt", "new_name.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git mv");
+        run_git(&["mv", "old_name.txt", "new_name.txt"], td.path());
 
         assert!(!is_git_clean(td.path()).unwrap());
         let files = get_changed_files(td.path()).expect("changed files");
@@ -1430,11 +1326,7 @@ mod tests {
         init_git_repo(td.path());
         make_commit(td.path(), "initial");
 
-        Command::new("git")
-            .args(["checkout", "-b", "release/v2.0.0-rc.1"])
-            .current_dir(td.path())
-            .output()
-            .expect("git checkout");
+        run_git(&["checkout", "-b", "release/v2.0.0-rc.1"], td.path());
 
         let branch = get_branch(td.path()).expect("branch").expect("some branch");
         assert_eq!(branch, "release/v2.0.0-rc.1");
@@ -1446,11 +1338,7 @@ mod tests {
         init_git_repo(td.path());
         make_commit(td.path(), "initial");
 
-        Command::new("git")
-            .args(["checkout", "-b", "user/jdoe/fix/issue-42"])
-            .current_dir(td.path())
-            .output()
-            .expect("git checkout");
+        run_git(&["checkout", "-b", "user/jdoe/fix/issue-42"], td.path());
 
         let branch = get_branch(td.path()).expect("branch").expect("some branch");
         assert_eq!(branch, "user/jdoe/fix/issue-42");
@@ -1489,11 +1377,7 @@ mod tests {
         fs::write(td.path().join("newfile.txt"), "data").expect("write");
         assert!(!is_git_clean(td.path()).unwrap());
 
-        Command::new("git")
-            .args(["add", "newfile.txt"])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "newfile.txt"], td.path());
         assert!(!is_git_clean(td.path()).unwrap());
 
         make_commit(td.path(), "commit newfile");
@@ -1509,11 +1393,7 @@ mod tests {
 
         fs::write(td.path().join("a.txt"), "a").expect("write");
         fs::write(td.path().join("b.txt"), "b").expect("write");
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "."], td.path());
         make_commit(td.path(), "add files");
 
         fs::write(td.path().join("a.txt"), "a-modified").expect("write");
@@ -1542,11 +1422,7 @@ mod tests {
         let ctx = get_git_context(td.path());
         assert!(ctx.is_dirty());
 
-        Command::new("git")
-            .args(["add", "."])
-            .current_dir(td.path())
-            .output()
-            .expect("git add");
+        run_git(&["add", "."], td.path());
         let ctx = get_git_context(td.path());
         assert!(ctx.is_dirty());
 
@@ -1564,11 +1440,7 @@ mod tests {
         make_commit(td.path(), "first");
         let hash = get_commit_hash(td.path()).expect("hash");
 
-        Command::new("git")
-            .args(["checkout", &hash])
-            .current_dir(td.path())
-            .output()
-            .expect("detach HEAD");
+        run_git(&["checkout", &hash], td.path());
 
         assert!(!is_on_branch(td.path(), "HEAD"));
         assert!(!is_on_branch(td.path(), "main"));
@@ -1610,7 +1482,7 @@ mod tests {
 
     #[test]
     fn get_remote_url_non_git_dir() {
-        let td = tempdir().expect("tempdir");
+        let td = non_repo_dir();
         let result = get_remote_url(td.path(), "origin");
         assert!(result.is_err() || result.unwrap().is_none());
     }

@@ -1,44 +1,56 @@
 ---
 source: crates/shipper-cli/tests/e2e_expanded.rs
-expression: normalize_output(&stdout)
+expression: stdout
 ---
-# CircleCI config snippet for Shipper
-# Add this to your .circleci/config.yml
-
+# CircleCI config for a fresh, approved publication from main.
+# Review the exact checkout, plan and preflight --preflight-only report first.
+# Restrict the cargo-registry context and set SHIPPER_VERSION and CARGO_REGISTRY_TOKEN there.
 version: 2.1
-
 jobs:
   publish:
     docker:
-      - image: cimg/rust:latest
+      - image: cimg/rust:1.95
     steps:
       - checkout
       - restore_cache:
           keys:
-            - shipper-state-{{ .Branch }}-{{ .Revision }}
-            - shipper-state-{{ .Branch }}
-            - shipper-state-
+            - shipper-archives-{{ arch }}-
       - run:
           name: Install Shipper
-          command: cargo install shipper --locked
-      - run:
-          name: Publish Crates
-          command: shipper publish --quiet
-          environment:
-            CARGO_REGISTRY_TOKEN: ${{ CARGO_REGISTRY_TOKEN }}
+          command: cargo install shipper --locked --version "=${SHIPPER_VERSION:?Set SHIPPER_VERSION to the approved version}" --root "$HOME/.cargo"
       - save_cache:
-          key: shipper-state-{{ .Branch }}-{{ .Revision }}
+          key: shipper-archives-{{ arch }}-{{ .Revision }}
           paths:
-            - <STATE_DIR>
+            - ~/.cargo/registry/cache
+      - run:
+          name: Publish crates
+          command: |
+            set -eu
+            export PATH="$HOME/.cargo/bin:$PATH"
+            SHIPPER_STATE_DIR='./.shipper'
+            if [ -e "$SHIPPER_STATE_DIR" ] || [ -L "$SHIPPER_STATE_DIR" ]; then
+              retained=$(find -L "$SHIPPER_STATE_DIR" \( -name state.json -o -name events.jsonl -o -name receipt.json -o -name reconciliation.json \) -print -quit)
+              if [ -n "$retained" ]; then
+                printf '%s\n' 'Retained release evidence is present. Inspect the selected source artifact and choose an approved recovery operation before publishing.' >&2
+                exit 1
+              fi
+            fi
+            shipper publish --quiet --state-dir "$SHIPPER_STATE_DIR"
+          no_output_timeout: 60m
       - store_artifacts:
-          path: <STATE_DIR>
+          path: "./.shipper"
           destination: shipper-state
-
 workflows:
-  version: 2
   publish:
     jobs:
+      - approve-release:
+          type: approval
+          filters:
+            branches:
+              only: main
       - publish:
+          requires:
+            - approve-release
           filters:
             branches:
               only: main

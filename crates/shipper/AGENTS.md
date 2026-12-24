@@ -8,7 +8,7 @@ This file provides agent-specific guidance for working in crate `shipper`.
 
 `shipper` is the **install face** of the product, not the engine.
 
-- Binary: `src/bin/shipper.rs` — 3 lines, forwards to `shipper_cli::run()`.
+- Binary: `src/bin/shipper.rs` calls `shipper_cli::run_process()` and forwards its exit code.
 - Library: `src/lib.rs` — curated re-export of `shipper-core`'s public
   surface for drivers that prefer the product name.
 - Engine: lives in `shipper-core`.
@@ -40,6 +40,8 @@ directly if you're embedding.
 cargo check -p shipper
 cargo test -p shipper
 cargo test -p shipper --all-features
+cargo test --locked -p shipper --no-default-features # library only
+cargo test --locked -p shipper --test facade_cli # launches the binary
 cargo fmt -p shipper
 cargo clippy -p shipper --all-targets --all-features -- -D warnings
 

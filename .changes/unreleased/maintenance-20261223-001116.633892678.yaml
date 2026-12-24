@@ -1,0 +1,6 @@
+kind: maintenance
+body: GitHub-hosted integration runs once per reviewed queue entry. Drafts, edits and marking a PR ready start no jobs. Maintainers can still request full and native checks on an exact main revision.
+time: 2026-12-23T00:11:16.633892678Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

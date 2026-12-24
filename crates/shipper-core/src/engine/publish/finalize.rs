@@ -2,10 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::engine::Reporter;
 use crate::engine::execute_package::InconclusivePrecheck;
+use crate::engine::notifications::Sender;
 use crate::plan::PlannedWorkspace;
 use crate::state::events;
 use crate::state::execution_state as state;
@@ -13,7 +14,7 @@ use crate::types::{
     AuthEvidence, EnvironmentFingerprint, EventType, ExecutionResult, ExecutionState, GitContext,
     PackageReceipt, PackageState, PublishEvent, Receipt, ReleasePlan, RuntimeOptions,
 };
-use crate::webhook::{self, WebhookEvent};
+use crate::webhook::WebhookEvent;
 
 #[derive(Debug, thiserror::Error)]
 #[error("could not preserve controlled-stop evidence: {0}")]
@@ -27,7 +28,7 @@ fn append_stop(
     reporter: &mut dyn Reporter,
 ) -> Result<()> {
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionStopped {
             reason: crate::types::ControlledStopReason::NotPublishedRetryBudgetExhausted,
         },
@@ -117,7 +118,7 @@ pub(in crate::engine) fn record_consistency_drift(
         Ok(drift) if !drift.is_consistent() => {
             reporter.warn(&crate::state::consistency::format_drift_summary(&drift));
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::StateEventDriftDetected { drift },
                 package: "all".to_string(),
             });
@@ -136,11 +137,11 @@ pub(in crate::engine) fn finish_sequential_run(
     event_log: &mut events::EventLog,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
-    suppress_webhook_warnings: bool,
+    notifications: &Sender,
 ) -> Result<Receipt> {
     verify_execution_receipt_scope(
         &ws.plan,
@@ -150,7 +151,7 @@ pub(in crate::engine) fn finish_sequential_run(
     )?;
     let exec_result = whole_plan_execution_result(&ws.plan, state);
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: exec_result.clone(),
         },
@@ -170,7 +171,7 @@ pub(in crate::engine) fn finish_sequential_run(
         events_path,
         exec_result.clone(),
     )?;
-    send_completion_webhook(ws, opts, state, &exec_result, suppress_webhook_warnings);
+    send_completion_webhook(ws, state, &exec_result, notifications);
     Ok(receipt)
 }
 
@@ -183,11 +184,11 @@ pub(in crate::engine) fn finish_parallel_run(
     event_log: &mut events::EventLog,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
-    suppress_webhook_warnings: bool,
+    notifications: &Sender,
 ) -> Result<Receipt> {
     verify_execution_receipt_scope(
         &ws.plan,
@@ -197,7 +198,7 @@ pub(in crate::engine) fn finish_parallel_run(
     )?;
     let exec_result = whole_plan_execution_result(&ws.plan, state);
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::ExecutionFinished {
             result: exec_result.clone(),
         },
@@ -217,7 +218,7 @@ pub(in crate::engine) fn finish_parallel_run(
         events_path,
         exec_result.clone(),
     )?;
-    send_completion_webhook(ws, opts, state, &exec_result, suppress_webhook_warnings);
+    send_completion_webhook(ws, state, &exec_result, notifications);
     Ok(receipt)
 }
 
@@ -227,7 +228,7 @@ fn write_receipt(
     state_dir: &Path,
     state: &ExecutionState,
     receipts: Vec<PackageReceipt>,
-    run_started: DateTime<Utc>,
+    run_started: Timestamp,
     git_context: Option<GitContext>,
     environment: EnvironmentFingerprint,
     auth_evidence: AuthEvidence,
@@ -239,7 +240,7 @@ fn write_receipt(
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
         started_at: run_started,
-        finished_at: Utc::now(),
+        finished_at: Timestamp::now(),
         packages: receipts,
         event_log_path: PathBuf::from(state_dir).join("events.jsonl"),
         git_context,
@@ -265,8 +266,8 @@ fn write_receipt(
     Ok(receipt)
 }
 
-fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> ExecutionResult {
-    if plan.packages.iter().all(|package| {
+pub(super) fn whole_plan_is_complete(plan: &ReleasePlan, state: &ExecutionState) -> bool {
+    plan.packages.iter().all(|package| {
         state
             .packages
             .get(&crate::runtime::execution::pkg_key(
@@ -274,7 +275,11 @@ fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> Ex
                 &package.version,
             ))
             .is_some_and(|progress| is_successful_terminal_state(&progress.state))
-    }) {
+    })
+}
+
+fn whole_plan_execution_result(plan: &ReleasePlan, state: &ExecutionState) -> ExecutionResult {
+    if whole_plan_is_complete(plan, state) {
         ExecutionResult::Success
     } else {
         ExecutionResult::PartialFailure
@@ -308,7 +313,7 @@ fn verify_execution_receipt_scope(
     Ok(())
 }
 
-fn is_successful_terminal_state(state: &PackageState) -> bool {
+pub(in crate::engine) fn is_successful_terminal_state(state: &PackageState) -> bool {
     matches!(
         state,
         PackageState::Published | PackageState::Skipped { .. }
@@ -317,10 +322,9 @@ fn is_successful_terminal_state(state: &PackageState) -> bool {
 
 fn send_completion_webhook(
     ws: &PlannedWorkspace,
-    opts: &RuntimeOptions,
     state: &ExecutionState,
     exec_result: &ExecutionResult,
-    suppress_warnings: bool,
+    notifications: &Sender,
 ) {
     let total_packages = ws.plan.packages.len();
     let mut success_count = 0;
@@ -336,22 +340,18 @@ fn send_completion_webhook(
         }
     }
 
-    webhook::dispatch_event(
-        &opts.webhook,
-        WebhookEvent::PublishCompleted {
-            plan_id: ws.plan.plan_id.clone(),
-            total_packages,
-            success_count,
-            failure_count,
-            skipped_count,
-            result: match exec_result {
-                ExecutionResult::Success => "success".to_string(),
-                ExecutionResult::PartialFailure => "partial_failure".to_string(),
-                ExecutionResult::CompleteFailure => "complete_failure".to_string(),
-            },
+    notifications.send(WebhookEvent::PublishCompleted {
+        plan_id: ws.plan.plan_id.clone(),
+        total_packages,
+        success_count,
+        failure_count,
+        skipped_count,
+        result: match exec_result {
+            ExecutionResult::Success => "success".to_string(),
+            ExecutionResult::PartialFailure => "partial_failure".to_string(),
+            ExecutionResult::CompleteFailure => "complete_failure".to_string(),
         },
-        suppress_warnings,
-    );
+    });
 }
 
 #[cfg(test)]
@@ -364,7 +364,7 @@ mod tests {
         ReleasePlan {
             plan_version: "1".into(),
             plan_id: "whole-plan-completion".into(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry::crates_io(),
             packages: ["base", "a", "z"]
                 .into_iter()
@@ -387,8 +387,8 @@ mod tests {
             state_version: "shipper.state.v2".into(),
             plan_id: plan.plan_id.clone(),
             registry: plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: vec![],
             packages: plan
                 .packages
@@ -403,7 +403,7 @@ mod tests {
                             state: PackageState::Skipped {
                                 reason: "already published".into(),
                             },
-                            last_updated_at: Utc::now(),
+                            last_updated_at: Timestamp::now(),
                         },
                     )
                 })
@@ -419,8 +419,8 @@ mod tests {
             state: PackageState::Skipped {
                 reason: "already published".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 0,
             evidence: PackageEvidence {
                 attempts: vec![],

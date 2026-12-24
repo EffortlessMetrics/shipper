@@ -10,8 +10,9 @@ The post-v0.3.0 retrospective organized the product thesis around nine competenc
 
 The [build-readiness handoff](plans/swarm/build-readiness.md) connects the
 2026-09-08 source and issue audit to bounded implementation work, proof, and
-cleanup. It preserves the current release queue and the explicitly deferred
-post-0.5 lanes; refresh its linked issues before selecting work.
+cleanup. It records the queue at that time. Check
+[swarm #255](https://github.com/EffortlessMetrics/shipper-swarm/issues/255)
+for the selected work and evidence on the current revision.
 
 ## Adoption outcome — by 2026-12-31
 
@@ -54,7 +55,29 @@ The active release sequence is explicit:
 4. publish only after explicit authorization;
 5. verify public artifacts and backfill the final authority history into swarm.
 
+### Current 0.5.0 preparation
+
+[Public PR #507](https://github.com/EffortlessMetrics/shipper/pull/507)
+promoted the December candidate. The
+[change ledger](docs/release/0.5.0-change-ledger.md#subsequent-05-qualification-changes)
+describes the changes that went into it. Follow
+[swarm #603](https://github.com/EffortlessMetrics/shipper-swarm/issues/603)
+for the successor's review and test results. Keep 0.5.0 undated until the
+[release identity handoff](https://github.com/EffortlessMetrics/shipper/issues/478).
+Source promotion alone gives no permission to publish.
+
+The [support map](docs/status/SUPPORT_TIERS.md#development-evidence) records
+the Windows cleanup implementation and the native evidence it needs.
+Repeat the native archive checks and cross-run transfer on the selected
+revision. For the CLI recovery path, follow the
+[three-package rehearsal](docs/how-to/run-recover-rehearsal.md).
+
 ### Development handoff — 2026-11-02
+
+**Historical snapshot.** The remaining-work table and deferrals below
+describe November 2. Use the current preparation section above and the
+[live queue](https://github.com/EffortlessMetrics/shipper-swarm/issues/255)
+for later decisions.
 
 The October repair train is merged in development, but its implementation,
 exact-candidate qualification, release-authority adoption, public availability,
@@ -123,7 +146,7 @@ The five pillars cover the safety story. Narrate, Harden, Integrate, and Ergonom
 | 5 | **Remediate** | Mechanically contain or fix-forward bad partial outcomes | Bounded implementation | [#104](https://github.com/EffortlessMetrics/shipper/issues/104) |
 | 6 | **Harden** | Default to the proved auth posture and bound supply-chain evidence | Active — exact-source Trusted Publishing proof and provenance decision remain | [#105](https://github.com/EffortlessMetrics/shipper/issues/105) |
 | 7 | **Profile** | Encode evidence-backed registry constraints and regimes | Implemented for crates.io | [#106](https://github.com/EffortlessMetrics/shipper/issues/106) |
-| 8 | **Integrate** | Expose reliable machine and embedding boundaries | Bounded webhook lifecycle and external-style embedding proof remain in post-0.5 [#407](https://github.com/EffortlessMetrics/shipper-swarm/issues/407) / [#408](https://github.com/EffortlessMetrics/shipper-swarm/issues/408), unless explicitly admitted | [#107](https://github.com/EffortlessMetrics/shipper/issues/107) |
+| 8 | **Integrate** | Expose reliable machine and embedding boundaries | [Embedding fixture](fixtures/embedding/README.md) and [bounded notifications](docs/reference/webhook-delivery.md) implemented in development. Delivery remains advisory. | [#107](https://github.com/EffortlessMetrics/shipper/issues/107) |
 | 9 | **Ergonomics** | Keep first-run, diagnosis, and recovery friction low | Implemented base | [#108](https://github.com/EffortlessMetrics/shipper/issues/108) |
 
 The historical master scorecard is [#109](https://github.com/EffortlessMetrics/shipper/issues/109). It is superseded by this roadmap and the current release program; it should not be used to infer present implementation status.
@@ -131,7 +154,7 @@ The historical master scorecard is [#109](https://github.com/EffortlessMetrics/s
 The important unresolved distinctions are narrow:
 
 - Trusted Publishing is supported, but 0.4.0 selected `fallback_secret`; the default claim waits for exact-source rehearsal evidence.
-- Webhooks exist and preserve sequential/parallel event parity, but delivery is still best-effort and not durably observable.
+- Notifications use a bounded queue and drain deadline. When available, the delivery file records the observation at shutdown. A late request can finish after that snapshot. Check publication independently.
 - The crates.io profile is implemented; another registry does not get a profile until its pacing and propagation semantics are evidenced.
 - A completed competency does not waive release-candidate proof. Every irreversible release still re-establishes source identity, package surface, compatibility, auth, recovery, and public-result evidence.
 
@@ -143,7 +166,7 @@ Default behaviors verify, log, and provide evidence. Faster paths are explicit o
 
 ### Determinism
 
-Publish order is reproducible. Plan IDs are SHA-256 identities of the workspace plan and stable across equivalent environments. The same release inputs must produce the same plan identity.
+The [plan ID](docs/architecture.md#plan) hashes the effective registry API base and ordered package names and versions. A matching ID can survive changes to the source or dependency graph. Verify the intended commit, archive digests and approval separately.
 
 ### Events are truth; state is a projection
 
@@ -165,7 +188,7 @@ A green branch, merged PR, configuration value, or successful token mint is not 
 
 ### Now — close the 0.5 line
 
-1. **Finish bounded safety and consumer proof** — follow #412/#417/#418 and the source-context correction #454 above; preserve landed repairs and keep their remaining platform/transport claims explicit.
+1. **Repeat the platform and recovery checks** — qualify process cleanup, archived executables and checkpoint transfer on the same revision under [#412](https://github.com/EffortlessMetrics/shipper-swarm/issues/412), [#417](https://github.com/EffortlessMetrics/shipper-swarm/issues/417) and [#418](https://github.com/EffortlessMetrics/shipper-swarm/issues/418).
 2. **Qualify one accepted candidate** — #255 owns queue disposition, complete exact-source proof, and freeze; #370 supplies the existing broad Linux route. Do not count queued, cancelled, skipped, unavailable, or earlier-source results as current passes.
 3. **Complete the release-authority chain** — use [#475–#479](https://github.com/EffortlessMetrics/shipper/issues/475), including approved identity/date, observed auth posture under [#105](https://github.com/EffortlessMetrics/shipper/issues/105), exact-source rehearsal, explicit GO, publication, public verification, and backfill. Keep fallback explicit until the short-lived path is proved across the train.
 4. **Demonstrate actual use** — retain the thirteen-crate consumer run and a supported follow-up inspection/rerun under [swarm #251](https://github.com/EffortlessMetrics/shipper-swarm/issues/251). RIPR adoption follows its existing read-only, identity, parity, and cutover prerequisites; release availability alone does not complete adoption.
@@ -180,7 +203,7 @@ and consumer decision under #105, not a new tool checklist or implied gate.
 1. Add a second registry profile only after its documented and observed pacing, propagation, ambiguity, and auth semantics can be encoded and tested.
 2. Exercise bounded remediation against a deliberate non-production registry or equally strong harness before promoting live-registry automation.
 3. Tighten document-contract checks after the current status/link drift is repaired; do not make a known-broken projection blocking first.
-4. Deliver the bounded post-0.5 webhook lifecycle (#407) and supported embedding consumer (#408) under [#107](https://github.com/EffortlessMetrics/shipper/issues/107); improve notification replay or external adapters only after those contracts are stable.
+4. Keep the external consumer and best-effort delivery tests current under [#107](https://github.com/EffortlessMetrics/shipper/issues/107). Consider durable notification replay only with a consumer requirement and explicit duplicate-handling rules.
 
 ### Later — concrete consumers, not generic integration theatre
 

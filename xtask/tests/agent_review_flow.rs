@@ -247,3 +247,63 @@ fn contract_checks_are_crlf_portable() {
     let normalized = sample.replace("\r\n", "\n");
     assert!(normalized.starts_with("---\nname: review-pr\n"));
 }
+
+#[test]
+fn directed_review_retains_context_from_challenge_through_repair() {
+    let root = repository_root();
+    for (provider, entry) in [(".agents", "AGENTS.md"), (".claude", "CLAUDE.md")] {
+        let skill = |name: &str| read(&root, &format!("{provider}/skills/{name}/SKILL.md"));
+        assert!(read(&root, entry).contains("directed review"));
+        assert!(skill("finish-pr").contains("one active review thread"));
+        assert!(skill("final-challenge").contains("same reviewer"));
+        let review = skill("review-pr");
+        let prose = review.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(prose.contains("a vote cannot establish the result"));
+        assert!(prose.contains("cannot count as independent verification"));
+        assert_in_order(
+            &prose,
+            &[
+                "Directed review in one thread",
+                "Ask one question at a time",
+                "If the thread is lost",
+                "recheck affected answers",
+                "Decisive questions and evidence",
+                "return to the same reviewer",
+            ],
+            provider,
+        );
+        assert!(skill("verify-live-ci").contains("same thread"));
+        assert!(skill("merge-reconcile").contains("same thread"));
+    }
+}
+
+#[test]
+fn live_rules_and_local_authoring_evidence_have_separate_authority() {
+    let root = repository_root();
+    let guide = "docs/how-to/manage-changelog-fragments.md";
+    assert!(read(&root, guide).contains("## Why this is not CI"));
+    for provider in [".agents", ".claude"] {
+        for name in ["finish-pr", "verify-live-ci"] {
+            let path = format!("{provider}/skills/{name}/SKILL.md");
+            let text = read(&root, &path);
+            assert!(text.contains(&format!("../../../{guide}#why-this-is-not-ci")));
+            assert!(text.contains("NOT_EXECUTED"));
+        }
+        let path = format!("{provider}/skills/verify-live-ci/SKILL.md");
+        let text = read(&root, &path);
+        let verify = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(verify.contains("If execution is unknown, record that uncertainty."));
+        assert!(verify.contains("Neither creates a hosted gate."));
+        assert_in_order(
+            &verify,
+            &[
+                "Return `NOT_PROVEN` if the governing rules themselves are unknown",
+                "applicable required proof was never run",
+                "required result is unavailable",
+                "meaning cannot be established",
+                "known failure is `MERGE_BLOCKED`",
+            ],
+            &path,
+        );
+    }
+}

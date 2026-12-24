@@ -5,6 +5,8 @@ use std::time::Duration;
 
 #[path = "containment_evidence.rs"]
 mod containment_evidence;
+#[path = "containment_scope.rs"]
+mod containment_scope;
 
 #[derive(Clone, Copy, Debug)]
 enum Mode {

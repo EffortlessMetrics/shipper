@@ -5,6 +5,9 @@
 //! publishing by using the `plan`/`preflight` commands, fake cargo proxies,
 //! and mock registries.
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -484,7 +487,7 @@ mod state_directory {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
         let fake_cargo = fake_cargo_bin_path(&bin_dir);
 
         let custom_state_dir = td.path().join("my-custom-state");
@@ -558,7 +561,7 @@ mod state_directory {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
         let fake_cargo = fake_cargo_bin_path(&bin_dir);
 
         let state_dir = td.path().join("artifacts");
@@ -629,7 +632,7 @@ mod publish_execution {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
         let fake_cargo = fake_cargo_bin_path(&bin_dir);
 
         // version-check 404 (not yet published), then readiness 200 (visible)
@@ -701,7 +704,7 @@ mod publish_execution {
             new_path.push_str(path_sep());
             new_path.push_str(&old_path);
         }
-        let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let real_cargo = cargo_proxy::upstream();
         let fake_cargo = fake_cargo_bin_path(&bin_dir);
 
         // 3 crates × (version-check 404 + readiness 200) = 6 requests

@@ -3,7 +3,7 @@
 //! Absorbed from the former `shipper-events` crate's inline `tests` module.
 
 use super::*;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use shipper_types::{
     AuthEvidence, AuthEvidenceMode, ErrorClass, EventType, ExecutionResult, Finishability,
     ReadinessMethod,
@@ -13,13 +13,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
-fn fixed_time() -> DateTime<Utc> {
-    "2025-01-15T12:00:00Z".parse::<DateTime<Utc>>().unwrap()
+fn fixed_time() -> Timestamp {
+    "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap()
 }
 
 fn sample_event(package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PackageStarted {
             name: package.split('@').next().unwrap_or(package).to_string(),
             version: package.split('@').nth(1).unwrap_or("1.0.0").to_string(),
@@ -185,7 +185,7 @@ fn fixed_event(event_type: EventType, package: &str) -> PublishEvent {
 
 fn make_event(event_type: EventType, package: &str) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type,
         package: package.to_string(),
     }
@@ -469,7 +469,7 @@ fn roundtrip_preserves_timestamp_precision() {
     let td = tempdir().expect("tempdir");
     let path = td.path().join("events.jsonl");
 
-    let ts = Utc::now();
+    let ts = Timestamp::now();
     let event = PublishEvent {
         timestamp: ts,
         event_type: EventType::ExecutionStarted,
@@ -555,7 +555,7 @@ fn jsonl_uses_tagged_enum_format() {
 fn event_types_serialize_correctly() {
     let events = vec![
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PlanCreated {
                 plan_id: "plan-1".to_string(),
                 package_count: 3,
@@ -563,19 +563,19 @@ fn event_types_serialize_correctly() {
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ExecutionStarted,
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ExecutionFinished {
                 result: ExecutionResult::Success,
             },
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::AuthEvidenceRecorded {
                 evidence: AuthEvidence {
                     schema_version: "shipper.auth_evidence.v1".to_string(),
@@ -589,7 +589,7 @@ fn event_types_serialize_correctly() {
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageStarted {
                 name: "test".to_string(),
                 version: "1.0.0".to_string(),
@@ -597,7 +597,7 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageAttempted {
                 attempt: 1,
                 command: "cargo publish".to_string(),
@@ -606,7 +606,7 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageOutput {
                 stdout_tail: "some output".to_string(),
                 stderr_tail: "some error".to_string(),
@@ -614,12 +614,12 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackagePublished { duration_ms: 1000 },
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageFailed {
                 class: ErrorClass::Permanent,
                 message: "failed".to_string(),
@@ -627,21 +627,21 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PackageSkipped {
                 reason: "already published".to_string(),
             },
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessStarted {
                 method: ReadinessMethod::Api,
             },
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessPoll {
                 attempt: 1,
                 visible: false,
@@ -649,7 +649,7 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessComplete {
                 duration_ms: 5000,
                 attempts: 3,
@@ -657,19 +657,19 @@ fn event_types_serialize_correctly() {
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessTimeout {
                 max_wait_ms: 300000,
             },
             package: "test@1.0.0".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PreflightStarted,
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PreflightWorkspaceVerify {
                 status: crate::types::PreflightCheckStatus::Passed,
                 passed: true,
@@ -678,14 +678,14 @@ fn event_types_serialize_correctly() {
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PreflightNewCrateDetected {
                 crate_name: "newcrate".to_string(),
             },
             package: "all".to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PreflightComplete {
                 finishability: Finishability::Proven,
             },
@@ -1640,9 +1640,9 @@ fn roundtrip_readiness_poll_preserves_all_fields() {
 
 #[test]
 fn roundtrip_readiness_poll_scheduled_preserves_all_fields() {
-    let next_poll_at = DateTime::parse_from_rfc3339("2026-05-17T10:00:30Z")
-        .expect("timestamp")
-        .with_timezone(&Utc);
+    let next_poll_at = "2026-05-17T10:00:30Z"
+        .parse::<Timestamp>()
+        .expect("timestamp");
     let event = fixed_event(
         EventType::ReadinessPollScheduled {
             attempt: 8,
@@ -1669,9 +1669,9 @@ fn roundtrip_readiness_poll_scheduled_preserves_all_fields() {
 
 #[test]
 fn roundtrip_retry_scheduled_preserves_all_fields() {
-    let next_attempt_at = DateTime::parse_from_rfc3339("2026-05-17T10:01:00Z")
-        .expect("timestamp")
-        .with_timezone(&Utc);
+    let next_attempt_at = "2026-05-17T10:01:00Z"
+        .parse::<Timestamp>()
+        .expect("timestamp");
     let event = fixed_event(
         EventType::RetryScheduled {
             attempt: 2,
@@ -1707,9 +1707,9 @@ fn roundtrip_retry_scheduled_preserves_all_fields() {
 
 #[test]
 fn roundtrip_publish_waiting_and_rate_limit_preserve_fields() {
-    let until = DateTime::parse_from_rfc3339("2026-05-17T10:02:00Z")
-        .expect("timestamp")
-        .with_timezone(&Utc);
+    let until = "2026-05-17T10:02:00Z"
+        .parse::<Timestamp>()
+        .expect("timestamp");
     let waiting = fixed_event(
         EventType::PublishWaiting {
             reason: "retry backoff".to_string(),
@@ -2505,8 +2505,8 @@ fn append_order_preserves_original_timestamps_across_batches() {
             .enumerate()
             .map(|(index, second)| PublishEvent {
                 timestamp: fixed_time()
-                    + chrono::Duration::seconds(second)
-                    + chrono::Duration::nanoseconds(123_456_789),
+                    + jiff::SignedDuration::from_secs(second)
+                    + jiff::SignedDuration::from_nanos(123_456_789),
                 event_type: if index < 2 {
                     EventType::PackageAttempted {
                         attempt: 1,

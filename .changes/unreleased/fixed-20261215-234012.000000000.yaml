@@ -1,0 +1,6 @@
+kind: fixed
+body: Give resume engine failures a structured JSON diagnostic and matching human guidance. Distinguish a verified controlled stop from a conflict, an unknown outcome or a missing run.
+time: 2026-12-15T23:40:12Z
+custom:
+  Audience: Operators
+  Importance: Detailed

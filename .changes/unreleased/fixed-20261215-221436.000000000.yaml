@@ -1,0 +1,6 @@
+kind: fixed
+body: Report closed output streams after publication, resume or rehearsal without panicking. Check retained evidence and registry state after a reporting error. An upload can succeed before the output fails.
+time: 2026-12-15T22:14:36Z
+custom:
+  Audience: Operators
+  Importance: Detailed

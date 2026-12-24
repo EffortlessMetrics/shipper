@@ -15,11 +15,12 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::workflow_checks::{
-    job_level_if_expression, uncommented_workflow_text, workflow_job_blocks,
+    job_level_if_expression, uncommented_workflow_text, workflow_job_blocks, workflow_trigger_names,
 };
 
 const MANIFEST: &str = "policy/ci-trigger-labels.toml";
-const EXPECTED_SCHEMA: &str = "1.0";
+const CONTROLLER: &str = ".github/workflows/em-ci-routed-rust.yml";
+const EXPECTED_SCHEMA: &str = "2.0";
 const EXPECTED_POLICY: &str = "ci-trigger-labels";
 const EXPECTED_REPOSITORY: &str = "EffortlessMetrics/shipper-swarm";
 
@@ -48,19 +49,12 @@ struct LabelSpec {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct WorkflowBinding {
     workflow: String,
     job: String,
-    activation: ActivationMode,
-    accepted_pr_actions: Vec<String>,
+    activation: String,
     same_repository: bool,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum ActivationMode {
-    LabelEvent,
-    NextCodeEvent,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -301,50 +295,22 @@ fn validate_manifest(manifest: &LabelManifest) -> Result<()> {
                     binding.job
                 );
             }
-            if !binding.workflow.starts_with(".github/workflows/")
-                || !binding.workflow.ends_with(".yml")
-                || binding.job.trim().is_empty()
+            if binding.workflow != CONTROLLER
+                || binding.activation != "merge-group"
+                || !binding.same_repository
             {
                 bail!(
-                    "label {} binding must name a .github/workflows/*.yml file and job",
+                    "label {} requires same-repository merge-group activation",
                     spec.name
                 );
             }
-            if !binding.same_repository {
-                bail!(
-                    "label {} binding must remain same-repository-only",
-                    spec.name
-                );
-            }
-            let actual_actions = binding
-                .accepted_pr_actions
-                .iter()
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>();
-            if actual_actions.len() != binding.accepted_pr_actions.len() {
-                bail!("label {} binding contains duplicate PR actions", spec.name);
-            }
-            let allowed_actions = ["labeled", "opened", "reopened", "synchronize"]
-                .into_iter()
-                .collect::<BTreeSet<_>>();
-            if actual_actions.is_empty() || !actual_actions.is_subset(&allowed_actions) {
-                bail!("label {} binding has unsupported PR actions", spec.name);
-            }
-            match binding.activation {
-                ActivationMode::LabelEvent if !actual_actions.contains("labeled") => {
-                    bail!(
-                        "label {} label-event binding must accept labeled",
-                        spec.name
-                    );
-                }
-                ActivationMode::NextCodeEvent if actual_actions.contains("labeled") => {
-                    bail!(
-                        "label {} next-code-event binding must not accept labeled",
-                        spec.name
-                    );
-                }
-                _ => {}
-            }
+        }
+        let expected = match spec.name.as_str() {
+            "full-ci" => BTreeSet::from([(CONTROLLER, "coverage"), (CONTROLLER, "mutation")]),
+            name => BTreeSet::from([(CONTROLLER, name)]),
+        };
+        if binding_owners != expected {
+            bail!("label {} has unexpected queue jobs", spec.name);
         }
     }
     let actual = names.into_iter().collect::<Vec<_>>();
@@ -356,25 +322,45 @@ fn validate_manifest(manifest: &LabelManifest) -> Result<()> {
 }
 
 fn validate_workflow_contract(root: &Path, manifest: &LabelManifest) -> Result<()> {
-    let mut declared_predicates: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    let source = read(root, CONTROLLER)?;
+    validate_queue_bindings(&source, manifest)
+}
+
+fn validate_queue_bindings(source: &str, manifest: &LabelManifest) -> Result<()> {
+    let source = uncommented_workflow_text(source);
+    let triggers = BTreeSet::from(["merge_group".to_string(), "workflow_dispatch".to_string()]);
+    if workflow_trigger_names(&source) != triggers {
+        bail!("CI labels must be evaluated on the merge queue");
+    }
+    let jobs: BTreeMap<_, _> = workflow_job_blocks(&source).into_iter().collect();
+    let queue = jobs.get("queue").context("missing queue admission")?;
+    require_contains(
+        "queue",
+        queue,
+        "run: python3 -IB scripts/ci/queue_admission.py --group --plan",
+    )?;
+    require_contains("queue", queue, "labels: ${{ steps.verify.outputs.labels }}")?;
+
+    let mut declared: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for spec in &manifest.label {
         for binding in &spec.binding {
-            let source = read(root, &binding.workflow)?;
-            validate_workflow_binding(spec, binding, &source)?;
-            declared_predicates
-                .entry((&binding.workflow, &binding.job))
+            declared
+                .entry(binding.job.as_str())
                 .or_default()
                 .insert(&spec.name);
         }
     }
-    for ((workflow, job_name), declared) in declared_predicates {
-        let source = uncommented_workflow_text(&read(root, workflow)?);
-        let jobs = workflow_job_blocks(&source);
+    for (name, labels) in declared {
         let job = jobs
-            .iter()
-            .find_map(|(name, block)| (name == job_name).then_some(block))
-            .with_context(|| format!("{workflow} is missing configured job {job_name}"))?;
-        validate_declared_label_predicates(workflow, job_name, job, &declared)?;
+            .get(name)
+            .with_context(|| format!("missing queue job {name}"))?;
+        validate_declared_label_predicates(CONTROLLER, name, job, &labels)?;
+        require_contains(name, job, "\n    needs: queue\n")?;
+        require_contains(
+            name,
+            job,
+            &format!("\n    uses: ./.github/workflows/{name}.yml\n"),
+        )?;
     }
     Ok(())
 }
@@ -387,117 +373,44 @@ fn validate_declared_label_predicates(
 ) -> Result<()> {
     let expression = job_level_if_expression(job)
         .with_context(|| format!("{workflow} job {job_name} is missing a job-level if guard"))?;
+    let mut conditions = Vec::new();
+    if job_name == "coverage" {
+        conditions
+            .push("contains(fromJSON(needs.queue.outputs.lanes || '[]'), 'coverage')".to_string());
+    }
+    for name in [job_name, "full-ci"] {
+        conditions.push(format!(
+            "contains(fromJSON(needs.queue.outputs.labels || '[]'), '{name}')"
+        ));
+    }
+    let expected = format!(
+        "github.event_name == 'merge_group' && ( {} )",
+        conditions.join(" || ")
+    );
     let observed = label_predicates(&expression)?;
     if observed != *declared {
         bail!(
             "{workflow} job {job_name} label predicates {observed:?} do not match declared bindings {declared:?}"
         );
     }
+    if expression
+        .split_whitespace()
+        .ne(expected.split_whitespace())
+    {
+        bail!("{workflow} job {job_name} must consume only the verified queue selection");
+    }
     Ok(())
 }
 
 fn label_predicates(job: &str) -> Result<BTreeSet<&str>> {
     let pattern = Regex::new(
-        r#"contains\(\s*github\.event\.pull_request\.labels\.\*\.name\s*,\s*['\"]([^'\"]+)['\"]\s*\)"#,
+        r#"contains\(fromJSON\(needs\.queue\.outputs\.labels \|\| '\[\]'\), '([^']+)'\)"#,
     )
     .context("compiling workflow label predicate parser")?;
     Ok(pattern
         .captures_iter(job)
         .filter_map(|capture| capture.get(1).map(|value| value.as_str()))
         .collect())
-}
-
-fn validate_workflow_binding(
-    spec: &LabelSpec,
-    binding: &WorkflowBinding,
-    source: &str,
-) -> Result<()> {
-    let uncommented = uncommented_workflow_text(source);
-    let jobs = workflow_job_blocks(&uncommented);
-    let job = jobs
-        .iter()
-        .find_map(|(name, block)| (name == &binding.job).then_some(block))
-        .with_context(|| {
-            format!(
-                "{} is missing configured job {} for label {}",
-                binding.workflow, binding.job, spec.name
-            )
-        })?;
-    let expression = job_level_if_expression(job).with_context(|| {
-        format!(
-            "{} job {} is missing a job-level if guard",
-            binding.workflow, binding.job
-        )
-    })?;
-    require_contains(
-        &format!("{} job {}", binding.workflow, binding.job),
-        &expression,
-        &format!(
-            "contains(github.event.pull_request.labels.*.name, '{}')",
-            spec.name
-        ),
-    )?;
-    require_contains(
-        &format!("{} job {}", binding.workflow, binding.job),
-        &expression,
-        "github.event.pull_request.head.repo.full_name == github.repository",
-    )?;
-    let workflow_actions = pull_request_actions(&uncommented)?;
-    let expected_actions = binding
-        .accepted_pr_actions
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    if workflow_actions != expected_actions {
-        bail!(
-            "{} pull_request actions {:?} do not match label {} binding {:?}",
-            binding.workflow,
-            workflow_actions,
-            spec.name,
-            expected_actions
-        );
-    }
-    Ok(())
-}
-
-fn pull_request_actions(source: &str) -> Result<BTreeSet<&str>> {
-    let mut in_on = false;
-    let mut on_indent = 0usize;
-    let mut in_pull_request = false;
-    let mut pull_request_indent = 0usize;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        let indent = line.len() - line.trim_start().len();
-        if !in_on && indent == 0 && trimmed == "on:" {
-            in_on = true;
-            on_indent = indent;
-            continue;
-        }
-        if in_on && !trimmed.is_empty() && indent <= on_indent {
-            break;
-        }
-        if in_on && !in_pull_request && indent == on_indent + 2 && trimmed == "pull_request:" {
-            in_pull_request = true;
-            pull_request_indent = indent;
-            continue;
-        }
-        if in_pull_request && !trimmed.is_empty() && indent <= pull_request_indent {
-            break;
-        }
-        if in_pull_request && let Some(value) = trimmed.strip_prefix("types:") {
-            let actions = value
-                .trim()
-                .strip_prefix('[')
-                .and_then(|value| value.strip_suffix(']'))
-                .context("pull_request types must use an inline action list")?
-                .split(',')
-                .map(str::trim)
-                .filter(|action| !action.is_empty())
-                .collect::<BTreeSet<_>>();
-            return Ok(actions);
-        }
-    }
-    bail!("workflow is missing pull_request types")
 }
 
 fn read(root: &Path, relative: &str) -> Result<String> {
@@ -705,30 +618,17 @@ mod tests {
 
     fn coverage_binding() -> WorkflowBinding {
         WorkflowBinding {
-            workflow: ".github/workflows/coverage.yml".to_string(),
+            workflow: CONTROLLER.to_string(),
             job: "coverage".to_string(),
-            activation: ActivationMode::NextCodeEvent,
-            accepted_pr_actions: vec![
-                "opened".to_string(),
-                "reopened".to_string(),
-                "synchronize".to_string(),
-            ],
+            activation: "merge-group".to_string(),
             same_repository: true,
         }
     }
 
     fn mutation_binding() -> WorkflowBinding {
         WorkflowBinding {
-            workflow: ".github/workflows/mutation.yml".to_string(),
-            job: "mutants-pr".to_string(),
-            activation: ActivationMode::LabelEvent,
-            accepted_pr_actions: vec![
-                "opened".to_string(),
-                "reopened".to_string(),
-                "synchronize".to_string(),
-                "labeled".to_string(),
-            ],
-            same_repository: true,
+            job: "mutation".to_string(),
+            ..coverage_binding()
         }
     }
 
@@ -752,11 +652,17 @@ mod tests {
         assert!(error.to_string().contains("unsupported"), "{error:#}");
 
         let mut expanded = valid_manifest();
-        expanded.label[0].binding[0]
-            .accepted_pr_actions
-            .push("labeled".to_string());
-        let error = validate_manifest(&expanded).expect_err("expanded action set must fail");
-        assert!(error.to_string().contains("next-code-event"), "{error:#}");
+        expanded.label[0].binding[0].activation = "label-event".to_string();
+        let error = validate_manifest(&expanded).expect_err("direct label event must fail");
+        assert!(error.to_string().contains("merge-group"), "{error:#}");
+
+        let mut fork = valid_manifest();
+        fork.label[0].binding[0].same_repository = false;
+        validate_manifest(&fork).expect_err("fork activation must fail");
+
+        let mut lost = valid_manifest();
+        lost.label[1].binding.remove(0);
+        validate_manifest(&lost).expect_err("full-ci must retain both jobs");
 
         let mut owner_drift = valid_manifest();
         owner_drift.label[0].owner = "tests".to_string();
@@ -769,81 +675,52 @@ mod tests {
     }
 
     #[test]
-    fn workflow_binding_rejects_comment_spoof_wrong_job_actions_and_missing_guard() {
-        let coverage = spec("coverage", "0e8a16", vec![coverage_binding()]);
-        let binding = &coverage.binding[0];
-        let valid = "on:\n  pull_request:\n    types: [opened, reopened, synchronize]\njobs:\n  coverage:\n    if: github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'coverage')\n    runs-on: ubuntu-latest\n";
-        validate_workflow_binding(&coverage, binding, valid).expect("valid binding");
+    fn source_owned_labels_match_the_queue_workflow() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let manifest = load_and_validate(root).expect("checked-in label manifest");
+        validate_workflow_contract(root, &manifest).expect("queue label bindings");
+    }
 
-        let comment_spoof = valid.replace(
-            "contains(github.event.pull_request.labels.*.name, 'coverage')",
-            "true # contains(github.event.pull_request.labels.*.name, 'coverage')",
-        );
-        let error = validate_workflow_binding(&coverage, binding, &comment_spoof)
-            .expect_err("comment-only predicate must fail");
-        assert!(error.to_string().contains("missing"), "{error:#}");
-
-        let wrong_job = valid.replace(
-            "jobs:\n  coverage:",
-            "jobs:\n  decoy:\n    if: github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'coverage')\n    runs-on: ubuntu-latest\n  coverage:",
-        ).replace(
-            "  coverage:\n    if: github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'coverage')",
-            "  coverage:\n    if: true",
-        );
-        let error = validate_workflow_binding(&coverage, binding, &wrong_job)
-            .expect_err("predicate in another job must fail");
-        assert!(error.to_string().contains("job coverage"), "{error:#}");
-
-        let missing_guard = valid.replace(
-            "github.event.pull_request.head.repo.full_name == github.repository && ",
-            "",
-        );
-        let error = validate_workflow_binding(&coverage, binding, &missing_guard)
-            .expect_err("missing same-repository guard must fail");
-        assert!(error.to_string().contains("missing"), "{error:#}");
-
-        let labeled = valid.replace(
-            "types: [opened, reopened, synchronize]",
-            "types: [opened, reopened, synchronize, labeled]",
-        );
-        let error = validate_workflow_binding(&coverage, binding, &labeled)
-            .expect_err("coverage labeled trigger must fail");
-        assert!(error.to_string().contains("actions"), "{error:#}");
-
-        let run_step_decoy = valid.replace(
-            "if: github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'coverage')\n    runs-on:",
-            "if: github.event.pull_request.head.repo.full_name == github.repository\n    steps:\n      - run: echo \"contains(github.event.pull_request.labels.*.name, 'coverage')\"\n    runs-on:",
-        );
-        let error = validate_workflow_binding(&coverage, binding, &run_step_decoy)
-            .expect_err("run-step label text must not satisfy the job guard");
-        assert!(error.to_string().contains("job coverage"), "{error:#}");
-
-        let decoy_mapping = valid.replacen(
-            "on:\n  pull_request:\n    types: [opened, reopened, synchronize]",
-            "decoy:\n  pull_request:\n    types: [opened, reopened, synchronize]\non:\n  pull_request:\n    types: [opened, reopened, synchronize, labeled]",
-            1,
-        );
-        let error = validate_workflow_binding(&coverage, binding, &decoy_mapping)
-            .expect_err("decoy mapping must not supply pull_request actions");
-        assert!(error.to_string().contains("actions"), "{error:#}");
-
-        let undeclared = valid.replace(
-            "contains(github.event.pull_request.labels.*.name, 'coverage')",
-            "contains(github.event.pull_request.labels.*.name, 'coverage') || contains(github.event.pull_request.labels.*.name, 'surprise')",
-        );
-        let uncommented = uncommented_workflow_text(&undeclared);
-        let job = workflow_job_blocks(&uncommented)
-            .into_iter()
-            .find_map(|(name, block)| (name == "coverage").then_some(block))
-            .expect("coverage job");
-        let error = validate_declared_label_predicates(
-            ".github/workflows/coverage.yml",
-            "coverage",
-            &job,
-            &BTreeSet::from(["coverage"]),
-        )
-        .expect_err("undeclared label predicate must fail");
-        assert!(error.to_string().contains("surprise"), "{error:#}");
+    #[test]
+    fn queue_bindings_reject_spoofed_predicates_and_unverified_routes() {
+        let valid = include_str!("../../.github/workflows/em-ci-routed-rust.yml");
+        let manifest = valid_manifest();
+        validate_queue_bindings(valid, &manifest).expect("live controller");
+        let label = "contains(fromJSON(needs.queue.outputs.labels || '[]'), 'coverage')";
+        let comment = format!("true # {label}");
+        let step = format!("true\n    steps:\n      - run: echo \"{label}\"");
+        for (from, to) in [
+            ("  merge_group:", "  pull_request:"),
+            ("  merge_group:", "  merge_group:\n  pull_request:"),
+            ("  coverage:\n", "  decoy:\n"),
+            (
+                "  mutation:\n    needs: queue",
+                "  mutation:\n    needs: other",
+            ),
+            (
+                "uses: ./.github/workflows/mutation.yml",
+                "uses: ./.github/workflows/ci.yml",
+            ),
+            ("--group --plan", "--group"),
+            (
+                "labels: ${{ steps.verify.outputs.labels }}",
+                "labels: forged",
+            ),
+            (label, comment.as_str()),
+            (label, step.as_str()),
+            (
+                label,
+                "contains(fromJSON(needs.queue.outputs.labels || '[]'), 'surprise')",
+            ),
+            (label, "true"),
+        ] {
+            let changed = valid.replacen(from, to, 1);
+            assert_ne!(changed, valid, "fixture must reach {from}");
+            assert!(
+                validate_queue_bindings(&changed, &manifest).is_err(),
+                "accepted {to}"
+            );
+        }
     }
 
     #[test]

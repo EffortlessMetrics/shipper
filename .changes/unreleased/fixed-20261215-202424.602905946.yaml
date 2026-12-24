@@ -1,0 +1,6 @@
+kind: fixed
+body: Honor enabled = false in older webhook settings. This clears the file URL before CLI overrides, so an explicit --webhook-url can still enable delivery. Use an empty URL to disable notifications across versions.
+time: 2026-12-15T20:24:24.602905946-05:00
+custom:
+    Audience: Mixed
+    Importance: Detailed

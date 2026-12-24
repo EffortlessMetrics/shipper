@@ -109,7 +109,7 @@ fn run_clean_later_registry_hold_preserves_all_selected_evidence() {
                 let hold = "cleanup could not be confirmed";
                 if event_only {
                     let event = PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "held@0.1.0".into(),
                         event_type: EventType::PackageCleanupIncomplete {
                             message: hold.into(),
@@ -121,7 +121,7 @@ fn run_clean_later_registry_hold_preserves_all_selected_evidence() {
                     )
                     .unwrap();
                 } else {
-                    let now = Utc::now();
+                    let now = Timestamp::now();
                     let state = ExecutionState {
                         state_version: "shipper.state.v1".into(),
                         plan_id: "retained-cleanup-plan".into(),
@@ -305,8 +305,10 @@ fn clean_refuses_held_ownership_even_with_force_or_missing_metadata() {
             } else {
                 let mut record: serde_json::Value =
                     serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
-                record["acquired_at"] =
-                    serde_json::to_value(Utc::now() - chrono::Duration::days(365)).unwrap();
+                record["acquired_at"] = serde_json::to_value(
+                    Timestamp::now() - std::time::Duration::from_hours(24 * 365),
+                )
+                .unwrap();
                 let bytes = serde_json::to_vec(&record).unwrap();
                 fs::write(&lock_path, &bytes).unwrap();
                 retained.push((lock_path.clone(), bytes));
@@ -367,7 +369,7 @@ fn clean_preserves_cleanup_incomplete_hold_even_with_force_or_corrupt_projection
                 let state_path = state_dir.join("state.json");
                 let event_path = state_dir.join("events.jsonl");
                 if source == "state_corrupt_events" {
-                    let now = Utc::now();
+                    let now = Timestamp::now();
                     let state = ExecutionState {
                         state_version: "shipper.state.v1".into(),
                         plan_id: "retained-cleanup-plan".into(),
@@ -394,7 +396,7 @@ fn clean_preserves_cleanup_incomplete_hold_even_with_force_or_corrupt_projection
                         fs::remove_file(&state_path).unwrap();
                     }
                     let event = PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         package: "demo@0.1.0".into(),
                         event_type: EventType::PackageCleanupIncomplete {
                             message: "cleanup could not be confirmed".into(),
@@ -443,11 +445,50 @@ fn clean_force_preserves_positively_live_legacy_holder_and_artifacts() {
         serde_json::from_slice(&fs::read(&lock_path).unwrap()).unwrap();
     owner.release().unwrap();
     record.as_object_mut().unwrap().remove("ownership");
-    record["acquired_at"] = serde_json::to_value(Utc::now() - chrono::Duration::days(365)).unwrap();
+    record["acquired_at"] =
+        serde_json::to_value(Timestamp::now() - std::time::Duration::from_hours(24 * 365)).unwrap();
     let bytes = serde_json::to_vec_pretty(&record).unwrap();
     fs::write(&lock_path, &bytes).unwrap();
     retained.push((lock_path, bytes));
     let error = clean_single_dir(&state_dir, directory.path(), false, true).unwrap_err();
     assert!(format!("{error:#}").contains("LiveLegacy"));
     assert_preserved(&retained);
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn clean_refuses_linked_journal_before_deleting_any_selected_evidence() {
+    for dangling in [false, true] {
+        for force in [false, true] {
+            let workspace = tempdir().unwrap();
+            let base = workspace.path().join(".shipper");
+            let (_, mut retained) = multi_directory_artifacts(&base);
+            let selected = base.join("omega");
+            let journal = selected.join("events.jsonl");
+            let state = selected.join("state.json");
+            fs::remove_file(&journal).unwrap();
+            fs::remove_file(&state).unwrap();
+            retained.retain(|(p, _)| p != &journal && p != &state);
+            let target = workspace.path().join("linked-events");
+            if !dangling {
+                let hold = PublishEvent {
+                    timestamp: Timestamp::now(),
+                    package: "demo@0.1.0".into(),
+                    event_type: EventType::PackageCleanupIncomplete {
+                        message: "cleanup could not be confirmed".into(),
+                    },
+                };
+                let contents = format!("{}\n", serde_json::to_string(&hold).unwrap()).into_bytes();
+                fs::write(&target, &contents).unwrap();
+                retained.push((target.clone(), contents));
+            }
+            std::os::unix::fs::symlink(&target, &journal).unwrap();
+            let error = run_clean(&base, workspace.path(), false, force, "json").unwrap_err();
+            assert!(format!("{error:#}").contains("events.jsonl"), "{error:#}");
+            assert_eq!(fs::read_link(&journal).unwrap(), target);
+            assert_eq!(target.exists(), !dangling);
+            assert_run_clean_preserved(&retained);
+        }
+    }
 }

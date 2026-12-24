@@ -5,13 +5,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::engine::test_http::{Webhooks, spawn_registry_server};
-use chrono::Utc;
+use jiff::Timestamp;
 use serial_test::serial;
 use tempfile::tempdir;
 
 use super::policy::policy_effects;
 use super::publish::{emit_retry_backoff, publish_package, run_publish_level};
-use super::run_publish_parallel_inner as run_publish_parallel;
 use super::scheduler::inject_worker_join_failure;
 use super::*;
 use crate::plan::PlannedWorkspace;
@@ -24,6 +23,28 @@ use shipper_types::{
     PackageReceipt, PackageState, PlannedPackage, PublishEvent, PublishLevel, ReadinessConfig,
     Registry, ReleasePlan, RuntimeOptions,
 };
+
+// These direct scheduler fixtures provide neither an invocation owner nor
+// a notifier. Tests with configured webhooks use the owned entry point.
+fn run_publish_parallel(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state: &mut ExecutionState,
+    state_dir: &Path,
+    reg: &RegistryClient,
+    reporter: &mut dyn Reporter,
+) -> Result<Vec<PackageReceipt>> {
+    assert!(opts.webhook.url.is_empty());
+    super::run_publish_parallel_inner(
+        ws,
+        opts,
+        state,
+        state_dir,
+        Some(reg),
+        reporter,
+        &Default::default(),
+    )
+}
 
 fn error_class_rank(error_class: &Option<ErrorClass>) -> u8 {
     match error_class {
@@ -176,7 +197,7 @@ fn emit_retry_backoff_does_not_block_other_reporter_calls_during_sleep() {
             1,
             3,
             delay,
-            chrono::Utc::now() + chrono::Duration::milliseconds(250),
+            jiff::Timestamp::now() + jiff::SignedDuration::from_millis(250),
             ErrorClass::Retryable,
             "rate limited",
         )
@@ -317,7 +338,7 @@ fn planned_workspace(workspace_root: &Path, api_base: String) -> PlannedWorkspac
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-parallel".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: api_base.clone(),
@@ -398,15 +419,15 @@ fn init_state_for_package(
             version: pkg_version.to_string(),
             attempts: 0,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: plan_id.to_string(),
         registry: registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }
@@ -418,7 +439,7 @@ fn planned_workspace_with_dependency(workspace_root: &Path, api_base: String) ->
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-multi-level".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: api_base.clone(),
@@ -454,7 +475,7 @@ fn init_state_for_workspace(plan: &PlannedWorkspace) -> ExecutionState {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -463,8 +484,8 @@ fn init_state_for_workspace(plan: &PlannedWorkspace) -> ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: plan.plan.plan_id.clone(),
         registry: plan.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }
@@ -529,7 +550,7 @@ fn test_publish_package_skips_already_published() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -593,7 +614,7 @@ fn test_publish_package_publishes_successfully() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -660,7 +681,7 @@ fn test_publish_package_handles_permanent_failure() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -736,7 +757,7 @@ fn test_publish_package_retries_on_transient() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -780,7 +801,7 @@ fn test_run_publish_level_processes_packages() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-level".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -817,7 +838,7 @@ fn test_run_publish_level_processes_packages() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -825,8 +846,8 @@ fn test_run_publish_level_processes_packages() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }));
@@ -848,7 +869,7 @@ fn test_run_publish_level_processes_packages() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -873,8 +894,8 @@ fn test_update_state_locked_sets_state() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "plan-test".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::from([(
             "demo@0.1.0".to_string(),
@@ -883,7 +904,7 @@ fn test_update_state_locked_sets_state() {
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         )]),
     };
@@ -1048,7 +1069,7 @@ fn test_run_publish_parallel_multiple_levels() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-multi-level".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -1086,7 +1107,7 @@ fn test_run_publish_parallel_multiple_levels() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -1094,8 +1115,8 @@ fn test_run_publish_parallel_multiple_levels() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -1198,10 +1219,11 @@ fn test_run_publish_mode_parity_for_multi_level_plan() {
                 &opts_seq,
                 &mut state_seq,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1348,10 +1370,11 @@ fn test_run_publish_mode_retry_parity_for_multi_level_plan() {
                 &opts_seq,
                 &mut state_seq,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1501,10 +1524,11 @@ fn test_run_publish_mode_parity_from_uploaded_checkpoint() {
                 &opts_seq,
                 &mut state_seq,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1629,10 +1653,11 @@ fn test_run_publish_mode_parity_from_pending_checkpoint_with_previous_attempt() 
                 &opts_seq,
                 &mut state_seq,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1761,10 +1786,11 @@ fn test_run_publish_mode_parity_from_ambiguous_checkpoint() {
                 &opts_seq,
                 &mut state_seq,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &Default::default(),
             )
             .expect("sequential publish");
 
@@ -1851,15 +1877,15 @@ fn test_publish_package_handles_uploaded_resume() {
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Uploaded,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     let st = Arc::new(Mutex::new(ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }));
@@ -1875,7 +1901,7 @@ fn test_publish_package_handles_uploaded_resume() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -1949,7 +1975,7 @@ fn test_publish_package_records_attempt_evidence() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -2026,7 +2052,7 @@ fn test_run_publish_level_respects_max_concurrent() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-concurrent".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -2053,7 +2079,7 @@ fn test_run_publish_level_respects_max_concurrent() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2061,8 +2087,8 @@ fn test_run_publish_level_respects_max_concurrent() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -2081,7 +2107,7 @@ fn test_run_publish_level_respects_max_concurrent() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -2150,7 +2176,7 @@ fn test_levels_execute_in_dependency_order() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-ordering".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -2203,7 +2229,7 @@ fn test_levels_execute_in_dependency_order() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2211,8 +2237,8 @@ fn test_levels_execute_in_dependency_order() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -2273,7 +2299,7 @@ fn test_failed_level_stops_subsequent_levels() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-error-prop".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -2312,7 +2338,7 @@ fn test_failed_level_stops_subsequent_levels() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2320,8 +2346,8 @@ fn test_failed_level_stops_subsequent_levels() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -2407,7 +2433,7 @@ fn test_partial_success_within_level() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-partial".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -2433,7 +2459,7 @@ fn test_partial_success_within_level() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2441,8 +2467,8 @@ fn test_partial_success_within_level() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -2467,7 +2493,7 @@ fn test_partial_success_within_level() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -2555,7 +2581,7 @@ fn test_partial_multi_package_failure_mode_parity() {
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-partial-parity".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     api_base: server.base_url.clone(),
@@ -2583,7 +2609,7 @@ fn test_partial_multi_package_failure_mode_parity() {
                     version: package.version.clone(),
                     attempts: 0,
                     state: PackageState::Pending,
-                    last_updated_at: Utc::now(),
+                    last_updated_at: Timestamp::now(),
                 },
             );
         }
@@ -2591,8 +2617,8 @@ fn test_partial_multi_package_failure_mode_parity() {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: state_packages,
         };
@@ -2620,10 +2646,11 @@ fn test_partial_multi_package_failure_mode_parity() {
                         &opts,
                         &mut state,
                         &state_dir,
-                        &reg,
+                        Some(&reg),
                         &mut event_log,
                         &events_path,
                         &mut reporter,
+                        &Default::default(),
                     )
                 }
             },
@@ -2869,16 +2896,22 @@ fn test_webhook_failure_is_non_blocking_and_mode_parity_holds() {
         "SHIPPER_CARGO_BIN",
         Some(fake_cargo_path(&bin).to_str().expect("utf8")),
         || {
-            crate::engine::publish::notify_publish_started(&ws_seq, &opts_seq, false);
+            let notifications = crate::engine::notifications::Run::start(
+                &opts_seq.webhook,
+                &ws_seq.plan.plan_id,
+                &state_dir_seq,
+            );
+            crate::engine::publish::notify_publish_started(&ws_seq, &notifications.sender);
             let seq_receipts = crate::engine::execute_package::run_sequential_scheduler(
                 &ws_seq,
                 &opts_seq,
                 &mut seq_state,
                 &state_dir_seq,
-                &reg_seq,
+                Some(&reg_seq),
                 &mut seq_event_log,
                 &seq_events_path,
                 &mut seq_reporter,
+                &notifications.sender,
             )
             .expect("sequential publish");
 
@@ -3040,7 +3073,7 @@ fn test_resume_from_skips_earlier_levels() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-resume".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -3079,7 +3112,7 @@ fn test_resume_from_skips_earlier_levels() {
             version: "1.0.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     packages.insert(
@@ -3089,15 +3122,15 @@ fn test_resume_from_skips_earlier_levels() {
             version: "2.0.0".to_string(),
             attempts: 0,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     let mut st = ExecutionState {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -3174,7 +3207,7 @@ fn test_resume_from_skip_mode_parity_preserves_durable_evidence() {
             plan: ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-resume-parity".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry {
                     name: "crates-io".to_string(),
                     api_base: server.base_url.clone(),
@@ -3213,7 +3246,7 @@ fn test_resume_from_skip_mode_parity_preserves_durable_evidence() {
                 version: "1.0.0".to_string(),
                 attempts: 2,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         packages.insert(
@@ -3223,25 +3256,24 @@ fn test_resume_from_skip_mode_parity_preserves_durable_evidence() {
                 version: "2.0.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let mut state = ExecutionState {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: ws.plan.plan_id.clone(),
             registry: ws.plan.registry.clone(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: vec![],
             packages,
         };
-        let prior_attempt_started_at = chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:00Z")
-            .expect("prior attempt start timestamp")
-            .with_timezone(&Utc);
-        let prior_attempt_finished_at =
-            chrono::DateTime::parse_from_rfc3339("2020-01-01T00:00:01Z")
-                .expect("prior attempt finish timestamp")
-                .with_timezone(&Utc);
+        let prior_attempt_started_at = "2020-01-01T00:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .expect("prior attempt start timestamp");
+        let prior_attempt_finished_at = "2020-01-01T00:00:01Z"
+            .parse::<jiff::Timestamp>()
+            .expect("prior attempt finish timestamp");
         state.attempt_history.push(AttemptDetail {
             package: "base".to_string(),
             version: "1.0.0".to_string(),
@@ -3289,10 +3321,11 @@ fn test_resume_from_skip_mode_parity_preserves_durable_evidence() {
                         &opts,
                         &mut state,
                         &state_dir,
-                        &reg,
+                        Some(&reg),
                         &mut event_log,
                         &events_path,
                         &mut reporter,
+                        &Default::default(),
                     )
                 }
             },
@@ -3498,7 +3531,7 @@ fn test_all_packages_already_published() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-all-published".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -3545,7 +3578,7 @@ fn test_all_packages_already_published() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -3553,8 +3586,8 @@ fn test_all_packages_already_published() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -3643,7 +3676,7 @@ fn test_max_concurrency_one_serializes_execution() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-serial".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -3669,7 +3702,7 @@ fn test_max_concurrency_one_serializes_execution() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -3677,8 +3710,8 @@ fn test_max_concurrency_one_serializes_execution() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -3697,7 +3730,7 @@ fn test_max_concurrency_one_serializes_execution() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -3788,8 +3821,8 @@ fn test_execution_result_all_skipped_is_success() {
             state: PackageState::Skipped {
                 reason: "already published".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 0,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -3806,8 +3839,8 @@ fn test_execution_result_all_skipped_is_success() {
             state: PackageState::Skipped {
                 reason: "already published".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 0,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -3979,9 +4012,7 @@ mod snapshot_tests {
         let plan = ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-snap-chain".to_string(),
-            created_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: "https://crates.io".to_string(),
@@ -4032,9 +4063,7 @@ mod snapshot_tests {
         let plan = ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-snap-diamond".to_string(),
-            created_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: "https://crates.io".to_string(),
@@ -4091,9 +4120,7 @@ mod snapshot_tests {
         let plan = ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-snap-fan-out".to_string(),
-            created_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: "https://crates.io".to_string(),
@@ -4164,9 +4191,7 @@ mod snapshot_tests {
         let plan = ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-snap-forest".to_string(),
-            created_at: chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z")
-                .unwrap()
-                .with_timezone(&chrono::Utc),
+            created_at: "2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: "https://crates.io".to_string(),
@@ -4271,7 +4296,7 @@ fn test_levels_are_sequentially_numbered() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-level-order".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages: vec![
             PlannedPackage {
@@ -4323,7 +4348,7 @@ fn test_level_ordering_dependencies_precede_dependents() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-dep-order".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages: vec![
             PlannedPackage {
@@ -4390,7 +4415,7 @@ fn test_all_packages_same_level_no_deps() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-flat".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages: vec![
             PlannedPackage {
@@ -4432,7 +4457,7 @@ fn test_linear_chain_produces_n_levels() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-chain".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages: vec![
             PlannedPackage {
@@ -4509,7 +4534,7 @@ fn test_error_in_first_level_prevents_all_subsequent() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-halt-chain".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -4557,7 +4582,7 @@ fn test_error_in_first_level_prevents_all_subsequent() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -4565,8 +4590,8 @@ fn test_error_in_first_level_prevents_all_subsequent() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -4640,7 +4665,7 @@ fn test_error_in_second_level_preserves_first_level_success_state() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-halt-second-level".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -4680,7 +4705,7 @@ fn test_error_in_second_level_preserves_first_level_success_state() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -4688,8 +4713,8 @@ fn test_error_in_second_level_preserves_first_level_success_state() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -4755,7 +4780,7 @@ fn test_error_in_level_replays_buffered_messages_to_host() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-halt-level-message".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -4852,7 +4877,7 @@ fn test_error_in_level_replays_retryable_messages_to_host() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-halt-level-retry-message".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -4953,7 +4978,7 @@ fn test_empty_plan_produces_no_receipts() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-empty".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -4972,8 +4997,8 @@ fn test_empty_plan_produces_no_receipts() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -5011,7 +5036,7 @@ fn test_all_independent_packages_single_level() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-all-independent".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages,
         dependencies: BTreeMap::new(),
@@ -5049,7 +5074,7 @@ fn test_wide_fan_out_two_levels() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-fan-out".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages,
         dependencies: deps,
@@ -5084,7 +5109,7 @@ fn test_deep_chain_produces_n_levels() {
     let plan = ReleasePlan {
         plan_version: "1".to_string(),
         plan_id: "plan-deep-chain".to_string(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         registry: Registry::crates_io(),
         packages,
         dependencies: deps,
@@ -5142,7 +5167,7 @@ fn test_max_concurrent_exceeds_package_count() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-over-concurrent".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -5168,7 +5193,7 @@ fn test_max_concurrent_exceeds_package_count() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -5176,8 +5201,8 @@ fn test_max_concurrent_exceeds_package_count() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -5196,7 +5221,7 @@ fn test_max_concurrent_exceeds_package_count() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -5256,7 +5281,7 @@ fn test_independent_failures_both_reported() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-dual-fail".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -5282,7 +5307,7 @@ fn test_independent_failures_both_reported() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -5290,8 +5315,8 @@ fn test_independent_failures_both_reported() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -5316,7 +5341,7 @@ fn test_independent_failures_both_reported() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -5372,7 +5397,7 @@ fn test_concurrent_state_updates_consistent() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-concurrent-state".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -5398,7 +5423,7 @@ fn test_concurrent_state_updates_consistent() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -5406,8 +5431,8 @@ fn test_concurrent_state_updates_consistent() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     }));
@@ -5426,7 +5451,7 @@ fn test_concurrent_state_updates_consistent() {
                 &level,
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -5485,8 +5510,8 @@ fn test_execution_result_mixed_published_and_skipped_is_success() {
             version: "1.0.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 100,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -5503,8 +5528,8 @@ fn test_execution_result_mixed_published_and_skipped_is_success() {
             state: PackageState::Skipped {
                 reason: "already published".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 0,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -5519,8 +5544,8 @@ fn test_execution_result_mixed_published_and_skipped_is_success() {
             version: "1.0.0".to_string(),
             attempts: 1,
             state: PackageState::Uploaded,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 50,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -5556,8 +5581,8 @@ fn test_execution_result_partial_failure() {
             version: "1.0.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 100,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -5575,8 +5600,8 @@ fn test_execution_result_partial_failure() {
                 class: ErrorClass::Permanent,
                 message: "denied".into(),
             },
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 200,
             evidence: PackageEvidence {
                 attempts: vec![],
@@ -5617,8 +5642,8 @@ fn test_execution_result_complete_failure() {
             class: ErrorClass::Permanent,
             message: "denied".into(),
         },
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         duration_ms: 300,
         evidence: PackageEvidence {
             attempts: vec![],
@@ -5680,7 +5705,7 @@ fn test_level_message_includes_max_concurrent() {
         plan: ReleasePlan {
             plan_version: "1".to_string(),
             plan_id: "plan-msg-test".to_string(),
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             registry: Registry {
                 name: "crates-io".to_string(),
                 api_base: server.base_url.clone(),
@@ -5706,7 +5731,7 @@ fn test_level_message_includes_max_concurrent() {
                 version: p.version.clone(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -5714,8 +5739,8 @@ fn test_level_message_includes_max_concurrent() {
         state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: ws.plan.plan_id.clone(),
         registry: ws.plan.registry.clone(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: state_packages,
     };
@@ -5860,7 +5885,7 @@ mod property_tests_extra {
             let plan = ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "prop-test".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages,
                 dependencies: BTreeMap::new(),
@@ -5888,7 +5913,7 @@ mod property_tests_extra {
             let plan = ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "prop-test-2".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages,
                 dependencies: BTreeMap::new(),
@@ -5932,7 +5957,7 @@ mod property_tests_extra {
             let plan = ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "prop-dag".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages,
                 dependencies: deps.clone(),
@@ -5981,7 +6006,7 @@ mod property_tests_extra {
             let plan = ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "prop-independent".to_string(),
-                created_at: Utc::now(),
+                created_at: Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages,
                 dependencies: BTreeMap::new(),
@@ -6094,7 +6119,7 @@ fn reconcile_bdd_ambiguous_resolves_to_published() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6209,7 +6234,7 @@ fn reconcile_bdd_not_published_exhaustion_records_controlled_retryable_stop() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6350,7 +6375,7 @@ fn publish_package_retry_exhaustion_preserves_retryable_class() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6448,7 +6473,7 @@ fn reconcile_bdd_resume_from_ambiguous_state_skips_republish() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6566,7 +6591,7 @@ fn reconcile_bdd_resume_from_ambiguous_state_still_unknown_writes_report() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6687,7 +6712,7 @@ fn reconcile_bdd_ambiguous_resolves_to_still_unknown() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -6839,7 +6864,7 @@ fn publish_package_final_chance_success_emits_package_published_event() {
                 &ws.plan.packages[0],
                 &ws,
                 &opts,
-                &reg,
+                Some(&reg),
                 &st,
                 &state_dir,
                 &event_log,
@@ -7236,10 +7261,11 @@ fn run_mode_parity_case(
                 &opts,
                 &mut state,
                 &state_dir,
-                &reg,
+                Some(&reg),
                 &mut event_log,
                 &events_path,
                 &mut reporter,
+                &Default::default(),
             )
         }
     });

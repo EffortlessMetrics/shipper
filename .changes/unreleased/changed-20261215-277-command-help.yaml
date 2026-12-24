@@ -1,0 +1,6 @@
+kind: changed
+body: Show relevant options in nested help, distinguish real registry writes from planning, and explain how to review a yank plan. Fix-forward now labels placeholder versions and preserves the original evidence when no receipt marker is present.
+time: 2026-12-15T19:26:00Z
+custom:
+  Audience: Operators
+  Importance: Detailed

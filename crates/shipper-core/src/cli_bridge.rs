@@ -1,4 +1,5 @@
-//! Unsupported read-only bridge for the separately packaged CLI adapter.
+//! Unsupported bridge for the separately packaged CLI adapter.
+//! Rehearsal execution explicitly forwards to the engine and can upload.
 
 use std::path::Path;
 
@@ -8,6 +9,40 @@ use crate::types::{
     ControlledStopReason, ExecutionResult, ExecutionState, PlannedWorkspace, ReconciliationReport,
     ReleasePlan, ReleaseSpec, RuntimeOptions,
 };
+
+/// Refuse missing batch evidence before the first target runs. Success
+/// grants no authority. Admission repeats the check under the target lock.
+pub fn precheck_rehearsal_target(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state_dir: &Path,
+    reporter: &mut dyn crate::engine::Reporter,
+) -> Result<()> {
+    precheck_batch_target(ws, opts, state_dir, reporter).map(drop)
+}
+
+/// Return whether the batch already observed publication state here. In
+/// that case a later target must require existing state during admission.
+pub fn precheck_batch_target(
+    ws: &PlannedWorkspace,
+    opts: &RuntimeOptions,
+    state_dir: &Path,
+    reporter: &mut dyn crate::engine::Reporter,
+) -> Result<bool> {
+    crate::engine::precheck_rehearsal_target(ws, opts, state_dir, reporter)
+}
+
+/// Identify refusal by the configured rehearsal check.
+pub fn is_rehearsal_gate_error(error: &anyhow::Error) -> bool {
+    error.is::<crate::engine::RehearsalGateError>()
+}
+
+/// Decode recorded fields with the same legacy execution-result rules as
+/// durable status. Archive inspection cannot synthesize missing environment
+/// fields from local tools or run the v1 migration.
+pub fn decode_retained_receipt(bytes: &[u8]) -> serde_json::Result<crate::types::Receipt> {
+    crate::state::execution_state::decode_receipt(bytes)
+}
 
 /// Workspace metadata captured before the CLI resolves workspace configuration.
 ///
@@ -38,6 +73,17 @@ impl PlanningWorkspace {
 
     pub fn build_plan(&self, spec: &ReleaseSpec) -> Result<PlannedWorkspace> {
         crate::plan::build_plan_from_metadata(spec, &self.metadata)
+    }
+
+    /// Rehearse a plan built from this snapshot. Check a requested install
+    /// against its Cargo targets before the engine uploads to staging.
+    pub fn run_rehearsal(
+        &self,
+        ws: &PlannedWorkspace,
+        opts: &RuntimeOptions,
+        reporter: &mut dyn crate::engine::Reporter,
+    ) -> Result<crate::engine::RehearsalOutcome> {
+        crate::engine::run_rehearsal_with_metadata(ws, opts, reporter, Some(&self.metadata))
     }
 }
 
@@ -109,8 +155,20 @@ pub fn has_not_published_retryable_posture(
     crate::state::consistency::has_not_published_retryable_posture(state, reconciliation)
 }
 
-/// Read authoritative events and advisory lock evidence without modifying it.
+/// A missing directory is distinct from an unresolved path to a run.
+pub fn state_directory_exists(path: &Path) -> Result<bool> {
+    crate::state::execution_state::state_directory_exists(path)
+}
+
+/// Distinguish an invalid retained entry without matching diagnostic text.
+pub fn is_invalid_evidence_entry(error: &anyhow::Error) -> bool {
+    error.is::<crate::state::execution_state::InvalidEvidenceEntry>()
+}
+
+/// Check the execution entries before deriving durable advice. Unlike archive
+/// inspection, a positive recommendation must account for writer requirements.
 pub fn observe_run(state_dir: &Path, workspace_root: Option<&Path>) -> Result<RunObservation> {
+    crate::state::execution_state::check_publication_files(state_dir)?;
     crate::state::run_observation::observe_run(state_dir, workspace_root)
 }
 

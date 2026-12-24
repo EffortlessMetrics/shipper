@@ -1,0 +1,6 @@
+kind: fixed
+body: First-run help separates the preflight verdict from approval to publish. If a log collector disconnects, Shipper preserves the usage exit code and can still print archived events and receipts.
+time: 2026-12-15T18:19:12.254921593-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

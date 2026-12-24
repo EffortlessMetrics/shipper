@@ -9,7 +9,9 @@ fn packaged_executable_proof_rejects_invalid_payloads_and_missing_native_evidenc
         .parent()
         .expect("xtask lives in the repository root");
     let output = std::process::Command::new("python3")
-        .arg("scripts/ci/test-release-binary-proof.py")
+        .args(["-IB", "scripts/ci/test-release-binary-proof.py"])
+        // A caller's rustup override must not select the synthetic release compiler.
+        .env("RUSTUP_TOOLCHAIN", "shipper-test-parent")
         .current_dir(root)
         .output()
         .expect("execute packaged executable regression fixtures with python3");

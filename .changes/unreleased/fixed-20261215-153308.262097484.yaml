@@ -1,0 +1,6 @@
+kind: fixed
+body: Keep recovery evidence after a plan mismatch or registry outage. Publish and resume diagnostics now point to the selected state directory and explain how to check for accepted uploads.
+time: 2026-12-15T15:33:08.262097484-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

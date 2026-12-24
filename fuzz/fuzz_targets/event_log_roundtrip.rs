@@ -69,7 +69,7 @@ fn make_event(byte: u8, index: usize) -> PublishEvent {
     };
 
     PublishEvent {
-        timestamp: chrono::Utc::now(),
+        timestamp: shipper_types::Timestamp::now(),
         event_type,
         package: format!("pkg-{index}@{index}.0.0"),
     }

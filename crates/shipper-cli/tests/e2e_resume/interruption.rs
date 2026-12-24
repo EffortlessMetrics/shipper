@@ -176,8 +176,6 @@ fn command_with_budget(
             "--allow-loopback",
             "--allow-dirty",
             "--no-verify",
-            "--api-base",
-            registry,
             "--verify-timeout",
             "0ms",
             "--verify-poll",
@@ -198,16 +196,35 @@ fn command_with_budget(
         .arg("--state-dir")
         .arg(root.join(".shipper"))
         .env("SHIPPER_CARGO_BIN", root.join("fake-bin/cargo"))
-        .env("REAL_CARGO", std::env::var("CARGO").unwrap())
+        .env("REAL_CARGO", cargo_proxy::upstream())
+        // Real metadata must not wait on another build's package-cache
+        // lock inside the interruption and recovery deadlines.
+        .env("CARGO_HOME", root.join("cargo-home"))
+        .env("CARGO_NET_OFFLINE", "true")
         .env("SHIPPER_SIGNAL_FIXTURE", std::env::current_exe().unwrap())
         .env("CARGO_REGISTRY_TOKEN", "signal-fixture-token")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if action != "clean" {
+        command.args(["--api-base", registry]);
+    }
     if parallel {
         command.args(["--max-concurrent", "2"]);
     }
     command.arg(action);
     command
+}
+
+#[test]
+fn interruption_and_resume_use_a_private_offline_cargo_home() {
+    let root = tempdir().unwrap();
+    let home = root.path().join("cargo-home");
+    for action in ["publish", "resume"] {
+        let cmd = command(root.path(), "http://127.0.0.1:1", action, false);
+        let env = |key: &str| cmd.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+        assert_eq!(env("CARGO_HOME"), Some(home.as_os_str()));
+        assert_eq!(env("CARGO_NET_OFFLINE"), Some(std::ffi::OsStr::new("true")));
+    }
 }
 
 fn create_workspace(root: &Path) {
@@ -497,7 +514,10 @@ fn termination_with_descendants_preserves_truthful_cleanup_precedence() {
             for action in ["publish", "resume", "clean"] {
                 let refused = run_bounded(command(td.path(), &registry.address, action, false));
                 assert!(!refused.status.success(), "{action}: {refused:?}");
-                assert!(String::from_utf8_lossy(&refused.stderr).contains("cleanup"));
+                assert!(
+                    String::from_utf8_lossy(&refused.stderr).contains("cleanup"),
+                    "{action}: {refused:?}"
+                );
                 assert_eq!(fs::read(state_dir.join("state.json")).unwrap(), state_bytes);
                 assert_eq!(
                     fs::read(state_dir.join("events.jsonl")).unwrap(),

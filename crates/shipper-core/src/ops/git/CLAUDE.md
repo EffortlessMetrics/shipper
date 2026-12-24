@@ -6,7 +6,8 @@
 
 ## Public-to-crate API
 
-Re-exported at `shipper::git` (preserved backward compatibility with the old shim):
+External callers import `shipper_core::git`. Within `shipper-core`, the same
+module is available as `crate::git`.
 
 - `collect_git_context() -> Option<crate::types::GitContext>` — populate a
   `GitContext` for the current working directory. Returns `None` when the CWD
@@ -52,6 +53,16 @@ Crate-internal helpers live in the sibling sub-modules:
 - **`is_dirty()` default.** When `GitContext::dirty` is `None`, `is_dirty()`
   returns `true` (treat unknown as dirty) — matches the safe-by-default
   semantics pre-absorption.
+
+## Fixture ownership
+
+Use `fixture::init_git_repo` and `fixture::run_git` for test setup. They
+isolate the fixture from inherited Git settings and check each exit status.
+Stop on failed initialization. Without a local `.git`, subsequent commands
+may discover and change an enclosing checkout. Use `fixture::fixture_git`
+directly only for a command whose failure is part of the test. Use
+`fixture::non_repo_dir` for negative cases. Even `git status` can refresh
+the outer index when a temporary directory is inside a checkout.
 
 ## Architectural notes
 

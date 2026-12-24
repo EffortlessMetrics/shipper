@@ -429,52 +429,22 @@ fn embedded_ipv4(address: Ipv6Addr) -> Option<Ipv4Addr> {
         return None;
     }
 
-    let segments = address.segments();
-    if segments[..6].iter().all(|segment| *segment == 0) {
-        return Some(Ipv4Addr::new(
-            (segments[6] >> 8) as u8,
-            segments[6] as u8,
-            (segments[7] >> 8) as u8,
-            segments[7] as u8,
-        ));
+    fn ipv4(high: u16, low: u16) -> Ipv4Addr {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        Ipv4Addr::new(a, b, c, d)
     }
 
-    if let Some(mapped) = address.to_ipv4_mapped() {
-        return Some(mapped);
+    match address.segments() {
+        // 6to4 carries the address immediately after the 2002 prefix.
+        [0x2002, high, low, ..] => Some(ipv4(high, low)),
+        // Teredo complements the final 32 bits.
+        [0x2001, 0, .., high, low] => Some(ipv4(!high, !low)),
+        // RFC 6052 well-known NAT64 prefix, 64:ff9b::/96.
+        [0x0064, 0xff9b, 0, 0, 0, 0, high, low] => Some(ipv4(high, low)),
+        // Compatible and mapped forms. Native :: and ::1 were handled above.
+        _ => address.to_ipv4(),
     }
-
-    // 6to4: 2002:<IPv4-as-two-segments>::/48.
-    if segments[0] == 0x2002 {
-        return Some(Ipv4Addr::new(
-            (segments[1] >> 8) as u8,
-            segments[1] as u8,
-            (segments[2] >> 8) as u8,
-            segments[2] as u8,
-        ));
-    }
-
-    // Teredo: the final IPv4 address is obfuscated with bitwise NOT.
-    if segments[0] == 0x2001 && segments[1] == 0 {
-        let encoded = u32::from_be_bytes([
-            (segments[6] >> 8) as u8,
-            segments[6] as u8,
-            (segments[7] >> 8) as u8,
-            segments[7] as u8,
-        ]);
-        return Some(Ipv4Addr::from(!encoded));
-    }
-
-    // RFC 6052 well-known NAT64 prefix: 64:ff9b::/96.
-    if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
-        return Some(Ipv4Addr::new(
-            (segments[6] >> 8) as u8,
-            segments[6] as u8,
-            (segments[7] >> 8) as u8,
-            segments[7] as u8,
-        ));
-    }
-
-    None
 }
 
 fn host_is_loopback(host: &Host<&str>) -> bool {
@@ -494,16 +464,17 @@ fn host_is_loopback(host: &Host<&str>) -> bool {
 fn is_link_local(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => address.is_link_local(),
-        IpAddr::V6(address) => (address.segments()[0] & 0xffc0) == 0xfe80,
+        IpAddr::V6(address) => address.is_unicast_link_local(),
     }
 }
 
 fn is_private(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => {
-            address.is_private() || is_shared_v4(address) || address.octets()[0] == 0
+            let [first, ..] = address.octets();
+            address.is_private() || is_shared_v4(address) || first == 0
         }
-        IpAddr::V6(address) => (address.segments()[0] & 0xfe00) == 0xfc00,
+        IpAddr::V6(address) => address.is_unique_local(),
     }
 }
 
@@ -836,6 +807,61 @@ mod tests {
             RegistryPolicy::secure(),
         )
         .expect("the explicit index subdomain remains valid");
+    }
+
+    #[test]
+    fn embedded_addresses_keep_byte_order_and_require_exact_prefixes() {
+        for host in [
+            "::192.0.2.37",
+            "::ffff:192.0.2.37",
+            "2002:c000:225:1234::abcd",
+            "2001:0:1234:abcd:6789:2345:3fff:fdda",
+            "64:ff9b::c000:225",
+        ] {
+            assert_eq!(
+                embedded_ipv4(host.parse().expect("embedded address")),
+                Some(Ipv4Addr::new(192, 0, 2, 37)),
+                "{host}"
+            );
+        }
+        for host in [
+            "::",
+            "::1",
+            "2001:1::1",
+            "2003::1",
+            "64:ff9b:1::1",
+            "::fffe:1:2",
+        ] {
+            assert_eq!(
+                embedded_ipv4(host.parse().expect("native address")),
+                None,
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn registry_address_ranges_keep_their_edges() {
+        for (host, private, link_local) in [
+            ("0.255.255.255", true, false),
+            ("1.0.0.0", false, false),
+            ("100.63.255.255", false, false),
+            ("100.64.0.0", true, false),
+            ("100.127.255.255", true, false),
+            ("100.128.0.0", false, false),
+            ("fbff::", false, false),
+            ("fc00::", true, false),
+            ("fdff::", true, false),
+            ("fe00::", false, false),
+            ("fe7f::", false, false),
+            ("fe80::", false, true),
+            ("febf::", false, true),
+            ("fec0::", false, false),
+        ] {
+            let ip = host.parse().expect("valid IP");
+            assert_eq!(is_private(ip), private, "{host}");
+            assert_eq!(is_link_local(ip), link_local, "{host}");
+        }
     }
 
     #[test]

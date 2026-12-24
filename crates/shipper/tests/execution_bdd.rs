@@ -1,7 +1,7 @@
 //! BDD tests for `shipper_core::runtime::execution` (absorbed from the former
 //! `shipper-execution-core` crate's `tests/execution_core_bdd.rs`).
 
-use chrono::Utc;
+use shipper_types::Timestamp;
 use std::collections::BTreeMap;
 
 use shipper_core::runtime::execution;
@@ -18,8 +18,8 @@ fn bdd_given_existing_pending_package_when_state_is_updated_and_persisted_then_s
         state_version: shipper::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "plan-bdd".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::from([(
             key.clone(),
@@ -28,7 +28,7 @@ fn bdd_given_existing_pending_package_when_state_is_updated_and_persisted_then_s
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         )]),
     };
@@ -54,8 +54,8 @@ fn bdd_given_in_memory_update_then_state_uses_key_lookup_contract() {
         state_version: shipper::state::execution_state::CURRENT_STATE_VERSION.to_string(),
         plan_id: "plan-bdd".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::from([(
             key.clone(),
@@ -64,7 +64,7 @@ fn bdd_given_in_memory_update_then_state_uses_key_lookup_contract() {
                 version: "0.1.0".to_string(),
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         )]),
     };

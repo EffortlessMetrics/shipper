@@ -1,0 +1,6 @@
+kind: maintenance
+body: Skip redundant CLI builds when Git stores a branch as a loose or packed reference. The verbose version still follows new commits and branch changes.
+time: 2026-12-15T17:48:40.308389313-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

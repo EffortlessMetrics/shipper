@@ -1,4 +1,4 @@
-# ripr — advisory PR-time exposure lane (#182).
+# ripr — advisory queue exposure lane (#182).
 #
 # ripr is static mutation-exposure analysis: it inspects the checkout and reports
 # whether existing tests appear to observe the changed behavior through a
@@ -12,44 +12,32 @@
 name: ripr (advisory)
 
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "xtask/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "ripr.toml"
-      - "policy/ripr-suppressions.toml"
-      - ".github/workflows/ripr.yml"
-  workflow_dispatch: {}
+  workflow_call:
+  workflow_dispatch:
 
-# A newer commit on the same PR supersedes the prior ripr report. ripr is
-# cheap to re-run and the older artifact is no longer interesting, so
-# cancelling in-progress runs is the right call here (unlike Droid review,
-# which carries human-facing comment side effects).
 concurrency:
-  group: ripr-${{ github.event.pull_request.number || github.ref }}
+  group: ripr-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: read
 
 jobs:
   ripr-pilot:
     name: ripr pilot (advisory)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     # Belt-and-braces: even if ripr exits non-zero, the workflow itself
     # succeeds. Findings live in the uploaded artifact, not the status.
     continue-on-error: true
     timeout-minutes: 30
+    env:
+      PILOT_VERSION: "0.5.0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          # Keep the PR base available. The pinned pilot analyzes the checkout.
-          fetch-depth: 0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -63,11 +51,27 @@ jobs:
           key: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.environment }}-${{ runner.os }}-cargo-ripr-
 
-      - name: Install ripr (pinned)
-        # Pinned to the current release at PR time; bump deliberately when
-        # the upstream tool ships behaviour changes Shipper wants to track.
-        # `--locked` ensures ripr's own Cargo.lock is respected.
-        run: cargo install ripr --locked --version 0.5.0
+      # This executable depends on ripr's own lock, independent of Shipper's.
+      # Use only an exact match. A dispatch on main can prime the cache.
+      - name: Cache the pinned ripr executable
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/shipper-ripr/bin/ripr
+          key: ripr-cli-v1-ubuntu24-${{ runner.arch }}-${{ env.PILOT_VERSION }}
+
+      - name: Install or verify pinned ripr
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/shipper-ripr"
+          tool="$root/bin/ripr"
+          verify_ripr() {
+            [[ -x "$tool" ]] && "$tool" --version | grep -Fx "ripr $PILOT_VERSION"
+          }
+          if ! verify_ripr; then
+            cargo install ripr --locked --version "$PILOT_VERSION" --root "$root" --force
+            verify_ripr
+          fi
+          echo "$root/bin" >> "$GITHUB_PATH"
 
       - name: cargo xtask ripr-pr (advisory)
         run: cargo xtask ripr-pr --base origin/main --timeout-ms 450000

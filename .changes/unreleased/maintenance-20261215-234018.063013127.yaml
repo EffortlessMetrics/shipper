@@ -1,0 +1,6 @@
+kind: maintenance
+body: Check every native rehearsal case by name and compare saved 0.4 plan IDs when a custom registry comes from configuration.
+time: 2026-12-15T23:40:18.063013127-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

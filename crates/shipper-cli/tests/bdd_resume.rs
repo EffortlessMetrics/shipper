@@ -10,6 +10,9 @@
 //! 5. Resuming from a specific package via `--resume-from`
 //! 6. The state file is updated atomically after each package
 
+#[path = "support/cargo_proxy.rs"]
+mod cargo_proxy;
+
 use std::fs;
 use std::path::Path;
 use std::thread;
@@ -179,7 +182,7 @@ fn setup_fake_cargo(td: &Path) -> (String, String, String) {
         new_path.push_str(path_sep());
         new_path.push_str(&old_path);
     }
-    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let real_cargo = cargo_proxy::upstream();
     let fake_cargo = fake_cargo_bin_path(&bin_dir);
     (new_path, real_cargo, fake_cargo)
 }
@@ -810,20 +813,36 @@ mod resume_plan_id_mismatch {
             "{surface} mismatch diagnostic"
         );
         ensure!(
-            stderr.contains("--force-resume"),
-            "{surface} force escape diagnostic"
+            stderr.contains("preserve the evidence")
+                && stderr.contains("restore the original")
+                && stderr.contains("--force-resume risks duplicate uploads"),
+            "{surface} must explain how to recover and why an override is risky: {stderr}"
         );
         for forbidden in [
+            "delete state",
+            "shipper clean",
+            "use --force-resume",
             "shipper.resume.v1",
-            "Result:",
-            "Safe to resume:",
-            "safe_to_resume",
+            "Result: success",
+            "Safe to resume: yes",
             "\"outcome\"",
         ] {
             ensure!(
                 !stderr.contains(forbidden),
                 "{surface} fabricated completed/safe claim: {forbidden}"
             );
+        }
+        if surface == "human" {
+            ensure!(stderr.contains("Result: failed") && stderr.contains("Safe to resume: no"));
+            ensure!(stderr.contains("Next: preserve") && stderr.contains("Evidence: "));
+        } else {
+            let report: serde_json::Value = serde_json::from_str(&stderr)?;
+            ensure!(report["schema_version"] == "shipper.resume.error.v1");
+            ensure!(report["category"] == "state_conflict" && report["status"] == "failed");
+            ensure!(report["safe_to_resume"]["value"] == false);
+            ensure!(report["next_action"]["kind"] == "inspect_events");
+            ensure!(report["next_action"].get("command").is_none());
+            ensure!(report.get("receipt").is_none() && report.get("outcome").is_none());
         }
         ensure!(
             !stderr.contains(SECRET_SENTINEL),
@@ -871,7 +890,7 @@ mod resume_plan_id_mismatch {
         // An unreadable event log is an independent admission refusal, and a
         // recognized cleanup hold must take precedence over plan identity.
         let retained_event = shipper_core::types::PublishEvent {
-            timestamp: chrono::Utc::now(),
+            timestamp: shipper_types::Timestamp::now(),
             event_type: shipper_core::types::EventType::PlanCreated {
                 plan_id: "intentionally-wrong-plan-id-12345".into(),
                 package_count: 1,

@@ -2,21 +2,7 @@
 source: crates/shipper-cli/tests/e2e_expanded.rs
 expression: combined
 ---
-exit_code: Some(0)
+exit_code: Some(1)
 --- stdout ---
-plan_id: <PLAN_ID>
-registry: crates-io (https://crates.io)
-workspace_root: <WORKSPACE_ROOT>
-
-Total packages to publish: 1
-Plan summary:
-  Publishable packages: 1
-  Skipped packages: 0
-  Internal dependency edges: 0
-  Publish levels: 1
-  Plan artifact: .shipper/plan.txt (`shipper plan --format json` capture)
-
-  1. demo@0.1.0 (no workspace dependencies)
-
-Result: plan created; no packages were published
-Next: run preflight with the same manifest, package, configuration, and registry selection--- stderr ---
+--- stderr ---
+Error: --retry-jitter must be between 0.0 and 1.0

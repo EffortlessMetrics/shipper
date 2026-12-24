@@ -202,3 +202,30 @@ fn clean_preserves_a_child_guard_across_refusal_and_success() {
         ));
     }
 }
+
+#[test]
+#[serial_test::serial]
+fn clean_refuses_misleading_filters_and_preserves_peer_evidence() {
+    let td = tempdir().unwrap();
+    let root = fs::canonicalize(td.path()).unwrap();
+    workspace(&root);
+    let state = root.join(".shipper");
+    let mut retained = evidence(&state);
+    retained.extend(evidence(&state.join("peer")));
+    for flag in [
+        "--package=registry-directory-fixture",
+        "--registry=private",
+        "--api-base=https://private.invalid",
+        "--registries=private",
+        "--all-registries",
+    ] {
+        clean(&root, &state, true)
+            .args([flag, "--quiet", "--format=json"])
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(contains("--state-dir"));
+        assert_preserved(&retained);
+        assert!(!state.join("lock.guard").exists());
+    }
+}

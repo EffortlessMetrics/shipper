@@ -258,7 +258,7 @@ fn build_report(workspace_root: &Path, metadata: Metadata, lockfile: &[u8]) -> R
 
     Ok(Report {
         tool: "cargo xtask package-surface",
-        generated_at: today_iso(),
+        generated_at: crate::dates::today_iso(),
         // Keep lock-only changes (including transitive updates) separate
         // from each package's declared requirements.
         lockfile_hash: fnv1a64_hex(lockfile),
@@ -486,6 +486,22 @@ fn fnv1a64_hex(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
+/// Resolve actual members (including globs and implicit path members) via Cargo.
+pub(crate) fn workspace_manifests(root: &Path) -> Result<Vec<PathBuf>> {
+    let metadata = load_metadata(root)?;
+    let mut members: BTreeSet<_> = metadata.workspace_members.into_iter().collect();
+    let paths: Vec<_> = metadata
+        .packages
+        .into_iter()
+        .filter(|package| members.remove(&package.id))
+        .map(|package| PathBuf::from(package.manifest_path))
+        .collect();
+    if paths.is_empty() || !members.is_empty() {
+        bail!("cargo metadata did not resolve all workspace manifests: {members:?}");
+    }
+    Ok(paths)
+}
+
 fn load_metadata(workspace_root: &Path) -> Result<Metadata> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
@@ -622,13 +638,6 @@ fn workspace_root() -> Result<PathBuf> {
         .parent()
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))
         .map(Path::to_path_buf)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
 }
 
 #[cfg(test)]

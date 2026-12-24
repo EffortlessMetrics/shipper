@@ -1,0 +1,6 @@
+kind: maintenance
+body: "GitHub Actions reuses the pinned ripr executable and skips fuzz compilation for CLI-only source and test changes. The fuzz job checks that the CLI stays outside its dependency graph."
+time: 2026-12-22T04:33:19Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

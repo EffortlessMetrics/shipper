@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use std::process;
 use std::thread;
 
 use assert_cmd::Command;
@@ -15,12 +14,25 @@ fn write_file(path: &Path, content: &str) {
     fs::write(path, content).expect("write");
 }
 
+#[path = "support/git_fixture.rs"]
+mod git_fixture;
+
 fn shipper_cmd() -> Command {
-    Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"));
+    // The dependency-free fixtures need no host index. A real Cargo
+    // refresh can outlive the loopback registry before its first GET.
+    command.env("CARGO_NET_OFFLINE", "true");
+    for key in git_fixture::REPOSITORY_ENV {
+        command.env_remove(key);
+    }
+    command
 }
 
 #[path = "support/dry_run.rs"]
 mod dry_run;
+
+#[path = "e2e_preflight/workspace_cache.rs"]
+mod workspace_cache;
 
 fn loopback_shipper_cmd() -> Command {
     let mut command = shipper_cmd();
@@ -155,6 +167,7 @@ fn preflight_clean_workspace_succeeds() {
     let registry = spawn_registry(vec![404], 2);
 
     loopback_shipper_cmd()
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -168,6 +181,7 @@ fn preflight_clean_workspace_succeeds() {
         .assert()
         .success()
         .stdout(contains("Preflight Report"))
+        .stdout(contains("Dry-run passed: 1"))
         .stdout(contains("alpha"))
         .stdout(contains("Total packages: 1"));
 
@@ -427,6 +441,78 @@ fn preflight_strict_ownership_fails_without_token() {
         .stderr(contains("must use https"));
 }
 
+#[test]
+fn preflight_failure_points_to_selected_workspace_and_audit_kind() {
+    for (isolated, retained) in [(false, false), (false, true), (true, false)] {
+        let td = tempdir().expect("tempdir");
+        let root = td.path().join("release workspace");
+        create_simple_workspace(&root);
+        let state = root.join("release evidence");
+        fs::create_dir_all(&state).unwrap();
+        let journal = state.join("events.jsonl");
+        if retained {
+            fs::write(state.join("receipt.json"), b"prior receipt").unwrap();
+            fs::write(&journal, b"prior publication").unwrap();
+        }
+        let mut cli = shipper_cmd();
+        cli.current_dir(td.path())
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"))
+            .args([
+                "--state-dir",
+                "release evidence",
+                "--quiet",
+                "--format",
+                "json",
+            ])
+            .args(["--allow-dirty", "--strict-ownership", "preflight"])
+            .env("CARGO_HOME", td.path().join("empty-cargo-home"))
+            .env_remove("CARGO_REGISTRY_TOKEN")
+            .env_remove("CARGO_REGISTRIES_CRATES_IO_TOKEN");
+        if isolated {
+            cli.arg("--preflight-only");
+        }
+        let output = cli.output().expect("failed preflight");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap().replace('\\', "/");
+        assert!(stderr.contains("strict ownership requested"), "{stderr}");
+        assert!(
+            stderr.contains("release workspace/release evidence"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("cargo owner --list"), "{stderr}");
+        assert!(
+            stderr.contains("Listing owners cannot prove publish permission"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("preflight-only-*.events.jsonl"), "{stderr}");
+        assert_eq!(stderr.contains("`events.jsonl`"), !isolated, "{stderr}");
+        assert!(!td.path().join("release evidence").exists());
+
+        let audits = shipper_core::state::events::preflight_only_events_paths(&state).unwrap();
+        let log = if retained || isolated {
+            assert_eq!(audits.len(), 1);
+            if retained {
+                assert_eq!(fs::read(&journal).unwrap(), b"prior publication");
+                assert_eq!(
+                    fs::read(state.join("receipt.json")).unwrap(),
+                    b"prior receipt"
+                );
+            } else {
+                assert!(!journal.exists());
+            }
+            &audits[0]
+        } else {
+            assert!(audits.is_empty());
+            &journal
+        };
+        let events = fs::read_to_string(log).unwrap();
+        assert!(events.contains("preflight_complete") && events.contains("failed"));
+        assert!(!events.contains("registry_policy_applied"));
+    }
+}
+
 // ── preflight with custom manifest path ─────────────────────────────
 
 #[test]
@@ -627,21 +713,22 @@ fn preflight_reports_already_published_packages() {
 // ── Helper: initialise a git repo and commit everything ─────────────
 
 fn git_init_and_commit(root: &Path) {
-    let run = |args: &[&str]| {
-        let status = process::Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .stdout(process::Stdio::null())
-            .stderr(process::Stdio::null())
-            .status()
-            .expect("git command");
-        assert!(status.success(), "git {:?} failed", args);
-    };
-    run(&["init"]);
-    run(&["config", "user.email", "test@test.com"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["add", "."]);
-    run(&["commit", "-m", "init"]);
+    git_fixture::git(root, &["init"]);
+    git_fixture::git(root, &["add", "."]);
+    git_fixture::git(
+        root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "init",
+        ],
+    );
 }
 
 // ── 1. --allow-dirty skips git cleanliness check ────────────────────
@@ -663,6 +750,7 @@ fn preflight_allow_dirty_skips_git_check() {
 
     // With --allow-dirty the dirty working tree is accepted
     loopback_shipper_cmd()
+        .env("SHIPPER_CARGO_BIN", dry_run::workspace_cargo(td.path()))
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--api-base")
@@ -676,6 +764,7 @@ fn preflight_allow_dirty_skips_git_check() {
         .assert()
         .success()
         .stdout(contains("Preflight Report"))
+        .stdout(contains("Dry-run passed: 1"))
         .stdout(contains("alpha"));
 
     registry.join();

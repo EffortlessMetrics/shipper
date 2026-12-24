@@ -12,8 +12,13 @@ fn write_file(path: &Path, content: &str) {
     fs::write(path, content).expect("write");
 }
 
-fn shipper_cmd() -> Command {
-    Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+fn shipper_cmd(root: &Path) -> Command {
+    // Even local-only metadata takes Cargo's package cache lock.
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"));
+    command
+        .env("CARGO_HOME", root.join("cargo-home"))
+        .env("CARGO_NET_OFFLINE", "true");
+    command
 }
 
 /// Create a simple workspace with a single crate.
@@ -101,7 +106,7 @@ fn plan_simple_workspace() {
     let td = tempdir().expect("tempdir");
     create_simple_workspace(td.path());
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("plan")
@@ -116,7 +121,7 @@ fn plan_package_filter() {
     let td = tempdir().expect("tempdir");
     create_multi_crate_workspace(td.path());
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--package")
@@ -134,12 +139,15 @@ fn plan_non_workspace_directory_fails() {
     // Write a plain file, not a Cargo.toml
     write_file(&td.path().join("README.md"), "not a workspace");
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("plan")
         .assert()
-        .failure();
+        .code(1)
+        .stdout("")
+        .stderr(contains("verify `--manifest-path`"))
+        .stderr(contains("does not exist"));
 }
 
 #[test]
@@ -148,7 +156,7 @@ fn plan_explicit_manifest_path() {
     let nested = td.path().join("nested").join("project");
     create_simple_workspace(&nested);
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(nested.join("Cargo.toml"))
         .arg("plan")
@@ -162,8 +170,8 @@ fn plan_output_is_deterministic() {
     let td = tempdir().expect("tempdir");
     create_multi_crate_workspace(td.path());
 
-    let run = |cmd: &mut Command| -> String {
-        let output = cmd
+    let run = || -> String {
+        let output = shipper_cmd(td.path())
             .arg("--manifest-path")
             .arg(td.path().join("Cargo.toml"))
             .arg("plan")
@@ -175,19 +183,97 @@ fn plan_output_is_deterministic() {
         String::from_utf8(output).expect("utf8")
     };
 
-    let first = run(&mut shipper_cmd());
-    let second = run(&mut shipper_cmd());
+    let first = run();
+    let second = run();
 
-    // Strip the plan_id line since that is a hash and should be stable,
-    // but compare the rest to ensure order is identical.
-    let strip_plan_id = |s: &str| -> Vec<String> {
-        s.lines()
-            .filter(|l| !l.starts_with("plan_id:") && !l.starts_with("workspace_root:"))
-            .map(String::from)
-            .collect::<Vec<_>>()
+    assert_eq!(first, second);
+    let expected = format!("plan_id: {THREE_CRATE_PLAN}");
+    assert_eq!(first.lines().next(), Some(expected.as_str()));
+}
+
+// SHA-256 of the following UTF-8 lines, each terminated by LF:
+// https://crates.io
+// core-lib@0.2.0
+// mid-lib@0.3.0
+// top-app@0.4.0
+const THREE_CRATE_PLAN: &str = "f50f53d98fbd6f2bb7b4a3bbb9e0abf353d277d4c3e6766ec6cd331a78b9c268";
+
+#[test]
+fn plan_id_tracks_the_api_and_ordered_versions_but_cannot_prove_source_identity() {
+    let plan = |root: &Path, api: &str| -> serde_json::Value {
+        let output = shipper_cmd(root)
+            .current_dir(root)
+            .args(["--api-base", api, "plan", "--format", "json"])
+            .assert()
+            .success()
+            .stderr("")
+            .get_output()
+            .stdout
+            .clone();
+        assert!(!root.join(".shipper").exists());
+        let report: serde_json::Value = serde_json::from_slice(&output).expect("one plan report");
+        assert_eq!(report["registry"]["api_base"], api);
+        let packages = report["packages"].as_array().expect("planned packages");
+        let versions: Vec<_> = packages
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().expect("package name"),
+                    row["version"].as_str().expect("package version"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            versions,
+            [
+                ("core-lib", "0.2.0"),
+                ("mid-lib", "0.3.0"),
+                ("top-app", "0.4.0")
+            ]
+        );
+        report
     };
+    let first = tempdir().expect("first checkout");
+    let other = tempdir().expect("second checkout");
+    for root in [first.path(), other.path()] {
+        create_multi_crate_workspace(root);
+    }
 
-    assert_eq!(strip_plan_id(&first), strip_plan_id(&second));
+    let before = plan(first.path(), "https://crates.io");
+    let moved = plan(other.path(), "https://crates.io");
+    assert_ne!(before["workspace_root"], moved["workspace_root"]);
+    assert_eq!(before["plan_id"], THREE_CRATE_PLAN);
+    assert_eq!(moved["plan_id"], THREE_CRATE_PLAN);
+
+    write_file(
+        &other.path().join("top-app/src/lib.rs"),
+        "pub fn revised() {}\n",
+    );
+    let edited = plan(other.path(), "https://crates.io");
+    assert_eq!(edited, moved);
+    assert_eq!(
+        edited["packages"][2]["dependencies"],
+        serde_json::json!(["mid-lib@0.3.0"])
+    );
+
+    // A new direct dependency preserves the order in this particular graph.
+    let manifest = other.path().join("top-app/Cargo.toml");
+    let mut contents = fs::read_to_string(&manifest).expect("read manifest");
+    contents.push_str("core-lib = { path = \"../core-lib\" }\n");
+    write_file(&manifest, &contents);
+    let after = plan(other.path(), "https://crates.io");
+    assert_eq!(
+        after["packages"][2]["dependencies"],
+        serde_json::json!(["core-lib@0.2.0", "mid-lib@0.3.0"])
+    );
+    assert_eq!(after["plan_id"], THREE_CRATE_PLAN);
+
+    let redirected = plan(other.path(), "https://registry.example.invalid");
+    assert_eq!(after["packages"], redirected["packages"]);
+    assert_eq!(
+        redirected["plan_id"],
+        "3dfb8aa8487cfecdaa898058da6f224d2ffb11211cefefc60670a472acc5f2a2"
+    );
 }
 
 #[test]
@@ -195,7 +281,7 @@ fn plan_respects_dependency_ordering() {
     let td = tempdir().expect("tempdir");
     create_multi_crate_workspace(td.path());
 
-    let output = shipper_cmd()
+    let output = shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("plan")
@@ -248,21 +334,19 @@ fn plan_package_filter_unknown_package() {
     let td = tempdir().expect("tempdir");
     create_simple_workspace(td.path());
 
-    // Requesting a package that doesn't exist should produce an empty plan or error
-    let output = shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--package")
         .arg("nonexistent-pkg")
         .arg("plan")
         .assert()
-        .get_output()
-        .stdout
-        .clone();
-
-    let stdout = String::from_utf8(output).expect("utf8");
-    // Should NOT contain the real package
-    assert!(!stdout.contains("alpha@0.1.0"));
+        .code(1)
+        .stdout("")
+        .stderr(contains(
+            "selected package not found or not publishable: nonexistent-pkg",
+        ))
+        .stderr(contains("run `shipper plan` without `--package`"));
 }
 
 #[test]
@@ -270,7 +354,7 @@ fn plan_multi_package_filter() {
     let td = tempdir().expect("tempdir");
     create_multi_crate_workspace(td.path());
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("--package")
@@ -289,7 +373,7 @@ fn plan_shows_all_workspace_members() {
     let td = tempdir().expect("tempdir");
     create_multi_crate_workspace(td.path());
 
-    shipper_cmd()
+    shipper_cmd(td.path())
         .arg("--manifest-path")
         .arg(td.path().join("Cargo.toml"))
         .arg("plan")

@@ -25,6 +25,26 @@ candidate assembled
 
 Green CI, `mergeable: true`, zero unresolved threads, a bot summary, an approval, or the author saying the PR was reviewed cannot bypass `final-challenge` and the provider-native `review-pr` skill.
 
+## Directed review
+
+Keep one active review thread for the candidate. Carry its subject, prior
+answers, open questions and evidence through the skills below. When directing
+another reviewer, send the first question, wait for the answer, then follow up
+in that same thread. When reviewing here, work through the questions in this
+conversation. Each turn should resolve a doubt or expose the next one. Keep
+the exchanges local and publish one consolidated review.
+
+A change of skill does not start a new reviewer. If the thread is lost, reload
+the actual subject and unresolved findings, identify the break in continuity
+and recheck affected answers. Keep any required independent review separate
+from author-side work.
+
+## Local authoring evidence
+
+Follow [the changelog fragment guide](../../../docs/how-to/manage-changelog-fragments.md#why-this-is-not-ci) for local staged `cargo precommit`.
+Record an unexecuted run as `NOT_EXECUTED` and inspect the diff and any
+applicable changelog fragment. Treat the receipt as advisory authoring evidence.
+
 ## Procedure
 
 1. Reload repository, PR, head, base, merge-base, controlling authority, candidate diff, current checks, review threads, and draft/merge state.
@@ -48,7 +68,7 @@ regression that exposes a discovered defect even when the development branch tur
 red. Filing an issue, replying to a review, or resolving its thread does not repair it.
 A candidate-introduced, worsened, or claim-falsifying defect requires
 `CHANGES_REQUIRED`; unavailable evidence stays `NOT_PROVEN`.
-Missing, cancelled, stale, partial, or instrument-failed evidence is not a pass.
+Missing, cancelled, stale, partial, or instrument-failed required proof is not a pass.
 Retain its cause and return `NOT_PROVEN` until the required evidence is established.
 
 The root selects the smallest useful repair route and one writer per candidate:

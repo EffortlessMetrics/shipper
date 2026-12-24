@@ -1,42 +1,41 @@
 # shipper-retry
 
-# shipper-retry
+Calculate backoff delays or run a retry loop for an operation that is
+safe to repeat. Shipper's engine makes the separate decision about
+whether another upload is allowed.
 
-Retry strategies and exponential backoff policies for publish operations.
+## Check a delay sequence
 
-Part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace — a publishing reliability layer for Rust workspaces.
+Attempts are numbered from one. Disable jitter for predictable values
+in tests. This example uses the default exponential policy with a
+five-second cap.
 
-## License
+```rust
+use shipper_retry::{calculate_delay, RetryPolicy};
+use std::time::Duration;
 
-MIT OR Apache-2.0
+let mut policy = RetryPolicy::Default.to_config();
+policy.jitter = 0.0;
+policy.max_delay = Duration::from_secs(5);
 
-
-## Purpose
-
-Retry strategies and backoff policies for shipper
-
-This crate is part of the [shipper](https://github.com/EffortlessMetrics/shipper) workspace.
-
-## Type ownership
-
-Retry *behavior* lives here: delay calculation, jitter, error-class selection,
-and the retry loop. The configuration *values* — `RetryStrategyType`,
-`RetryStrategyConfig`, and `PerErrorConfig` — are defined in
-`shipper_types::retry` and re-exported from this crate, so
-`shipper_retry::RetryStrategyConfig` remains the supported path. This keeps the
-domain-contract crate free of a randomness dependency; see
-[docs/architecture.md](../../docs/architecture.md) and issue #261.
-
-## Development commands
-
-```bash
-cargo check -p shipper-retry
-cargo test -p shipper-retry
-cargo test -p shipper-retry --all-features
-cargo fmt -p shipper-retry
-cargo clippy -p shipper-retry --all-targets --all-features -- -D warnings
+assert_eq!(calculate_delay(&policy, 1), Duration::from_secs(2));
+assert_eq!(calculate_delay(&policy, 2), Duration::from_secs(4));
+assert_eq!(calculate_delay(&policy, 3), Duration::from_secs(5));
 ```
 
-## Contributing
+`calculate_delay` applies jitter after capping the base delay. With
+jitter enabled, the final duration can exceed that cap.
 
-When changing behavior, prefer extending existing tests in the crate module (	ests/, src/) and keep snapshots or properties in place where they already exist.
+`RetryStrategyType`, `RetryStrategyConfig` and `PerErrorConfig` come from
+`shipper_types::retry` and remain available through this crate. The
+standalone library can select a strategy by error class. Shipper
+execution accepts only a [global retry policy](https://github.com/EffortlessMetrics/shipper/blob/main/docs/failure-modes.md#global-retry-configuration)
+and counts attempts across publish and resume.
+
+## Development
+
+From a Shipper checkout with Rust 1.95 or newer, run
+`cargo test --locked -p shipper-retry` to check the crate and its
+documentation examples.
+
+Licensed under MIT OR Apache-2.0.

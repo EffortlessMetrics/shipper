@@ -1,43 +1,35 @@
-//! Persisted rehearsal receipt (#97 PR 3).
-//!
-//! A `rehearsal.json` sidecar, scoped to a state dir, captures the outcome
-//! of the most recent `shipper rehearse` run. The hard gate in
-//! `engine::run_publish` reads this file to decide whether live dispatch
-//! is authorized for the current plan_id.
-//!
-//! Why a sidecar and not just scanning `events.jsonl`?
-//! - Fast lookup (O(1) file read vs O(N) log scan).
-//! - Small, human-readable, easy to inspect ad-hoc.
-//! - Append-only events are preserved unchanged; this file is a
-//!   *projection*, same relationship as `state.json` to events.
-//!
-//! Write semantics mirror `state.json`: atomic write via `.tmp` + rename,
-//! so a crash mid-write can't corrupt the file.
+//! Rehearsal outcome for one state directory. Only the current
+//! `rehearsal.json` is eligible for the publish gate. A prior receipt
+//! becomes history before a new start. The gate also checks any retained
+//! rehearsal journal before admitting the current plan.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Canonical rehearsal receipt file name.
 pub const REHEARSAL_FILE: &str = "rehearsal.json";
 
-/// Current rehearsal receipt schema version.
-pub const CURRENT_REHEARSAL_VERSION: &str = "shipper.rehearsal.v1";
+/// A v1 smoke result only recorded Cargo's exit status. It can still
+/// establish a basic rehearsal when no install proof is required.
+pub(crate) const EXIT_ONLY_REHEARSAL_VERSION: &str = "shipper.rehearsal.v1";
+
+/// With v2 a successful smoke event requires an observed executable.
+/// The fields are unchanged. Keep the matching journal for install proof.
+pub const CURRENT_REHEARSAL_VERSION: &str = "shipper.rehearsal.v2";
 
 /// Persisted outcome of a single rehearsal run.
 ///
-/// The hard gate keys on `plan_id`: a rehearsal is considered fresh for
-/// the current publish only if `plan_id` matches the workspace's current
-/// plan id. If the workspace changes between rehearse and publish, the
-/// plan_id flips and the rehearsal is (correctly) rejected as stale.
+/// A matching plan ID identifies the selected package versions. The
+/// caller remains responsible for checking the source and target identity.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RehearsalReceipt {
-    /// Schema version for forward compatibility. Readers ignore unknown
-    /// higher versions best-effort, same as other schema-versioned files.
+    /// The publish gate checks which rehearsal and install claims this
+    /// writer could establish.
     pub schema_version: String,
     /// Plan ID the rehearsal ran against.
     pub plan_id: String,
@@ -49,32 +41,68 @@ pub struct RehearsalReceipt {
     pub packages_published: usize,
     /// Human-readable one-line summary (matches the CLI's stdout line).
     pub summary: String,
-    pub started_at: DateTime<Utc>,
-    pub completed_at: DateTime<Utc>,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub started_at: Timestamp,
+    #[serde(with = "shipper_types::TimestampWire")]
+    pub completed_at: Timestamp,
 }
 
 pub fn rehearsal_path(state_dir: &Path) -> PathBuf {
     state_dir.join(REHEARSAL_FILE)
 }
 
-/// Atomic write: serialize → write to `.tmp` → rename. Crash-safe.
+/// Remove a receipt from gate consideration and keep its original bytes
+/// for inspection. The caller must own the state directory for rehearsal
+/// or cleanup. Call before a new start or removing a journal that can
+/// invalidate an older receipt. Returns the archive path if a receipt existed.
+pub fn archive_previous(state_dir: &Path) -> Result<Option<PathBuf>> {
+    let path = rehearsal_path(state_dir);
+    if !has_receipt(&path)? {
+        return Ok(None);
+    }
+    let placeholder = tempfile::Builder::new()
+        .prefix("rehearsal-")
+        .suffix(".previous.json")
+        .tempfile_in(state_dir)
+        .context("failed to reserve a rehearsal archive")?;
+    // Close the handle before rename on Windows. The destination belongs to
+    // this writer, so no prior archive is replaced.
+    let (file, archive) = placeholder.keep()?;
+    drop(file);
+    if let Err(error) = fs::rename(&path, &archive) {
+        let _ = fs::remove_file(&archive);
+        return Err(error).with_context(|| format!("failed to archive {}", path.display()));
+    }
+    Ok(Some(archive))
+}
+
+fn has_receipt(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => anyhow::bail!(
+            "rehearsal receipt must be a regular file at {}",
+            path.display()
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).with_context(|| format!("failed to inspect {}", path.display())),
+    }
+}
+
+/// Sync a private file, then atomically replace the current receipt.
 pub fn save_rehearsal(state_dir: &Path, receipt: &RehearsalReceipt) -> Result<()> {
     fs::create_dir_all(state_dir)
         .with_context(|| format!("failed to create state dir {}", state_dir.display()))?;
     let path = rehearsal_path(state_dir);
-    let tmp = path.with_extension("json.tmp");
-    let data =
-        serde_json::to_vec_pretty(receipt).context("failed to serialize RehearsalReceipt")?;
-    {
-        let mut f =
-            File::create(&tmp).with_context(|| format!("failed to create {}", tmp.display()))?;
-        f.write_all(&data)
-            .with_context(|| format!("failed to write {}", tmp.display()))?;
-        f.sync_all()
-            .with_context(|| format!("failed to fsync {}", tmp.display()))?;
-    }
-    fs::rename(&tmp, &path)
-        .with_context(|| format!("failed to rename {} -> {}", tmp.display(), path.display()))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".rehearsal-")
+        .tempfile_in(state_dir)
+        .with_context(|| format!("failed to prepare {}", path.display()))?;
+    serde_json::to_writer_pretty(&mut tmp, receipt).context("failed to write rehearsal receipt")?;
+    tmp.flush()?;
+    super::file_sync::sync_all(tmp.as_file(), tmp.path())
+        .with_context(|| format!("failed to sync {}", path.display()))?;
+    tmp.persist(&path)
+        .with_context(|| format!("failed to commit {}", path.display()))?;
     Ok(())
 }
 
@@ -82,7 +110,7 @@ pub fn save_rehearsal(state_dir: &Path, receipt: &RehearsalReceipt) -> Result<()
 /// exist — that's the common "no rehearsal run yet" case, not an error.
 pub fn load_rehearsal(state_dir: &Path) -> Result<Option<RehearsalReceipt>> {
     let path = rehearsal_path(state_dir);
-    if !path.exists() {
+    if !has_receipt(&path)? {
         return Ok(None);
     }
     let mut s = String::new();
@@ -90,8 +118,16 @@ pub fn load_rehearsal(state_dir: &Path) -> Result<Option<RehearsalReceipt>> {
         .with_context(|| format!("failed to open {}", path.display()))?
         .read_to_string(&mut s)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let receipt: RehearsalReceipt =
-        serde_json::from_str(&s).with_context(|| format!("failed to parse {}", path.display()))?;
+    // A serde type error can contain arbitrary retained values. Report
+    // location only, including in structured publication diagnostics.
+    let receipt: RehearsalReceipt = serde_json::from_str(&s).map_err(|error| {
+        anyhow::anyhow!(
+            "failed to parse {} at line {}, column {}",
+            path.display(),
+            error.line(),
+            error.column()
+        )
+    })?;
     Ok(Some(receipt))
 }
 
@@ -109,8 +145,8 @@ mod tests {
             packages_attempted: 3,
             packages_published: 3,
             summary: "rehearsed 3 packages successfully".to_string(),
-            started_at: Utc::now(),
-            completed_at: Utc::now(),
+            started_at: Timestamp::now(),
+            completed_at: Timestamp::now(),
         }
     }
 

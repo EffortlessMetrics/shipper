@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 mod atomic_transitions_tests;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::ops::cargo;
 use crate::plan::PlannedWorkspace;
@@ -33,8 +33,8 @@ use shipper_types::{
 
 use crate::engine::parallel::SendReporter;
 use crate::engine::parallel::policy::policy_effects;
-use crate::engine::parallel::webhook::WebhookEvent;
 use crate::engine::reconcile::reconcile_ambiguous_upload;
+use crate::webhook::WebhookEvent;
 
 /// No Cargo attempt was started for this inconclusive visibility check.
 /// Keep this distinct from a new reconciliation outcome or budget failure.
@@ -75,10 +75,11 @@ pub(crate) fn run_sequential_scheduler(
     opts: &RuntimeOptions,
     st: &mut ExecutionState,
     state_dir: &Path,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     event_log: &mut events::EventLog,
     events_path: &Path,
     reporter: &mut dyn crate::engine::Reporter,
+    notifications: &super::notifications::Sender,
 ) -> Result<Vec<PackageReceipt>> {
     if let Some(resume_from) = opts.resume_from.as_deref()
         && !ws.plan.packages.iter().any(|p| p.name == resume_from)
@@ -91,7 +92,7 @@ pub(crate) fn run_sequential_scheduler(
         event_log,
         events::EventLog::new(),
     )));
-    let send_reporter = Arc::new(SendReporter::new(reporter.suppress_webhook_warnings()));
+    let send_reporter = Arc::new(SendReporter::new(notifications));
     let mut reached_resume_point = opts.resume_from.is_none();
     let run_result = (|| -> Result<Vec<PackageReceipt>> {
         let mut receipts = Vec::new();
@@ -174,10 +175,7 @@ pub(crate) fn run_sequential_scheduler(
                     .map_err(|_| anyhow::anyhow!("sequential publish worker join failed for {key}"))
             })?;
 
-            match result.result {
-                Ok(receipt) => receipts.push(receipt),
-                Err(error) => return Err(error),
-            }
+            receipts.push(result.result?);
         }
 
         crate::engine::parallel::replay_buffered_messages_to_host(reporter, &send_reporter);
@@ -419,7 +417,7 @@ pub(crate) fn emit_retry_backoff(
     attempt: u32,
     max_attempts: u32,
     delay: std::time::Duration,
-    next_attempt_at: DateTime<Utc>,
+    next_attempt_at: Timestamp,
     reason: ErrorClass,
     message: &str,
 ) -> Result<()> {
@@ -454,7 +452,7 @@ fn record_retry_backoff(
     attempt: u32,
     max_attempts: u32,
     delay: std::time::Duration,
-    next_attempt_at: DateTime<Utc>,
+    next_attempt_at: Timestamp,
     reason: &ErrorClass,
     message: &str,
 ) -> Result<()> {
@@ -480,13 +478,13 @@ fn retry_backoff_events(
     attempt: u32,
     max_attempts: u32,
     delay: Duration,
-    next_attempt_at: DateTime<Utc>,
+    next_attempt_at: Timestamp,
     reason: &ErrorClass,
     message: &str,
 ) -> Vec<PublishEvent> {
     vec![
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::RetryScheduled {
                 attempt,
                 max_attempts,
@@ -498,7 +496,7 @@ fn retry_backoff_events(
             package: pkg_label.to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishWaiting {
                 reason: "retry backoff".to_string(),
                 delay_ms: delay.as_millis() as u64,
@@ -507,7 +505,7 @@ fn retry_backoff_events(
             package: pkg_label.to_string(),
         },
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::RetryBackoffStarted {
                 attempt,
                 max_attempts,
@@ -528,7 +526,7 @@ fn rate_limit_observed_event(
     message: &str,
 ) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::RateLimitObserved {
             is_new_crate,
             retry_after_ms: retry_after.map(|delay| delay.as_millis() as u64),
@@ -571,7 +569,7 @@ fn record_readiness_started(
         event_log,
         events_path,
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessStarted { method },
             package: pkg_label.to_string(),
         },
@@ -588,7 +586,7 @@ fn record_readiness_error(
         event_log,
         events_path,
         PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ReadinessError {
                 duration_ms: duration.as_millis() as u64,
             },
@@ -664,7 +662,7 @@ pub(crate) fn publish_package(
     p: &PlannedPackage,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     st: &Arc<Mutex<ExecutionState>>,
     state_dir: &Path,
     event_log: &Arc<Mutex<events::EventLog>>,
@@ -691,7 +689,7 @@ pub(crate) fn publish_package_with_timeout(
     p: &PlannedPackage,
     ws: &PlannedWorkspace,
     opts: &RuntimeOptions,
-    reg: &RegistryClient,
+    reg: Option<&RegistryClient>,
     st: &Arc<Mutex<ExecutionState>>,
     state_dir: &Path,
     event_log: &Arc<Mutex<events::EventLog>>,
@@ -701,7 +699,7 @@ pub(crate) fn publish_package_with_timeout(
 ) -> PackagePublishResult {
     let key = pkg_key(&p.name, &p.version);
     let pkg_label = format!("{}@{}", p.name, p.version);
-    let started_at = Utc::now();
+    let started_at = Timestamp::now();
     let start_instant = Instant::now();
 
     // Shared terminal gate (#153): packages already Published/Skipped in
@@ -729,10 +727,7 @@ pub(crate) fn publish_package_with_timeout(
         return PackagePublishResult { result: Err(error) };
     }
 
-    if matches!(
-        progress.state,
-        PackageState::Published | PackageState::Skipped { .. }
-    ) {
+    if super::publish::finalize::is_successful_terminal_state(&progress.state) {
         let short = short_state(&progress.state);
         reporter.info(&format!(
             "{}@{}: already complete ({})",
@@ -765,7 +760,7 @@ pub(crate) fn publish_package_with_timeout(
                 attempts: progress.attempts,
                 state: progress.state.clone(),
                 started_at,
-                finished_at: Utc::now(),
+                finished_at: Timestamp::now(),
                 duration_ms: start_instant.elapsed().as_millis(),
                 evidence: PackageEvidence {
                     attempts: vec![],
@@ -777,6 +772,14 @@ pub(crate) fn publish_package_with_timeout(
             }),
         };
     }
+
+    let Some(reg) = reg else {
+        return PackagePublishResult {
+            result: Err(anyhow::anyhow!(
+                "{pkg_label}: unfinished work requires a registry client"
+            )),
+        };
+    };
 
     // Resolve legacy visibility-only work under the event writer lock, so a
     // sibling cannot append while we read the retained upload evidence.
@@ -904,7 +907,7 @@ pub(crate) fn publish_package_with_timeout(
             p.name, p.version, prior_reason
         ));
         let mut pending_events = vec![PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciling {
                 method: readiness_config.method,
             },
@@ -915,7 +918,7 @@ pub(crate) fn publish_package_with_timeout(
             reconcile_ambiguous_upload(reg, &p.name, &p.version, &readiness_config);
 
         pending_events.push(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::PublishReconciled {
                 outcome: outcome.clone(),
             },
@@ -926,7 +929,7 @@ pub(crate) fn publish_package_with_timeout(
         match outcome {
             ReconciliationOutcome::Published { .. } => {
                 pending_events.push(PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackagePublished {
                         duration_ms: start_instant.elapsed().as_millis() as u64,
                     },
@@ -956,15 +959,12 @@ pub(crate) fn publish_package_with_timeout(
                     p.version,
                     reconciliation_report_path.display()
                 ));
-                reporter.send_webhook(
-                    &opts.webhook,
-                    WebhookEvent::PublishSucceeded {
-                        plan_id: ws.plan.plan_id.clone(),
-                        package_name: p.name.clone(),
-                        package_version: p.version.clone(),
-                        duration_ms: start_instant.elapsed().as_millis() as u64,
-                    },
-                );
+                reporter.send_webhook(WebhookEvent::PublishSucceeded {
+                    plan_id: ws.plan.plan_id.clone(),
+                    package_name: p.name.clone(),
+                    package_version: p.version.clone(),
+                    duration_ms: start_instant.elapsed().as_millis() as u64,
+                });
                 return PackagePublishResult {
                     result: Ok(PackageReceipt {
                         name: p.name.clone(),
@@ -972,7 +972,7 @@ pub(crate) fn publish_package_with_timeout(
                         attempts: attempt,
                         state: PackageState::Published,
                         started_at,
-                        finished_at: Utc::now(),
+                        finished_at: Timestamp::now(),
                         duration_ms: start_instant.elapsed().as_millis(),
                         evidence: PackageEvidence {
                             attempts: vec![],
@@ -1043,16 +1043,13 @@ pub(crate) fn publish_package_with_timeout(
                     reconciliation_report_path.display(),
                     reason
                 ));
-                reporter.send_webhook(
-                    &opts.webhook,
-                    WebhookEvent::PublishFailed {
-                        plan_id: ws.plan.plan_id.clone(),
-                        package_name: p.name.clone(),
-                        package_version: p.version.clone(),
-                        error_class: format!("{:?}", ErrorClass::Ambiguous),
-                        message: format!("resume reconciliation still inconclusive: {reason}"),
-                    },
-                );
+                reporter.send_webhook(WebhookEvent::PublishFailed {
+                    plan_id: ws.plan.plan_id.clone(),
+                    package_name: p.name.clone(),
+                    package_version: p.version.clone(),
+                    error_class: format!("{:?}", ErrorClass::Ambiguous),
+                    message: format!("resume reconciliation still inconclusive: {reason}"),
+                });
                 return PackagePublishResult {
                     result: Err(crate::engine::PublishStillUnknownError {
                         message: format!(
@@ -1093,7 +1090,7 @@ pub(crate) fn publish_package_with_timeout(
                         event_log,
                         events_path,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::ReadinessComplete {
                                 duration_ms: readiness_started_at.elapsed().as_millis() as u64,
                                 attempts: readiness_evidence.last().map_or(0, |poll| poll.attempt),
@@ -1117,7 +1114,7 @@ pub(crate) fn publish_package_with_timeout(
                         &key,
                         PackageState::Published,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::PackagePublished {
                                 duration_ms: start_instant.elapsed().as_millis() as u64,
                             },
@@ -1131,15 +1128,12 @@ pub(crate) fn publish_package_with_timeout(
                             ))),
                         };
                     }
-                    reporter.send_webhook(
-                        &opts.webhook,
-                        WebhookEvent::PublishSucceeded {
-                            plan_id: ws.plan.plan_id.clone(),
-                            package_name: p.name.clone(),
-                            package_version: p.version.clone(),
-                            duration_ms: start_instant.elapsed().as_millis() as u64,
-                        },
-                    );
+                    reporter.send_webhook(WebhookEvent::PublishSucceeded {
+                        plan_id: ws.plan.plan_id.clone(),
+                        package_name: p.name.clone(),
+                        package_version: p.version.clone(),
+                        duration_ms: start_instant.elapsed().as_millis() as u64,
+                    });
                     return PackagePublishResult {
                         result: Ok(PackageReceipt {
                             name: p.name.clone(),
@@ -1147,7 +1141,7 @@ pub(crate) fn publish_package_with_timeout(
                             attempts: attempt,
                             state: PackageState::Published,
                             started_at,
-                            finished_at: Utc::now(),
+                            finished_at: Timestamp::now(),
                             duration_ms: start_instant.elapsed().as_millis(),
                             evidence: PackageEvidence {
                                 attempts: vec![],
@@ -1164,7 +1158,7 @@ pub(crate) fn publish_package_with_timeout(
                     event_log,
                     events_path,
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::ReadinessTimeout {
                             max_wait_ms: readiness_config.max_total_wait.as_millis() as u64,
                         },
@@ -1224,7 +1218,7 @@ pub(crate) fn publish_package_with_timeout(
                     &key,
                     skipped.clone(),
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::PackageSkipped {
                             reason: "already published".to_string(),
                         },
@@ -1248,7 +1242,7 @@ pub(crate) fn publish_package_with_timeout(
                             reason: "already published".to_string(),
                         },
                         started_at,
-                        finished_at: Utc::now(),
+                        finished_at: Timestamp::now(),
                         duration_ms: start_instant.elapsed().as_millis(),
                         evidence: PackageEvidence {
                             attempts: vec![],
@@ -1321,7 +1315,7 @@ pub(crate) fn publish_package_with_timeout(
                         &key,
                         PackageState::Published,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::PackagePublished {
                                 duration_ms: start_instant.elapsed().as_millis() as u64,
                             },
@@ -1351,7 +1345,7 @@ pub(crate) fn publish_package_with_timeout(
         ));
 
         if !cargo_succeeded {
-            let attempt_started_at = Utc::now();
+            let attempt_started_at = Timestamp::now();
             if let Err(e) = commit_attempt_transition(
                 st,
                 state_dir,
@@ -1388,7 +1382,7 @@ pub(crate) fn publish_package_with_timeout(
                     {
                         let _lease = no_launch.take_lease();
                         let message = "Cargo publish was not launched; check the executable and process setup before resuming".to_string();
-                        let ended_at = Utc::now();
+                        let ended_at = Timestamp::now();
                         if let Err(persistence_error) = commit_with_attempt_detail_transition(
                             st,
                             state_dir,
@@ -1442,7 +1436,7 @@ pub(crate) fn publish_package_with_timeout(
                     attempt,
                     max_attempts: opts.max_attempts,
                     started_at: attempt_started_at,
-                    ended_at: Utc::now(),
+                    ended_at: Timestamp::now(),
                     error_class: Some(ErrorClass::Ambiguous),
                     next_attempt_at: None,
                     redacted_message: Some(message.clone()),
@@ -1468,7 +1462,7 @@ pub(crate) fn publish_package_with_timeout(
                     p.name, p.version
                 ));
             }
-            let attempt_ended_at = Utc::now();
+            let attempt_ended_at = Timestamp::now();
 
             // Collect attempt evidence
             attempt_evidence.push(AttemptEvidence {
@@ -1487,7 +1481,7 @@ pub(crate) fn publish_package_with_timeout(
                     return poisoned_lock("event log");
                 };
                 log.record(PublishEvent {
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                     event_type: EventType::PackageOutput {
                         stdout_tail: out.stdout_tail.clone(),
                         stderr_tail: out.stderr_tail.clone(),
@@ -1507,7 +1501,7 @@ pub(crate) fn publish_package_with_timeout(
 
             if captured.interrupted || crate::ops::process::interruption::requested() {
                 let message = "cargo publish interrupted; process cleanup confirmed; registry reconciliation required".to_string();
-                let ended_at = Utc::now();
+                let ended_at = Timestamp::now();
                 let failure = PublishEvent {
                     timestamp: ended_at,
                     event_type: EventType::PackageFailed {
@@ -1553,7 +1547,7 @@ pub(crate) fn publish_package_with_timeout(
                 };
             }
             if out.exit_code == 0 && !out.timed_out {
-                let completion_timestamp = Utc::now();
+                let completion_timestamp = Timestamp::now();
                 let attempt_detail = AttemptDetail {
                     package: p.name.clone(),
                     version: p.version.clone(),
@@ -1608,7 +1602,7 @@ pub(crate) fn publish_package_with_timeout(
                 } else {
                     classify_cargo_failure(&out.stderr_tail, &out.stdout_tail)
                 };
-                let completion_timestamp = Utc::now();
+                let completion_timestamp = Timestamp::now();
                 last_err = Some((class.clone(), msg.clone()));
                 let mut attempt_detail = AttemptDetail {
                     package: p.name.clone(),
@@ -1665,7 +1659,7 @@ pub(crate) fn publish_package_with_timeout(
                 // truth first so we don't risk a duplicate upload. See #99.
                 if class == ErrorClass::Ambiguous {
                     pending_events.push(PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::PublishReconciling {
                             method: readiness_config.method,
                         },
@@ -1680,7 +1674,7 @@ pub(crate) fn publish_package_with_timeout(
                         reconcile_ambiguous_upload(reg, &p.name, &p.version, &readiness_config);
 
                     pending_events.push(PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::PublishReconciled {
                             outcome: outcome.clone(),
                         },
@@ -1697,7 +1691,7 @@ pub(crate) fn publish_package_with_timeout(
                                 reconciliation_report_path.display()
                             ));
                             pending_events.push(PublishEvent {
-                                timestamp: Utc::now(),
+                                timestamp: Timestamp::now(),
                                 event_type: EventType::PackagePublished {
                                     duration_ms: start_instant.elapsed().as_millis() as u64,
                                 },
@@ -1765,7 +1759,7 @@ pub(crate) fn publish_package_with_timeout(
                                     message: msg.clone(),
                                 };
                                 pending_events.push(PublishEvent {
-                                    timestamp: Utc::now(),
+                                    timestamp: Timestamp::now(),
                                     event_type: EventType::PackageFailed {
                                         class: ErrorClass::Retryable,
                                         message: msg.clone(),
@@ -1830,16 +1824,13 @@ pub(crate) fn publish_package_with_timeout(
 
                             // Notify operators: reconciliation was inconclusive
                             // and human judgment is required.
-                            reporter.send_webhook(
-                                &opts.webhook,
-                                WebhookEvent::PublishFailed {
-                                    plan_id: ws.plan.plan_id.clone(),
-                                    package_name: p.name.clone(),
-                                    package_version: p.version.clone(),
-                                    error_class: format!("{:?}", ErrorClass::Ambiguous),
-                                    message: format!("reconciliation inconclusive: {reason}"),
-                                },
-                            );
+                            reporter.send_webhook(WebhookEvent::PublishFailed {
+                                plan_id: ws.plan.plan_id.clone(),
+                                package_name: p.name.clone(),
+                                package_version: p.version.clone(),
+                                error_class: format!("{:?}", ErrorClass::Ambiguous),
+                                message: format!("reconciliation inconclusive: {reason}"),
+                            });
 
                             return PackagePublishResult {
                                 result: Err(crate::engine::PublishStillUnknownError {
@@ -1871,7 +1862,7 @@ pub(crate) fn publish_package_with_timeout(
                             ));
 
                             pending_events.push(PublishEvent {
-                                timestamp: Utc::now(),
+                                timestamp: Timestamp::now(),
                                 event_type: EventType::PackagePublished {
                                     duration_ms: start_instant.elapsed().as_millis() as u64,
                                 },
@@ -1927,16 +1918,13 @@ pub(crate) fn publish_package_with_timeout(
                         }
 
                         // Send webhook notification: package failed
-                        reporter.send_webhook(
-                            &opts.webhook,
-                            WebhookEvent::PublishFailed {
-                                plan_id: ws.plan.plan_id.clone(),
-                                package_name: p.name.clone(),
-                                package_version: p.version.clone(),
-                                error_class: format!("{:?}", class),
-                                message: msg.clone(),
-                            },
-                        );
+                        reporter.send_webhook(WebhookEvent::PublishFailed {
+                            plan_id: ws.plan.plan_id.clone(),
+                            package_name: p.name.clone(),
+                            package_version: p.version.clone(),
+                            error_class: format!("{:?}", class),
+                            message: msg.clone(),
+                        });
 
                         return PackagePublishResult {
                             result: Err(anyhow::anyhow!(
@@ -2053,7 +2041,7 @@ pub(crate) fn publish_package_with_timeout(
                         event_log,
                         events_path,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::ReadinessComplete {
                                 duration_ms: readiness_started_at.elapsed().as_millis() as u64,
                                 attempts: readiness_evidence.last().map_or(0, |poll| poll.attempt),
@@ -2077,7 +2065,7 @@ pub(crate) fn publish_package_with_timeout(
                         &key,
                         PackageState::Published,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::PackagePublished {
                                 duration_ms: start_instant.elapsed().as_millis() as u64,
                             },
@@ -2094,7 +2082,7 @@ pub(crate) fn publish_package_with_timeout(
                         event_log,
                         events_path,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::ReadinessTimeout {
                                 max_wait_ms: readiness_config.max_total_wait.as_millis() as u64,
                             },
@@ -2179,7 +2167,7 @@ pub(crate) fn publish_package_with_timeout(
                     &key,
                     PackageState::Published,
                     PublishEvent {
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                         event_type: EventType::PackagePublished {
                             duration_ms: start_instant.elapsed().as_millis() as u64,
                         },
@@ -2207,7 +2195,7 @@ pub(crate) fn publish_package_with_timeout(
         }
     }
 
-    let finished_at = Utc::now();
+    let finished_at = Timestamp::now();
     let duration_ms = start_instant.elapsed().as_millis();
 
     if let Some((class, msg)) = last_err {
@@ -2237,7 +2225,7 @@ pub(crate) fn publish_package_with_timeout(
                         event_log,
                         events_path,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::ReadinessComplete {
                                 duration_ms: readiness_started_at.elapsed().as_millis() as u64,
                                 attempts: check_count,
@@ -2261,7 +2249,7 @@ pub(crate) fn publish_package_with_timeout(
                         &key,
                         PackageState::Published,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::PackagePublished {
                                 duration_ms: duration_ms as u64,
                             },
@@ -2275,7 +2263,7 @@ pub(crate) fn publish_package_with_timeout(
                         event_log,
                         events_path,
                         PublishEvent {
-                            timestamp: Utc::now(),
+                            timestamp: Timestamp::now(),
                             event_type: EventType::ReadinessTimeout {
                                 max_wait_ms: readiness_config.max_total_wait.as_millis() as u64,
                             },
@@ -2299,7 +2287,7 @@ pub(crate) fn publish_package_with_timeout(
                                 message: msg.clone(),
                             },
                             PublishEvent {
-                                timestamp: Utc::now(),
+                                timestamp: Timestamp::now(),
                                 event_type: EventType::PackageFailed {
                                     class: class.clone(),
                                     message: msg.clone(),
@@ -2312,16 +2300,13 @@ pub(crate) fn publish_package_with_timeout(
                     }
 
                     // Send webhook notification: publication did not finish
-                    reporter.send_webhook(
-                        &opts.webhook,
-                        WebhookEvent::PublishFailed {
-                            plan_id: ws.plan.plan_id.clone(),
-                            package_name: p.name.clone(),
-                            package_version: p.version.clone(),
-                            error_class: error_class_str,
-                            message: msg.clone(),
-                        },
-                    );
+                    reporter.send_webhook(WebhookEvent::PublishFailed {
+                        plan_id: ws.plan.plan_id.clone(),
+                        package_name: p.name.clone(),
+                        package_version: p.version.clone(),
+                        error_class: error_class_str,
+                        message: msg.clone(),
+                    });
 
                     return PackagePublishResult {
                         result: Err(anyhow::anyhow!("{}@{}: failed: {}", p.name, p.version, msg)),
@@ -2378,15 +2363,12 @@ pub(crate) fn publish_package_with_timeout(
     }
 
     if successful {
-        reporter.send_webhook(
-            &opts.webhook,
-            WebhookEvent::PublishSucceeded {
-                plan_id: ws.plan.plan_id.clone(),
-                package_name: p.name.clone(),
-                package_version: p.version.clone(),
-                duration_ms: duration_ms as u64,
-            },
-        );
+        reporter.send_webhook(WebhookEvent::PublishSucceeded {
+            plan_id: ws.plan.plan_id.clone(),
+            package_name: p.name.clone(),
+            package_version: p.version.clone(),
+            duration_ms: duration_ms as u64,
+        });
     }
 
     PackagePublishResult {

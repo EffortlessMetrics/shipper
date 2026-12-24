@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -152,13 +153,90 @@ def make_archive(path, target, data, *, mode=0o755, member=None, symlink=False):
             archive.addfile(entry, None if symlink else io.BytesIO(data))
 
 
+class PythonSetup(unittest.TestCase):
+    def test_candidate_and_release_share_the_pinned_python_setup(self):
+        candidate = (ROOT / ".github/workflows/native-candidate.yml").read_text(encoding="utf-8")
+        release = WORKFLOW.read_text(encoding="utf-8")
+
+        def setup(workflow, anchor, owner, consumers):
+            # The verifier may itself be behind a YAML alias. Require setup
+            # immediately after checkout, before even the first source check.
+            self.assertEqual(workflow.count("actions/setup-python@"), 1)
+            for job in (owner, *consumers):
+                with self.subTest(job=job):
+                    block = workflow.split(f"\n  {job}:\n", 1)[1]
+                    block = re.split(r"^  [\w-]+:", block, maxsplit=1, flags=re.M)[0]
+                    # A bare python on a persistent runner can inherit
+                    # PYTHONHOME and fail before the verifier even starts.
+                    modes = {
+                        "native": ("source", "smoke"),
+                        "aggregate": ("aggregate",),
+                        "release-identity-gate": ("source",),
+                        "build-binaries": ("smoke",),
+                        "verify-binaries": ("aggregate",),
+                    }.get(job, ())
+                    helper = "scripts/release/verify_binary.py"
+                    self.assertEqual(
+                        [line.split()[:4] for line in block.splitlines() if helper in line],
+                        [["python", "-IB", helper, mode] for mode in modes],
+                    )
+                    steps = re.split(r"^      - ", block.split("\n    steps:\n", 1)[1], flags=re.M)[1:]
+                    first = 1 if job == "release-identity-gate" else 0
+                    self.assertRegex(steps[first], r"^(?:uses: actions/checkout@|[&*]native_checkout)")
+                    step = steps[first + 1].strip()
+                    if job == owner:
+                        self.assertRegex(step, (
+                            rf"\A&{anchor}\n"
+                            r"        uses: actions/setup-python@[0-9a-f]{40}(?: # [^\n]+)?\n"
+                            r"        with:\n"
+                            r"          python-version: '3\.12'\Z"
+                        ))
+                    else:
+                        self.assertEqual(step, f"*{anchor}")
+            return re.findall(r"actions/setup-python@([0-9a-f]{40})", workflow)
+
+        native = setup(candidate, "native_python", "native", ("aggregate", "windows-diagnostic"))
+        public = setup(release, "source_python", "release-identity-gate", (
+            "build-binaries", "verify-binaries", "release-proof-gate", "publish-crates-io",
+            "create-release", "release-rehearse", "release-resume",
+        ))
+        self.assertEqual(native, public)
+
+
+def fixture_compiler_info(repo, env):
+    try:
+        return checked(["rustc", "-vV"], cwd=repo, env=env)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+        raise RuntimeError(
+            "Could not run rustc for the release fixture. Check PATH and, with rustup, "
+            f"install the pin using `rustup toolchain install {TOOLCHAIN}`.\n{detail}"
+        ) from error
+
+
+class FixtureSetup(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX executable lookup")
+    def test_missing_rustc_reports_install_command(self):
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaises(RuntimeError) as failure:
+                fixture_compiler_info(empty, {"PATH": empty})
+        self.assertIsInstance(failure.exception.__cause__, FileNotFoundError)
+        self.assertIn(f"rustup toolchain install {TOOLCHAIN}", str(failure.exception))
+
+
 class BinaryProof(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.storage = tempfile.TemporaryDirectory(prefix="shipper-binary-proof-tests-")
+        cls.addClassCleanup(cls.storage.cleanup)
         cls.repo = Path(cls.storage.name)
         cls.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        cls.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        # A parent such as `cargo +stable test` exports its rustup selection.
+        # Build and inspect the synthetic archive with the checkout's release pin.
+        cls.env.update(
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+            RUSTUP_TOOLCHAIN=TOOLCHAIN, RUSTUP_AUTO_INSTALL="0",
+        )
         checked(["git", "init", "--quiet"], cwd=cls.repo, env=cls.env)
         for key, value in {"user.name": "Release proof fixture", "user.email": "fixture@example.invalid",
                            "commit.gpgsign": "false", "tag.gpgsign": "false"}.items():
@@ -175,7 +253,7 @@ class BinaryProof(unittest.TestCase):
         cls.tree = checked(["git", "rev-parse", "HEAD^{tree}"], cwd=cls.repo, env=cls.env)
         cls.env.update(APPROVED_SHA=cls.sha, APPROVED_TREE=cls.tree, APPROVED_VERSION=VERSION)
         cls.lock_digest = sha256((cls.repo / "Cargo.lock").read_bytes())
-        rustc = checked(["rustc", "-vV"], cwd=cls.repo, env=cls.env)
+        rustc = fixture_compiler_info(cls.repo, cls.env)
         cls.native_target = next(line.removeprefix("host: ") for line in rustc.splitlines() if line.startswith("host: "))
         if cls.native_target not in TARGETS:
             raise RuntimeError(f"native fixture requires a release target host, observed {cls.native_target}")
@@ -184,10 +262,6 @@ class BinaryProof(unittest.TestCase):
         executable = cls.repo / TARGETS[cls.native_target][3]
         checked(["rustc", "--edition=2021", str(source), "-o", str(executable)], cwd=cls.repo, env=cls.env)
         cls.native_data = executable.read_bytes()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.storage.cleanup()
 
     def setUp(self):
         self.artifacts = self.repo / "artifacts"
@@ -423,17 +497,24 @@ cargo() {
             "ops::lock::ownership::tests::held_legacy_workspace_guard_refuses_other_workspace_even_with_force",
             "ops::lock::ownership::tests::canonical_registry_directory_does_not_hide_a_held_legacy_guard",
             "engine::tests::run_rehearsal_smoke_install_happy_path_emits_succeeded_event",
+            "engine::tests::run_rehearsal_smoke_install_requires_a_file_even_without_metadata",
+            "engine::rehearsal::tests::smoke_requires_an_installed_executable_and_matches_any_declared_binary",
         ]
         cli = [
             "clean_refuses_a_held_legacy_guard_beside_a_canonical_registry_directory",
             "clean_preserves_a_child_guard_across_refusal_and_success",
             "retained_admission::retained_admission_reports_refusal_without_consuming_the_checkpoint",
+            "rehearsal_refuses_library_smoke_target_before_claim_or_upload",
+            "rehearsal_cannot_pass_when_cargo_skips_every_binary_and_exits_zero",
+            "rehearsal_v2_receipt_alone_cannot_establish_an_install",
+            "rehearsal_v1_journal_cannot_prove_an_executable_was_installed",
+            "rehearsal_gate_checks_the_requested_install_and_preserves_legacy_start_times",
         ]
         stub = r'''
 cargo() {
     case "$*" in
       "test --locked --offline -p shipper-core --lib -- --test-threads=1 --exact "*) printf '%s' "$CORE" ;;
-      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
+      "test --locked --offline -p shipper-cli --test clean_registry_directories --test e2e_publish --test e2e_rehearse -- --test-threads=1 --exact "*) printf '%s' "$CLI" ;;
       *) return 95 ;;
     esac
     return "$STATUS"
@@ -1067,10 +1148,10 @@ class SourceIdentityProof(unittest.TestCase):
     def test_raw_other_source_bytes_cannot_be_hidden_by_clean_filter(self):
         # Git diff HEAD succeeds because the filter restores the committed
         # source bytes. The actual working file must still be rejected.
-        cleaner = self.repo / ".git" / "clean-mask.sh"
+        cleaner = self.repo / ".git" / "clean mask.sh"
         cleaner.write_text('#!/bin/sh\nprintf "approved\\n"\n', encoding="utf-8")
         cleaner.chmod(0o755)
-        self.git(self.repo, "config", "filter.mask.clean", str(cleaner))
+        self.git(self.repo, "config", "filter.mask.clean", shlex.quote(str(cleaner)))
         (self.repo / ".git" / "info" / "attributes").write_text(
             "source.txt filter=mask\n", encoding="utf-8"
         )

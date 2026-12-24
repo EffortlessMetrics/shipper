@@ -1,0 +1,6 @@
+kind: breaking
+body: Use shipper_duration::DurationError for explicit parse error types. Duration strings and retry units keep their meaning. Carrying nanoseconds beyond the maximum duration now returns an error.
+time: 2026-12-20T00:24:24.754628723-05:00
+custom:
+    Audience: Embedders
+    Importance: Detailed

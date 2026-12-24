@@ -74,8 +74,8 @@ shipper (install face — carries the `shipper` binary + curated lib re-export)
 ```
 
 - **`crates/shipper-core`** — all engine/library logic: plan, preflight, publish, resume, state, ops. No `clap`, no `indicatif`. This is where behavior changes land.
-- **`crates/shipper-cli`** — CLI adapter. Owns `clap` derive types, subcommand dispatch, help text, progress rendering. Exposes `pub fn run() -> anyhow::Result<()>` as the embedding entry point.
-- **`crates/shipper`** — install façade. 3-line binary forwarding to `shipper_cli::run()`, plus a library that re-exports a curated subset of `shipper-core` (`engine`, `plan`, `types`, `config`, `state`, `store`) for drivers that prefer the product name. Changes rarely.
+- **`crates/shipper-cli`** — CLI adapter. Owns `clap` derive types, subcommand dispatch, help text, progress rendering. The binaries call `run_process()`. Wrappers that own signal handling call `run()`. Both return `anyhow::Result<std::process::ExitCode>`.
+- **`crates/shipper`** — install façade. Binary calling `shipper_cli::run_process()`, plus a library that re-exports a curated subset of `shipper-core` (`engine`, `plan`, `types`, `config`, `state`, `store`) for drivers that prefer the product name. Changes rarely.
 
 When touching code: behavior work lives in `shipper-core`; CLI work (arguments, help text, output) lives in `shipper-cli`; the `shipper` crate mostly shouldn't move.
 
@@ -142,6 +142,11 @@ When a candidate implementation is assembled, or the user asks to finish, land, 
 → .claude/skills/verify-live-ci
 → .claude/skills/merge-reconcile
 ```
+
+For **directed review**, keep one reviewer in the same active thread. Ask one
+question at a time across challenge and review. Use each answer to choose the
+next check. Carry forward the subject, evidence and remaining doubts into
+integration. See the native `review-pr` skill for a worked example.
 
 A direct request to review, check, or assess merge readiness invokes `.claude/skills/review-pr` even when CI is already green. Green CI, mergeability, an approval, a bot summary, or zero unresolved threads cannot substitute for the substantive candidate judgment. Repairs require affected challenge, proof, and re-review before live integration is evaluated again.
 

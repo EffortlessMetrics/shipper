@@ -17,16 +17,18 @@
 | `clap_complete` | 4.x | Shell completion generation |
 | `anyhow` | 1.x | Error handling across library and CLI |
 | `thiserror` | 2.x | Typed error definitions |
-| `serde` / `serde_json` / `serde_with` | 1.x / 1.x / 3.x | All structured I/O (config, state, receipts, events) |
+| `serde` / `serde_json` | 1.x / 1.x | Structured I/O for config, state, receipts and events |
+| `serde_with` | 3.x | Integer milliseconds in evidence and the shared timestamp adapter |
 | `cargo_metadata` | 0.23.x | Reading workspace manifests |
 | `reqwest` | 0.13.x (blocking + json + rustls) | Registry HTTP API + webhook delivery |
-| `chrono` | 0.4.x | Timestamps in events and receipts |
-| `humantime` | 2.x | Human-readable duration parsing/formatting |
+| `jiff` | 1.1.x | UTC timestamps in plans and evidence, HTTP retry dates and policy calendars |
+| `awhile` | 0.9.x | Parse and format durations, including retry delay strings |
 | `tokio` | 1.x | Async primitives (limited use; most logic is sync) |
 | `toml` | 1.x | `.shipper.toml` parsing |
 | `console` / `indicatif` | 0.16.x / 0.18.x | TTY output + progress bars |
-| `sha2` | 0.10.x | Plan ID computation |
-| `aes-gcm` / `hmac` | 0.10 / 0.13 | State encryption (optional) |
+| `sha2` | 0.11.x | Plan and receipt digests, key derivation and signatures |
+| `aes-gcm` / `pbkdf2` | 0.11 / 0.13 | State encryption and key derivation |
+| `hmac` | 0.13 | Webhook signatures |
 | `which` | 8.x | Tool discovery (`cargo`, `git`) |
 | `dirs` / `gethostname` / `hex` / `rand` | misc | Standard utilities |
 
@@ -35,6 +37,7 @@
 | Crate | Purpose |
 |---|---|
 | `insta` (with `yaml` feature) | Snapshot tests |
+| `yaml_serde` | Validation of generated CI snippets |
 | `proptest` | Property-based tests |
 | `serial_test` | Serializing tests that mutate env or global state |
 | `tiny_http` | Mock registry servers for tests (real registries are never hit) |
@@ -67,8 +70,8 @@ Development uses GitHub-hosted runners. Choose the workflow by what you need to 
 
 | Workflow | When it runs and what it checks |
 |---|---|
-| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Trusted, review-ready PRs, pushes to `main`, merge groups and manual runs use Rust 1.95.0 on Linux. The required result covers lint, workspace tests, doctests, package verification and CLI help. |
-| [CI](../.github/workflows/ci.yml) | Trusted, review-ready PRs to `main` run policy checks. Pushes to `main` run policy and Cargo Audit. The full twelve-job suite runs weekly and on demand. |
+| [Routed Rust Small](../.github/workflows/em-ci-routed-rust.yml) | Merge groups and manual runs use Rust 1.95.0 on Linux. The required result covers lint, workspace tests, doctests, package verification and CLI help. |
+| [CI](../.github/workflows/ci.yml) | The merge queue runs policy and Cargo Audit. The full twelve-job suite runs weekly and on demand. |
 | [Native candidate proof](../.github/workflows/native-candidate.yml) | A separate manual run checks packaged executables and recovery on Linux, Windows and both macOS architectures. |
 | [Release](../.github/workflows/release.yml) | Only `EffortlessMetrics/shipper` can run release jobs, including publication and resume. |
 

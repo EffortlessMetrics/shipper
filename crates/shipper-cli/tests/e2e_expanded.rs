@@ -15,6 +15,9 @@ use tiny_http::{Header, Response, Server, StatusCode};
 #[path = "e2e_expanded/containment_context.rs"]
 mod containment_context;
 
+#[path = "e2e_expanded/operator_output.rs"]
+mod operator_output;
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -28,6 +31,13 @@ fn write_file(path: &Path, content: &str) {
 
 fn shipper_cmd() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+}
+
+fn tempdir_with_spaces() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("release evidence ")
+        .tempdir()
+        .expect("tempdir")
 }
 
 #[path = "support/dry_run.rs"]
@@ -193,6 +203,14 @@ fn normalize_tempdir_paths(raw: &str, tempdir: &Path) -> String {
         normalized = normalized.replace(drive_stripped, "<TMPDIR>");
     }
 
+    // Cargo can show the fixture relative to the current package. The
+    // common ancestor varies when testing an archive under the temp root.
+    // Match only complete components from this fixture, even with spaces.
+    for (separator, _) in slash_path.match_indices('/') {
+        let relative = &slash_path[separator + 1..];
+        normalized = normalized.replace(&format!("../{relative}/"), "<TMPDIR>/");
+    }
+
     if let Some(leaf_name) = tempdir.file_name().and_then(|name| name.to_str()) {
         let variants = [format!("Temp/{leaf_name}"), format!("temp/{leaf_name}")];
         for variant in variants {
@@ -227,6 +245,20 @@ fn normalize_tempdir_paths_handles_mnt_stripped_cargo_diagnostics() {
         normalize_tempdir_paths(raw, Path::new("/mnt/ci-scratch/tmp/run/.tmp123")),
         "--> <TMPDIR>/Cargo.toml:1:6"
     );
+}
+
+#[test]
+fn normalize_tempdir_paths_handles_cargo_relative_to_an_unpacked_crate() {
+    for relative in ["../../../.tmp123", "../../test build/.tmp123"] {
+        let raw = format!("--> {relative}/Cargo.toml:1:6 (also .tmp1234/Cargo.toml)");
+        assert_eq!(
+            normalize_stderr(&normalize_tempdir_paths(
+                &raw,
+                Path::new("/test build/.tmp123")
+            )),
+            "--> <TMPDIR>/Cargo.toml:1:6 (also .tmp1234/Cargo.toml)"
+        );
+    }
 }
 
 #[test]
@@ -283,6 +315,14 @@ fn normalize_tempdir_stderr(raw: &str, tempdir: &Path) -> String {
             .replace(&tempdir.replace('\\', "/"), "<TMPDIR>")
             .replace('\\', "/"),
     )
+}
+
+fn normalize_evidence_stderr(raw: &str, workspace: &Path) -> String {
+    // Match the whole workspace before the generic formatter splits paths on
+    // whitespace. A path pointing at a different state directory must still fail.
+    let stderr = normalize_tempdir_stderr(raw, workspace);
+    assert!(stderr.contains("<TMPDIR>/.shipper"), "{stderr}");
+    normalize_output(&stderr)
 }
 
 fn normalize_tempdir_json_output(raw: &str, tempdir: &Path) -> String {
@@ -528,7 +568,10 @@ fn write_remediation_dry_run_artifact(
     state_dir: &Path,
     receipt_path: &Path,
 ) -> PathBuf {
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(receipt_path).unwrap()).unwrap();
     let output = loopback_shipper_cmd()
+        .args(["--registry", receipt["registry"]["name"].as_str().unwrap()])
         .timeout(std::time::Duration::from_secs(15))
         .arg("--manifest-path")
         .arg(root.join("Cargo.toml"))
@@ -636,31 +679,45 @@ fn spawn_registry(expected_requests: usize) -> TestRegistry {
 // 1. Version flag
 // ===========================================================================
 
+fn assert_closed_stdout_error(args: &[&str], diagnostic: &str) {
+    // Close the reader before spawning so even a short write fails
+    // deterministically. This also works without a Unix /dev/full.
+    let (reader, writer) = std::io::pipe().expect("output pipe");
+    drop(reader);
+    let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+        .args(args)
+        .stdout(writer)
+        .output()
+        .expect("run with a closed consumer");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+    assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
+    assert!(!stderr.contains("panicked"), "{args:?}: {stderr}");
+}
+
+#[test]
+fn version_output_closed_pipe_reports_a_write_error_without_panicking() {
+    for args in [&["--version"][..], &["--version", "--verbose"]] {
+        assert_closed_stdout_error(args, "failed to write version output");
+    }
+}
+
 #[test]
 fn version_output_format() {
-    let output = loopback_shipper_cmd()
-        .arg("--version")
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let trimmed = stdout.trim();
-    // Plain `--version` stays terse; build metadata moves behind
-    // `--version --verbose`.
-    assert!(
-        trimmed.starts_with("shipper "),
-        "expected version to start with 'shipper ', got: {trimmed}"
-    );
-    assert!(
-        !trimmed.contains('\n'),
-        "plain --version should stay single-line, got: {trimmed}"
-    );
-    let version_part = trimmed.strip_prefix("shipper ").unwrap();
-    assert!(
-        version_part.contains('.'),
-        "version should contain a dot: {version_part}"
-    );
+    let td = tempdir().expect("tempdir");
+    let expected = concat!("shipper ", env!("CARGO_PKG_VERSION"), "\n");
+    for flags in [&[][..], &["--quiet"], &["--format", "json"]] {
+        let output = shipper_cmd()
+            .current_dir(td.path())
+            .arg("--version")
+            .args(flags)
+            .output()
+            .expect("run outside a workspace");
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    assert_eq!(fs::read_dir(td.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -676,6 +733,22 @@ fn version_output_verbose_includes_build_metadata() {
     assert!(stdout.contains("\ncommit: "));
     assert!(stdout.contains("\nbuild:  "));
     assert!(stdout.contains("\nrustc:  "));
+
+    #[cfg(shipper_packaged)]
+    {
+        let metadata: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../.cargo_vcs_info.json")).unwrap();
+        let git = &metadata["git"];
+        let expected = if git["dirty"] == true {
+            "unknown"
+        } else {
+            &git["sha1"].as_str().unwrap()[..7]
+        };
+        assert_eq!(
+            stdout.lines().nth(1).unwrap(),
+            format!("commit: {expected}")
+        );
+    }
 }
 
 // ===========================================================================
@@ -1093,53 +1166,57 @@ fn clean_no_state_dir_snapshot() {
 // 8. Completion command
 // ===========================================================================
 
-#[test]
-fn completion_bash_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "bash"])
-        .output()
-        .expect("failed to run");
+const COMPLETION_SHELLS: [(&str, &str); 5] = [
+    ("bash", "_shipper()"),
+    ("elvish", "arg-completer[shipper]"),
+    ("fish", "complete -c shipper"),
+    (
+        "powershell",
+        "Register-ArgumentCompleter -Native -CommandName 'shipper'",
+    ),
+    ("zsh", "#compdef shipper"),
+];
 
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "bash completion should produce non-empty output"
-    );
-    assert!(
-        stdout.contains("shipper"),
-        "bash completion should reference 'shipper'"
-    );
+#[test]
+fn completion_closed_output_reports_a_write_error_without_panicking() {
+    for (shell, _) in COMPLETION_SHELLS {
+        assert_closed_stdout_error(
+            &["completion", shell, "--quiet"],
+            "failed to write shell completion",
+        );
+    }
 }
 
 #[test]
-fn completion_powershell_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "powershell"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "powershell completion should produce non-empty output"
-    );
-}
-
-#[test]
-fn completion_zsh_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "zsh"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "zsh completion should produce non-empty output"
-    );
+#[serial_test::serial]
+fn completion_scripts_are_workspace_free_and_machine_clean_even_in_quiet_mode() {
+    let td = tempdir().expect("tempdir");
+    for (shell, registration) in COMPLETION_SHELLS {
+        let generate = |flags: &[&str]| {
+            let output = shipper_cmd()
+                .current_dir(td.path())
+                .env("CARGO_REGISTRY_TOKEN", "completion-sentinel")
+                .args(["completion", shell])
+                .args(flags)
+                .output()
+                .expect("generate completion");
+            assert!(output.status.success(), "{shell}");
+            assert!(output.stderr.is_empty(), "{shell}");
+            String::from_utf8(output.stdout).expect("script")
+        };
+        let script = generate(&[]);
+        assert!(script.contains(registration), "{shell} registration");
+        assert!(
+            script.contains("remediate") && script.contains("azure-devops"),
+            "{shell}"
+        );
+        assert!(!script.contains("completion-sentinel"));
+        assert!(
+            script == generate(&["--quiet", "--format", "json"]),
+            "{shell} output changed"
+        );
+    }
+    assert_eq!(fs::read_dir(td.path()).unwrap().count(), 0);
 }
 
 // ===========================================================================
@@ -1193,7 +1270,7 @@ fn ci_circleci_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_circleci", normalize_output(&stdout));
+    assert_snapshot!("ci_circleci", stdout);
 }
 
 /// Snapshot: CI Azure DevOps output.
@@ -1215,7 +1292,7 @@ fn ci_azure_devops_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_azure_devops", normalize_output(&stdout));
+    assert_snapshot!("ci_azure_devops", stdout);
 }
 
 // ===========================================================================
@@ -1263,7 +1340,8 @@ fn error_missing_ci_subcommand_snapshot() {
         .output()
         .expect("failed to run");
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     let normalized = normalize_stderr(&stderr);
     assert_snapshot!("error_missing_ci_subcommand", normalized);
@@ -1292,13 +1370,21 @@ fn error_nonexistent_package_snapshot() {
 
 /// Snapshot: error when an invalid --retry-strategy value is provided.
 #[test]
+#[serial_test::serial]
 fn error_invalid_retry_strategy_snapshot() {
+    // Plan loads metadata before checking the strategy. Use a dependency-free
+    // fixture instead of resolving the packaged CLI's own sibling crates.
+    let td = tempdir().expect("tempdir");
+    create_workspace(td.path());
     let output = loopback_shipper_cmd()
+        .current_dir(td.path())
+        .env("CARGO_NET_OFFLINE", "true")
         .args(["--retry-strategy", "bogus", "plan"])
         .output()
         .expect("failed to run");
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!("error_invalid_retry_strategy", normalize_stderr(&stderr));
 }
@@ -1457,6 +1543,60 @@ fn config_validate_invalid_toml_snapshot() {
     assert_snapshot!("config_validate_invalid_toml", normalized);
 }
 
+fn disconnected_diagnostics(cwd: &Path, args: &[&str]) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    std::process::Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+        .args(args)
+        .current_dir(cwd)
+        .env("CARGO_NET_OFFLINE", "true")
+        .stderr(writer)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn closed_stderr_preserves_first_run_usage() {
+    let td = tempdir().unwrap();
+    let output = disconnected_diagnostics(td.path(), &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_dir(td.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn closed_stderr_keeps_inspection_results_on_stdout() {
+    let td = tempdir().unwrap();
+    let archive = td.path().join("archive");
+    fs::create_dir(&archive).unwrap();
+    let args = [
+        "inspect-receipt",
+        "--format",
+        "json",
+        "--state-dir",
+        archive.to_str().unwrap(),
+    ];
+    let missing = disconnected_diagnostics(td.path(), &args);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+
+    let receipt = archive.join("receipt.json");
+    write_remediation_receipt(&receipt);
+    let original = fs::read(&receipt).unwrap();
+    let report = disconnected_diagnostics(td.path(), &args);
+    assert_eq!(report.status.code(), Some(0));
+    let expected: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(actual["plan_id"], expected["plan_id"]);
+    assert_eq!(actual["packages"], expected["packages"]);
+    assert_eq!(fs::read(&receipt).unwrap(), original);
+
+    create_workspace(td.path());
+    let empty = disconnected_diagnostics(td.path(), &["inspect-events", "--format", "json"]);
+    assert_eq!(empty.status.code(), Some(0));
+    assert!(empty.stdout.is_empty());
+}
+
 /// Config validate on a nonexistent file fails with an error.
 #[test]
 fn config_validate_nonexistent_fails() {
@@ -1514,7 +1654,7 @@ fn ci_gitlab_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("ci_gitlab", normalize_output(&stdout));
+    assert_snapshot!("ci_gitlab", stdout);
 }
 
 // ===========================================================================
@@ -1629,7 +1769,7 @@ fn plan_multi_crate_snapshot() {
 /// Snapshot: inspect-events output when no events file exists.
 #[test]
 fn inspect_events_empty_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     let output = loopback_shipper_cmd()
@@ -1645,44 +1785,9 @@ fn inspect_events_empty_snapshot() {
         .clone();
 
     let stdout = String::from_utf8(output).expect("utf8");
-    assert_snapshot!("inspect_events_empty", normalize_output(&stdout));
-}
-
-// ===========================================================================
-// 19. Completion — fish and elvish shells
-// ===========================================================================
-
-#[test]
-fn completion_fish_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "fish"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "fish completion should produce non-empty output"
-    );
-    assert!(
-        stdout.contains("shipper"),
-        "fish completion should reference 'shipper'"
-    );
-}
-
-#[test]
-fn completion_elvish_generates_output() {
-    let output = loopback_shipper_cmd()
-        .args(["completion", "elvish"])
-        .output()
-        .expect("failed to run");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        !stdout.is_empty(),
-        "elvish completion should produce non-empty output"
+    assert_snapshot!(
+        "inspect_events_empty",
+        normalize_output(&normalize_tempdir_paths(&stdout, td.path()))
     );
 }
 
@@ -1781,6 +1886,9 @@ fn help_rehearse_snapshot() {
     assert!(stdout.contains("matching `[[registries.registries]]` entry"));
     assert!(stdout.contains("rejects every crates.io-family host"));
     assert!(stdout.contains("does not prove DNS or administrative isolation"));
+    assert!(stdout.contains("`cargo install` ignores"));
+    assert!(stdout.contains("`$CARGO_HOME/config.toml`"));
+    assert!(stdout.contains("`CARGO_REGISTRIES_<NAME>_INDEX`"));
     assert!(!stdout.contains("throwaway alternate registry"));
     assert!(!stdout.contains("crates.io account"));
     assert_snapshot!(
@@ -2004,6 +2112,77 @@ fn plan_yank_reason_matches_human_json_and_compromised_modes() {
     assert_eq!(compromised["entries"].as_array().map(Vec::len), Some(1));
     assert_eq!(compromised["entries"][0]["name"], "core-lib");
     assert_eq!(compromised["entries"][0]["reason"], approved);
+}
+
+#[test]
+#[serial_test::serial]
+fn containment_help_examples_execute_only_the_reviewed_json_plan() {
+    let td = tempdir().unwrap();
+    create_multi_crate_workspace(td.path());
+    let state = td.path().join(".shipper");
+    let receipt = state.join("receipt.json");
+    write_remediation_receipt(&receipt);
+    let before = fs::read(&receipt).unwrap();
+    let fake = write_fake_yank_cargo(td.path(), false);
+    let log = td.path().join("cargo-yank.log");
+    let help = shipper_cmd()
+        .args(["plan-yank", "--help"])
+        .assert()
+        .success();
+    let text = String::from_utf8_lossy(&help.get_output().stdout);
+    // Parse the documented argv without a shell. Limit effectful tests to
+    // this one exact fake-Cargo invocation and a temporary workspace.
+    let example = |prefix: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing example {prefix}"))
+    };
+    let run = |line: &str| {
+        let mut cmd = shipper_cmd();
+        cmd.current_dir(td.path())
+            .env("SHIPPER_CARGO_BIN", &fake)
+            .env("SHIPPER_FAKE_CARGO_LOG", &log)
+            .args(line.split_whitespace().skip(1));
+        cmd
+    };
+    let plan = example("shipper plan-yank ")
+        .strip_suffix(" > yank-plan.json")
+        .unwrap();
+    assert_eq!(
+        plan,
+        "shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build --format json"
+    );
+    let planned = run(plan).assert().success();
+    let json: serde_json::Value = serde_json::from_slice(&planned.get_output().stdout).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(json["entries"][0]["name"], "top-app");
+    assert_eq!(json["entries"][0]["reason"], "affected-build");
+    assert_eq!(json["registry"], "crates-io");
+    fs::write(
+        td.path().join("yank-plan.json"),
+        &planned.get_output().stdout,
+    )
+    .unwrap();
+    run("shipper fix-forward --format json").assert().success();
+    assert!(!log.exists());
+    assert!(!state.join("events.jsonl").exists());
+    let execute = example("shipper yank ");
+    assert_eq!(
+        execute,
+        "shipper yank --registry crates-io --plan yank-plan.json"
+    );
+    run(execute).assert().success();
+    let calls = fs::read_to_string(log).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    assert!(
+        calls.contains("top-app")
+            && calls.contains("0.4.0")
+            && calls.contains("--registry crates-io"),
+        "{calls}"
+    );
+    assert_eq!(read_jsonl(&state.join("events.jsonl")).len(), 1);
+    assert_eq!(fs::read(&receipt).unwrap(), before);
 }
 
 #[test]
@@ -3215,7 +3394,8 @@ fn error_missing_config_subcommand_snapshot() {
         .output()
         .expect("failed to run");
 
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!("error_missing_config_subcommand", normalize_stderr(&stderr));
 }
@@ -3340,7 +3520,7 @@ fn resume_no_state_file_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "resume_no_state_file",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_output(&normalize_tempdir_stderr(&stderr, td.path()))
     );
 }
 
@@ -3367,7 +3547,7 @@ fn resume_no_state_file_exit_code() {
 #[test]
 #[serial_test::serial]
 fn resume_corrupted_state_file_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
     let state_dir = td.path().join(".shipper");
     fs::create_dir_all(&state_dir).expect("mkdir");
@@ -3386,7 +3566,7 @@ fn resume_corrupted_state_file_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "resume_corrupted_state_file",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -3394,7 +3574,7 @@ fn resume_corrupted_state_file_snapshot() {
 #[test]
 #[serial_test::serial]
 fn resume_empty_state_file_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
     let state_dir = td.path().join(".shipper");
     fs::create_dir_all(&state_dir).expect("mkdir");
@@ -3413,7 +3593,7 @@ fn resume_empty_state_file_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "resume_empty_state_file",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -3424,7 +3604,7 @@ fn resume_empty_state_file_snapshot() {
 /// Snapshot: preflight in a non-git directory (without --allow-dirty) fails.
 #[test]
 fn preflight_non_git_directory_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     // Use a bogus API base that won't be contacted (git check fails first)
@@ -3445,7 +3625,7 @@ fn preflight_non_git_directory_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_non_git_directory",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -3481,6 +3661,15 @@ fn preflight_allow_dirty_snapshot() {
         .expect("failed to run");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains('\x1b'),
+        "redirected preflight must be plain"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "Finishability: NOT PROVEN")
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!("--- stdout ---\n{stdout}--- stderr ---\n{stderr}");
     assert_snapshot!(
@@ -3794,6 +3983,456 @@ fn inspect_events_preserves_append_order_and_original_timestamps() {
     );
 }
 
+const ARCHIVED_PLAN_EVENT: &str = r#"{"timestamp":"2025-01-01T00:00:00Z","event_type":{"type":"plan_created","plan_id":"archive-419","package_count":1},"package":"all"}"#;
+
+// Exercise the executable with the same retained bytes that the normal
+// workspace-relative path reads. The fake Cargo records even an attempted
+// metadata lookup that a fallback might otherwise swallow.
+#[test]
+#[serial_test::serial]
+fn retained_inspection_works_without_cargo_or_workspace() {
+    let root = tempdir().expect("tempdir");
+    create_workspace(root.path());
+    let evidence = root.path().join(".shipper");
+    let events = evidence.join("events.jsonl");
+    let receipt = evidence.join("receipt.json");
+    let event = ARCHIVED_PLAN_EVENT;
+    write_file(&events, event);
+    write_remediation_receipt(&receipt);
+    let receipt_bytes = fs::read(&receipt).unwrap();
+    let outside = tempdir().unwrap();
+    let fake_dir = tempdir().unwrap();
+    let proxy = write_fake_yank_cargo(fake_dir.path(), true);
+    let fake = fake_dir
+        .path()
+        .join(if cfg!(windows) { "cargo.cmd" } else { "cargo" });
+    fs::rename(proxy, &fake).unwrap();
+    let search_path = std::env::join_paths(std::iter::once(fake_dir.path().to_owned()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    let log = fake_dir.path().join("calls");
+
+    for command in ["inspect-events", "inspect-receipt"] {
+        for format in ["json", "text"] {
+            let baseline = shipper_cmd()
+                .current_dir(root.path().join("demo"))
+                .args([command, "--format", format])
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+            let inspected = shipper_cmd()
+                .current_dir(outside.path())
+                .env("CARGO", &fake)
+                .env("SHIPPER_CARGO_BIN", &fake)
+                .env("PATH", &search_path)
+                .env("SHIPPER_FAKE_CARGO_LOG", &log)
+                .arg("--state-dir")
+                .arg(&evidence)
+                .args([command, "--format", format])
+                .assert()
+                .success()
+                .stderr(contains("Workspace correlation unavailable"))
+                .get_output()
+                .stdout
+                .clone();
+            assert_eq!(inspected, baseline);
+            assert!(
+                !inspected.contains(&0x1b),
+                "unexpected color in redirected {command} {format}"
+            );
+            let expected_id = if command == "inspect-events" {
+                "archive-419"
+            } else {
+                "plan-remediate-json"
+            };
+            assert!(String::from_utf8(inspected).unwrap().contains(expected_id));
+        }
+    }
+    assert!(!log.exists());
+    // The same Cargo trap fires for durable status, which still needs the checkout.
+    shipper_cmd()
+        .current_dir(outside.path())
+        .env("CARGO", &fake)
+        .env("SHIPPER_CARGO_BIN", &fake)
+        .env("PATH", &search_path)
+        .env("SHIPPER_FAKE_CARGO_LOG", &log)
+        .arg("--state-dir")
+        .arg(&evidence)
+        .args(["status", "--durable"])
+        .assert()
+        .failure()
+        .stderr(contains("failed to load release plan"));
+    assert!(log.is_file());
+    assert_eq!(fs::read(&receipt).unwrap(), receipt_bytes);
+    // A legacy migration would populate missing fields from the machine
+    // viewing the archive, including a Cargo probe. Fail without doing that.
+    fs::remove_file(&log).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&receipt_bytes).unwrap();
+    legacy["receipt_version"] = "shipper.receipt.v1".into();
+    legacy.as_object_mut().unwrap().remove("environment");
+    let original = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&receipt, &original).unwrap();
+    shipper_cmd()
+        .current_dir(outside.path())
+        .env("CARGO", &fake)
+        .env("SHIPPER_CARGO_BIN", &fake)
+        .env("PATH", &search_path)
+        .env("SHIPPER_FAKE_CARGO_LOG", &log)
+        .arg("--state-dir")
+        .arg(&evidence)
+        .args(["inspect-receipt", "--format", "json"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains("failed to parse receipt"));
+    assert!(!log.exists());
+    assert_eq!(fs::read(receipt).unwrap(), original);
+    assert_eq!(fs::read(events).unwrap(), event.as_bytes());
+    assert_eq!(fs::read_dir(evidence).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn retained_inspection_reports_closed_output_without_panicking() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let outside = tempdir().unwrap();
+    let archive = tempdir().unwrap();
+    let receipt = archive.path().join("receipt.json");
+    let events = archive.path().join("events.jsonl");
+    write_remediation_receipt(&receipt);
+    let original = fs::read(&receipt).unwrap();
+    let journal = format!("{ARCHIVED_PLAN_EVENT}\n");
+    write_file(&events, &journal);
+
+    for (command, follow, expected) in [
+        ("inspect-receipt", false, "failed to write receipt output"),
+        ("inspect-events", false, "failed to write event output"),
+        ("inspect-events", true, "failed to write event output"),
+    ] {
+        for format in ["text", "json"] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let mut child = Command::new(assert_cmd::cargo::cargo_bin!("shipper-cli"))
+                .current_dir(outside.path())
+                .env("CARGO_REGISTRY_TOKEN", "inspection-sentinel")
+                .arg("--state-dir")
+                .arg(archive.path())
+                .args([command, "--quiet", "--format", format])
+                .args(follow.then_some("--follow"))
+                .stdout(writer)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            // A swallowed error in follow mode would otherwise hang the suite.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().unwrap().is_none() {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{command} {format} follow={follow} did not stop on a closed pipe");
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let output = child.wait_with_output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{command} {format}: {stderr}"
+            );
+            assert!(stderr.contains(expected), "{command} {format}: {stderr}");
+            assert!(!stderr.contains("panicked"), "{stderr}");
+            assert!(!stderr.contains("inspection-sentinel"));
+            assert_eq!(fs::read(&receipt).unwrap(), original);
+            assert_eq!(fs::read(&events).unwrap(), journal.as_bytes());
+            assert_eq!(fs::read_dir(archive.path()).unwrap().count(), 2);
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn retained_inspection_preserves_legacy_partial_and_explicit_results() {
+    let root = tempdir().unwrap();
+    create_workspace(root.path());
+    let archive = root.path().join(".shipper");
+    let path = archive.join("receipt.json");
+    write_remediation_receipt(&path);
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["environment"]["shipper_version"] = "0.4.0".into();
+    raw["packages"][0]["state"] = serde_json::json!({"state":"pending"});
+    raw["packages"][0]["attempts"] = 0.into();
+    raw.as_object_mut().unwrap().remove("execution_result");
+    for (explicit, expected) in [
+        (None, "partial_failure"),
+        (Some("success"), "success"),
+        (Some("complete_failure"), "complete_failure"),
+    ] {
+        if let Some(value) = explicit {
+            raw["execution_result"] = value.into();
+        }
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        for dir in [archive.as_path(), Path::new(".shipper")] {
+            let inspect = |format| {
+                shipper_cmd()
+                    .current_dir(root.path().join("demo"))
+                    .args(["inspect-receipt", "--format", format, "--state-dir"])
+                    .arg(dir)
+                    .assert()
+                    .success()
+                    .get_output()
+                    .stdout
+                    .clone()
+            };
+            let json: serde_json::Value = serde_json::from_slice(&inspect("json")).unwrap();
+            assert_eq!(json["execution_result"], expected);
+            let text = String::from_utf8(inspect("text")).unwrap();
+            assert!(
+                text.contains(&format!("Execution result: {expected}")),
+                "{text}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn retained_inspection_rejects_missing_and_corrupt_evidence() {
+    let root = tempdir().unwrap();
+    write_file(&root.path().join("Cargo.toml"), "broken manifest!");
+    let evidence = root.path().join("archive");
+    for (command, filename, missing, corrupt) in [
+        (
+            "inspect-events",
+            "events.jsonl",
+            "No event logs found",
+            "failed to read event log",
+        ),
+        (
+            "inspect-receipt",
+            "receipt.json",
+            "no receipt at",
+            "failed to parse receipt",
+        ),
+    ] {
+        let inspect = || {
+            let mut cmd = shipper_cmd();
+            cmd.current_dir(root.path())
+                .arg("--state-dir")
+                .arg(&evidence)
+                .arg(command);
+            cmd
+        };
+        for format in ["json", "text"] {
+            inspect()
+                .args(["--format", format])
+                .assert()
+                .failure()
+                .stdout("")
+                .stderr(contains(missing));
+        }
+        let artifact = evidence.join(filename);
+        write_file(&artifact, "{}");
+        for format in ["json", "text"] {
+            inspect()
+                .args(["--format", format])
+                .assert()
+                .failure()
+                .stdout("")
+                .stderr(contains(corrupt));
+        }
+        assert_eq!(fs::read(&artifact).unwrap(), b"{}");
+        fs::remove_file(artifact).unwrap();
+    }
+    assert_eq!(fs::read_dir(&evidence).unwrap().count(), 0);
+
+    let receipt = evidence.join("receipt.json");
+    write_remediation_receipt(&receipt);
+    let wrong_family = fs::read_to_string(&receipt)
+        .unwrap()
+        .replace("shipper.receipt.v2", "shipper.state.v2");
+    fs::write(&receipt, &wrong_family).unwrap();
+    for format in ["json", "text"] {
+        shipper_cmd()
+            .current_dir(root.path())
+            .arg("--state-dir")
+            .arg(&evidence)
+            .args(["inspect-receipt", "--format", format])
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(contains("invalid receipt version"));
+    }
+    assert_eq!(fs::read_to_string(receipt).unwrap(), wrong_family);
+    assert!(!root.path().join("Cargo.lock").exists());
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn inspect_events_refuses_a_dangling_journal_before_reading_sidecars() {
+    let root = tempdir().unwrap();
+    let archive = root.path().join("archive");
+    let journal = archive.join("events.jsonl");
+    let sidecar = archive.join("preflight-only-other.events.jsonl");
+    let event = r#"{"timestamp":"2025-01-01T00:00:00Z","event_type":{"type":"plan_created","plan_id":"sidecar-only","package_count":1},"package":"all"}"#;
+    write_file(&sidecar, event);
+    std::os::unix::fs::symlink("missing-journal", &journal).unwrap();
+
+    for format in ["json", "text"] {
+        shipper_cmd()
+            .current_dir(root.path())
+            .arg("--state-dir")
+            .arg(&archive)
+            .args(["inspect-events", "--format", format])
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(contains(journal.display().to_string()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn retained_inspection_names_a_dangling_sidecar_with_or_without_a_journal() {
+    let root = tempdir().unwrap();
+    let archive = root.path().join("archive");
+    fs::create_dir(&archive).unwrap();
+    let sidecar = archive.join("preflight-only-other.events.jsonl");
+    std::os::unix::fs::symlink("missing-sidecar", &sidecar).unwrap();
+    let journal = archive.join("events.jsonl");
+    let event = r#"{"timestamp":"2025-01-01T00:00:00Z","event_type":{"type":"plan_created","plan_id":"retained","package_count":1},"package":"all"}"#;
+
+    for has_journal in [true, false] {
+        if has_journal {
+            write_file(&journal, event);
+        } else {
+            fs::remove_file(&journal).unwrap();
+        }
+        for format in ["json", "text"] {
+            shipper_cmd()
+                .current_dir(root.path())
+                .arg("--state-dir")
+                .arg(&archive)
+                .args(["inspect-events", "--format", format])
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(contains(sidecar.display().to_string()));
+            assert_eq!(
+                fs::read_link(&sidecar).unwrap(),
+                Path::new("missing-sidecar")
+            );
+            assert!(!archive.join("missing-sidecar").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn retained_inspection_reports_journal_damage_before_a_dangling_sidecar() {
+    for directory in [false, true] {
+        let root = tempdir().unwrap();
+        let archive = root.path().join("archive");
+        fs::create_dir(&archive).unwrap();
+        let journal = archive.join("events.jsonl");
+        if directory {
+            fs::create_dir(&journal).unwrap();
+        } else {
+            write_file(&journal, "{bad json\n");
+        }
+        let sidecar = archive.join("preflight-only-other.events.jsonl");
+        std::os::unix::fs::symlink("missing-sidecar", &sidecar).unwrap();
+
+        for format in ["json", "text"] {
+            shipper_cmd()
+                .current_dir(root.path())
+                .arg("--state-dir")
+                .arg(&archive)
+                .args(["inspect-events", "--format", format])
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(contains(journal.display().to_string()))
+                .stderr(contains(sidecar.display().to_string()).not());
+        }
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn retained_inspection_stops_at_the_first_bad_log_and_keeps_complete_logs() {
+    let td = tempdir().unwrap();
+    let archive = td.path().join("detached evidence");
+    let journal = archive.join("events.jsonl");
+    let sidecar = archive.join("preflight-only-01.events.jsonl");
+    let later = archive.join("preflight-only-02.events.jsonl");
+    let event = r#"{"timestamp":"2025-01-01T00:00:00Z","event_type":{"type":"plan_created","plan_id":"original","package_count":1},"package":"all"}"#;
+    let damaged = format!(
+        "{}\n{}\n",
+        event.replace("original", "not-complete"),
+        event.replace("plan_created", "private-marker")
+    );
+    for format in ["json", "text"] {
+        let inspect = || {
+            let mut cmd = shipper_cmd();
+            cmd.current_dir(td.path())
+                .args(["inspect-events", "--format", format, "--state-dir"])
+                .arg(&archive);
+            cmd
+        };
+        write_file(&journal, event);
+        let complete = inspect().assert().success().get_output().stdout.clone();
+        assert!(String::from_utf8_lossy(&complete).contains("original"));
+        write_file(&sidecar, &damaged);
+        write_file(&later, &event.replace("original", "later"));
+        let failed = inspect()
+            .assert()
+            .code(1)
+            .stderr(contains(sidecar.display().to_string()))
+            .stderr(contains("line 2"))
+            .stderr(contains("private-marker").not());
+        assert_eq!(failed.get_output().stdout, complete);
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), damaged);
+        fs::remove_file(&sidecar).unwrap();
+        fs::remove_file(&later).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[serial_test::serial]
+fn retained_inspection_rejects_nonregular_inputs_before_reading() {
+    for (command, file) in [
+        ("inspect-events", "events.jsonl"),
+        ("inspect-receipt", "receipt.json"),
+    ] {
+        let td = tempdir().unwrap();
+        let path = td.path().join(file);
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        for format in ["json", "text"] {
+            shipper_cmd()
+                .args([command, "--format", format, "--state-dir"])
+                .arg(td.path())
+                .assert()
+                .code(1)
+                .stdout("")
+                .stderr(contains(path.display().to_string()))
+                .stderr(contains("regular file"));
+        }
+        assert_eq!(fs::read_link(&path).unwrap(), Path::new("/dev/null"));
+    }
+}
+
 /// Snapshot: inspect-events with a populated events file.
 #[test]
 fn inspect_events_with_data_snapshot() {
@@ -3823,7 +4462,10 @@ fn inspect_events_with_data_snapshot() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_snapshot!("inspect_events_with_data", normalize_output(&stdout));
+    assert_snapshot!(
+        "inspect_events_with_data",
+        normalize_output(&normalize_tempdir_paths(&stdout, td.path()))
+    );
 }
 
 /// Snapshot: inspect-events --format json omits human headers.
@@ -4500,7 +5142,7 @@ fn help_ci_gitlab_snapshot() {
 /// Snapshot: preflight with --format json in a non-git directory.
 #[test]
 fn preflight_json_format_non_git_snapshot() {
-    let td = tempdir().expect("tempdir");
+    let td = tempdir_with_spaces();
     create_workspace(td.path());
 
     let output = loopback_shipper_cmd()
@@ -4521,7 +5163,7 @@ fn preflight_json_format_non_git_snapshot() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_snapshot!(
         "preflight_json_format_non_git",
-        normalize_output(&normalize_stderr(&stderr))
+        normalize_evidence_stderr(&stderr, td.path())
     );
 }
 
@@ -4547,7 +5189,8 @@ fn inspect_events_malformed_snapshot() {
         .output()
         .expect("failed to run");
 
-    // Should either succeed with warnings or fail — just snapshot whatever happens
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined = format!(
@@ -4556,7 +5199,7 @@ fn inspect_events_malformed_snapshot() {
     );
     assert_snapshot!(
         "inspect_events_malformed",
-        normalize_output(&normalize_stderr(&combined))
+        normalize_output(&normalize_tempdir_stderr(&combined, td.path()))
     );
 }
 
@@ -4653,8 +5296,36 @@ fn plan_max_attempts_zero_accepted() {
     assert!(output.status.success());
 }
 
+#[test]
+#[serial_test::serial]
+fn plan_retry_jitter_accepts_the_inclusive_endpoints() {
+    let td = tempdir().expect("tempdir");
+    create_workspace(td.path());
+    for value in ["0.0", "1.0"] {
+        shipper_cmd()
+            .current_dir(td.path())
+            .args(["plan", "--retry-jitter", value])
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn plan_retry_jitter_is_checked_before_workspace_discovery() {
+    let td = tempdir().expect("tempdir");
+    shipper_cmd()
+        .current_dir(td.path())
+        .args(["plan", "--retry-jitter", "NaN"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(contains("--retry-jitter must be between 0.0 and 1.0"));
+}
+
 /// Snapshot: error when --retry-jitter is out of range (> 1.0).
 #[test]
+#[serial_test::serial]
 fn plan_retry_jitter_out_of_range_snapshot() {
     let td = tempdir().expect("tempdir");
     create_workspace(td.path());
@@ -4666,9 +5337,13 @@ fn plan_retry_jitter_out_of_range_snapshot() {
         .output()
         .expect("failed to run");
 
-    // Capture whatever happens — plan may still succeed since jitter is only used at publish
+    assert!(!td.path().join("Cargo.lock").exists());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--retry-jitter"), "{stderr}");
+    assert!(stderr.contains("between 0.0 and 1.0"), "{stderr}");
     let combined = format!(
         "exit_code: {:?}\n--- stdout ---\n{}--- stderr ---\n{}",
         output.status.code(),

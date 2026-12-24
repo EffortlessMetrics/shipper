@@ -1,0 +1,6 @@
+kind: fixed
+body: Report completion output failures on stderr with exit code 1 across all five shells. Check the generated file before installing it using the new shell setup guide.
+time: 2026-12-15T15:43:32.110942042-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

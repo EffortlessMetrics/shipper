@@ -1,0 +1,6 @@
+kind: maintenance
+body: Queue admission reads the effective main rules with a read-only GitHub Actions token. Maintainers cross-check the configuration before enqueueing.
+time: 2026-12-23T01:48:58.427066347Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

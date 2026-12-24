@@ -8,7 +8,7 @@ const A: &str = "a@1.0.0";
 
 fn event(package: &str, event_type: EventType) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: package.into(),
         event_type,
     }
@@ -51,9 +51,9 @@ fn readiness() -> PublishEvent {
 }
 fn journal(mut events: Vec<PublishEvent>) -> EventLog {
     let mut log = EventLog::new();
-    let at = Utc::now();
+    let at = Timestamp::now();
     for (i, e) in events.iter_mut().enumerate() {
-        e.timestamp = at + Duration::seconds(i as i64 * 3);
+        e.timestamp = at + SignedDuration::from_secs(i as i64 * 3);
     }
     for e in events {
         log.record(e);
@@ -80,7 +80,7 @@ fn second_attempt(events: Vec<PublishEvent>, allowed: bool) -> Result<()> {
 }
 
 fn retry() -> Vec<PublishEvent> {
-    let at = Utc::now() + Duration::seconds(30);
+    let at = Timestamp::now() + SignedDuration::from_secs(30);
     vec![
         plan_created_event(),
         attempt(1),
@@ -156,7 +156,7 @@ fn legacy_backoff_needs_a_complete_retryable_sequence_on_the_same_version() -> R
         next_attempt_at, ..
     } = &mut shifted[5].event_type
     {
-        *next_attempt_at += Duration::milliseconds(1);
+        *next_attempt_at += SignedDuration::from_millis(1);
     }
     second_attempt(shifted, false)?;
     let mut modern = valid;
@@ -271,7 +271,7 @@ fn verify_recorded_ends(events: Vec<PublishEvent>, ceiling: u32) -> Result<()> {
         rebuild_state_from_events(&path, StateRebuildOptions::new(Registry::crates_io()))?;
     for detail in &mut state.attempt_history {
         // Sample before the output, as in the actual writer.
-        detail.ended_at = detail.started_at + Duration::seconds(1);
+        detail.ended_at = detail.started_at + SignedDuration::from_secs(1);
         detail.max_attempts = ceiling;
     }
     let receipt = receipt(
@@ -294,7 +294,7 @@ fn verify_recorded_ends(events: Vec<PublishEvent>, ceiling: u32) -> Result<()> {
         .iter()
         .find(|event| matches!(event.event_type, EventType::PackageOutput { .. }))
         .expect("first Cargo output");
-    first.ended_at = output.timestamp + Duration::milliseconds(1);
+    first.ended_at = output.timestamp + SignedDuration::from_millis(1);
     let error = verify_finalization_consistency(&path, &state, &receipt, None)
         .expect_err("the old writer sampled before the output");
     assert!(

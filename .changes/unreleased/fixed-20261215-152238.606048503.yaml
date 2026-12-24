@@ -1,0 +1,6 @@
+kind: fixed
+body: Generate GitLab, CircleCI and Azure jobs with explicit approval, a shared checkout-relative publish and artifact path, and no cached release evidence. Set SHIPPER_VERSION to the approved release before running them.
+time: 2026-12-15T15:22:38.606048503-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

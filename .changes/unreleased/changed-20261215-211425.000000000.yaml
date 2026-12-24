@@ -1,0 +1,6 @@
+kind: changed
+body: Bound webhook queues and shutdown waits. Inspect acknowledged, failed, dropped and uncertain deliveries in the target state directory without changing publication outcomes.
+time: 2026-12-15T21:14:25Z
+custom:
+  Audience: Operators
+  Importance: Detailed

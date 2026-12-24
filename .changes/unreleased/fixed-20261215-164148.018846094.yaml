@@ -1,0 +1,6 @@
+kind: fixed
+body: Show the packaged CLI source commit in `shipper --version --verbose`. Vendored builds no longer report a surrounding project’s commit. Dirty or invalid package metadata reports `unknown`. Failed version writes return exit code 1.
+time: 2026-12-15T16:41:48.018846094-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

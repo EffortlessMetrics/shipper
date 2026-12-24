@@ -1,0 +1,6 @@
+kind: fixed
+body: Workspace preflight now uses a fresh build directory for each check. Cargo verifies edits to sibling crates even when their versions stay the same. Allow space for a clean build.
+time: 2026-12-20T03:51:07.451393567Z
+custom:
+    Audience: Operators
+    Importance: Detailed

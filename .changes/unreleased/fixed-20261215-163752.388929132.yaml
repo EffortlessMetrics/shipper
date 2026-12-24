@@ -1,0 +1,6 @@
+kind: fixed
+body: Failed preflight checks now point to the selected workspace and the relevant audit log. The guidance explains why a readable owners list cannot establish permission to publish.
+time: 2026-12-15T16:37:52.388929132-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

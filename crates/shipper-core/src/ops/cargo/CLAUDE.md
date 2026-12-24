@@ -6,8 +6,8 @@
 
 ## Public-to-crate API
 
-Re-exported at `shipper::cargo` (preserved backward compatibility with the old
-`shipper-cargo` public surface).
+External callers import `shipper_core::cargo`. Within `shipper-core`, the same
+module is available as `crate::cargo`.
 
 - `CargoOutput` — value type: exit code, stdout/stderr tails, duration, timed-out flag.
 - `cargo_publish(workspace_root, package, registry, allow_dirty, no_verify, output_lines, timeout)` — spawn `cargo publish -p <pkg>` with optional wall-clock timeout.

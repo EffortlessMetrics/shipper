@@ -1,0 +1,6 @@
+kind: maintenance
+body: Run every routed Rust Small producer with the same pinned compiler and check the active Rust and Cargo versions before building.
+time: 2026-12-15T20:09:09.827068-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

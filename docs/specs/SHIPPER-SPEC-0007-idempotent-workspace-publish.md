@@ -55,13 +55,27 @@ Shipper publishes **missing package versions** (registry truth), not
 
 ### Minimal operational chain
 
-```bash
-cargo install shipper --locked
+Use the intended release binary in a clean checkout with a fresh
+[local state directory](../reference/state-files.md#before-the-first-run).
+If evidence from a previous attempt exists, preserve it and follow
+[interruption recovery](../tutorials/recover-from-interruption.md) first.
+An unversioned install selects the public release. Building a checkout
+does not replace the installed binary.
 
+```bash
+shipper --version
+shipper doctor
 shipper status
-shipper preflight --policy safe
-shipper publish --policy safe
+shipper plan
+shipper preflight --policy safe --preflight-only
 ```
+
+Stop for review. Compare the version, registry, plan ID and package versions
+with the intended release. A completed preflight can return zero even for
+`failed` or `not_proven`. Stop on either verdict. The standalone assessment
+keeps a separate audit log. Even a `proven` assessment does not grant
+publication authority. Only a release owner with explicit approval should
+continue to the [live step](../how-to/publish-missing-workspace-crates.md#publish-the-approved-release).
 
 ### Scenario/exit contract
 
@@ -73,7 +87,12 @@ shipper publish --policy safe
 | Real publish failure | non-zero | Record failure; stop safely |
 | Ambiguous cargo result, registry proves published | `0` | Mark published; do not retry blindly |
 | Ambiguous cargo result, registry cannot prove outcome | non-zero | Stop before unsafe retry |
-| CI interrupted mid-run | interrupted/non-zero | `shipper resume` continues without duplicate publish |
+| CI interrupted mid-run | interrupted/non-zero | Preserve all evidence. Use the matching release binary and resume only when the durable decision, source and registry evidence agree that it is safe. |
+
+The table assumes the result reached the caller. A lost final report can
+return `1` after a successful or partial upload. Preserve the state directory,
+discard incomplete output and [inspect the evidence](../failure-modes.md#recover-from-a-lost-report)
+before another attempt.
 
 ### Retry configuration admission (#362)
 
@@ -123,7 +142,9 @@ For `shipper publish --format json`, the command envelope must carry:
   detailed evidence remains the package states, receipt, and reconciliation
   artifact.
 - A pre-receipt controlled stop emits `shipper.publish.error.v1` on stderr,
-  keeps stdout empty in JSON mode, and does not claim or synthesize a receipt.
+  emits no completion document for that target and claims no receipt.
+  With multiple registries, earlier targets may have already emitted complete
+  documents and saved receipts.
   In this error envelope, its failed-retryable package therefore keeps
   `safe_to_rerun.value: false` with a `safe_to_rerun.reason` that says direct
   `publish` rerun is not authorized. When the exact state, event, and

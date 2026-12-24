@@ -1,0 +1,6 @@
+kind: fixed
+body: Restore publication evidence as regular files. Broken links can no longer look like a fresh run. Check access and the original passphrase if durable status cannot read encrypted files.
+time: 2026-12-16T00:21:10Z
+custom:
+  Audience: Operators
+  Importance: Detailed

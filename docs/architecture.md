@@ -41,11 +41,11 @@ shipper (install face and curated product-name library re-export)
 
 This direction is load-bearing:
 
-- `shipper` is the supported install facade. Its binary forwards to
-  `shipper_cli::run()`, and its library re-exports a curated subset of
-  `shipper-core` for callers that prefer the product name. Public registry
-  installs use `cargo install shipper --locked`; local checkout install smoke
-  uses `cargo install --path crates/shipper --locked`.
+- `shipper` is the supported install package. Its binary calls
+  `shipper_cli::run_process()` and forwards the exit code. Its library
+  re-exports a curated subset of `shipper-core`. Install the public package
+  with `cargo install shipper --locked` or test a checkout with
+  `cargo install --path crates/shipper --locked`.
 - `shipper-cli` owns command parsing, help text, progress rendering, snapshots,
   and human/JSON output. It maps user intent to `shipper-core`.
 - `shipper-core` owns release behavior: plan, preflight, publish, resume,
@@ -193,9 +193,23 @@ shipper plan
 
 ### Plan
 
-Reads the workspace via `cargo_metadata`, filters publishable crates,
-topologically sorts by intra-workspace dependencies, and computes a stable
-`plan_id` over workspace identity, dependency graph, and versions.
+Shipper reads Cargo metadata, selects the publishable crates for the
+target registry and orders them dependency first. The
+[plan ID calculation](../crates/shipper-core/src/plan/assembly.rs)
+hashes these UTF-8 lines with SHA-256, using an LF after **every** line.
+
+1. The effective registry API base.
+2. One `name@version` line for each selected package, in plan order.
+
+For a single package, the bytes could be
+`https://crates.io\nalpha@0.1.0\n`. The digest is lowercase hexadecimal.
+Changing a dependency can affect selection or order. An extra dependency
+that preserves both can leave the ID unchanged, as can editing source,
+moving the workspace or changing the registry name alone.
+
+Verify the checkout, commit, archive bytes and release approval separately.
+[Retained state](reference/state-files.md) also records the registry
+settings that publish and resume check before reusing evidence.
 
 ### Preflight
 
@@ -207,8 +221,11 @@ estimates. It produces a `Finishability` assessment:
 - `NotProven`
 - `Failed`
 
-For first-publish runs of brand-new crates, `NotProven` can be the correct
-outcome because production registry visibility cannot be proven before publish.
+A completed assessment can exit zero for any of these verdicts.
+Check the [preflight report](preflight.md) for the matching plan. A skipped
+dry run supplies no verification result. A public owners response cannot
+establish that the credential can publish. A first release can still
+have a `NotProven` verdict after a successful dry run.
 
 ### Publish
 
@@ -235,9 +252,9 @@ states before continuing.
 |---|---|---|
 | `StateStore` | `shipper_core::state::store` | Persistence abstraction. Filesystem-backed today; designed for future backends. |
 | `Reporter` | `shipper_core::engine` | Pluggable output handler for publish/preflight progress. |
-| `RegistryClient` | `shipper-registry` | Trait-based registry API access for mock-friendly registry checks. |
+| `RegistryClient` | `shipper-registry` | Concrete client for API and visibility checks under the registry policy. |
 | `ErrorClass` | `shipper-types` | `Retryable`, `Permanent`, and `Ambiguous` cargo failure classification. |
-| `PublishReconciliation` | `shipper-types` | Registry-truth reconciliation evidence for ambiguous publish outcomes. |
+| `ReconciliationOutcome` | `shipper-types` | Registry-truth reconciliation evidence for ambiguous publish outcomes. |
 | `PublishPolicy` / `VerifyMode` / `ReadinessMethod` | `shipper-types` | Configuration enums controlling safety/speed tradeoffs. |
 | `Finishability` | `shipper-types` | Preflight proof outcome. |
 
@@ -254,7 +271,7 @@ See [INVARIANTS.md](INVARIANTS.md) for the truth/projection/summary contract.
 
 ## Dependency Graph
 
-Arrows read as "depends on"; only `shipper-*` edges are shown.
+Arrows show direct dependencies between Shipper crates in normal builds.
 
 ```text
 shipper -> shipper-cli (optional, default feature)
@@ -264,26 +281,25 @@ shipper-cli -> shipper-core
 shipper-cli -> shipper-types
 shipper-cli -> shipper-config
 shipper-cli -> shipper-duration
-shipper-cli -> shipper-retry
+shipper-cli -> shipper-output-sanitizer
 
 shipper-core -> shipper-types
 shipper-core -> shipper-config
 shipper-core -> shipper-registry
 shipper-core -> shipper-retry
-shipper-core -> shipper-duration
 shipper-core -> shipper-encrypt
 shipper-core -> shipper-webhook
 shipper-core -> shipper-cargo-failure
 shipper-core -> shipper-output-sanitizer
-shipper-core -> shipper-sparse-index
 
 shipper-config -> shipper-types
 shipper-config -> shipper-encrypt
 shipper-config -> shipper-webhook
 shipper-config -> shipper-retry
+shipper-config -> shipper-registry
 
 shipper-registry -> shipper-sparse-index
-shipper-registry -> shipper-output-sanitizer
+shipper-registry -> shipper-types
 
 shipper-types -> shipper-encrypt
 shipper-types -> shipper-duration

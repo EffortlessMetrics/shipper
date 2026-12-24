@@ -1,0 +1,6 @@
+kind: maintenance
+body: Check the registry readiness deadline and request order separately from scripted retries so slow CI workers can complete a single poll without a false failure.
+time: 2026-12-23T02:23:29.797128456Z
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

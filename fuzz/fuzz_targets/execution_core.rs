@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::Utc;
+use shipper_types::Timestamp;
 
 fuzz_target!(|input: (Vec<u8>, Vec<u8>, u8, bool)| {
     let (name_bytes, version_bytes, attempt, use_linear) = input;
@@ -36,8 +36,8 @@ fuzz_target!(|input: (Vec<u8>, Vec<u8>, u8, bool)| {
         state_version: "shipper.state.v1".to_string(),
         plan_id: "fuzz-plan".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::from([(
             key.clone(),
@@ -46,7 +46,7 @@ fuzz_target!(|input: (Vec<u8>, Vec<u8>, u8, bool)| {
                 version,
                 attempts: 0,
                 state: PackageState::Pending,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         )]),
     };

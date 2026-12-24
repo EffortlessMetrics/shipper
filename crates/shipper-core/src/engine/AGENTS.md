@@ -41,6 +41,11 @@ except `lib.rs` re-exports and `shipper-cli`.
   `publish/admission.rs`; later-attempt admission belongs to `transition.rs`
   under the same shared state lock. Registry reconciliation cannot clear a
   local process hold. Rehearsal owns the existing invocation key throughout.
+- `engine/notifications.rs` owns each admitted run's bounded webhook queue
+  and delivery summary. Keep the owner inside the state lock through success
+  and controlled stop. Exercise stalled callbacks at process exit and count
+  fake Cargo calls independently. Dispatch, acknowledgment and publication
+  are three separate observations.
 - `engine/test_readiness.rs` - test-only reporter/event adapter for the
   engine-level readiness characterization tests.
 - `engine/parallel/` — wave-based parallel publish (was the standalone

@@ -8,8 +8,8 @@ This file provides agent-specific guidance for working in crate shipper-cli.
 
 - Crate: shipper-cli
 - Path: crates/shipper-cli
-- Workspace root: repository root for the current checkout; use repo-relative paths from this file
-- Primary entry: src/lib.rs (`run()`); `src/main.rs` is the thin binary shim
+- Use the current checkout root for workspace commands.
+- `src/lib.rs` owns `run()` and `run_process()`. The binary in `src/main.rs` calls `run_process()` and forwards the exit code.
 
 ## Useful commands
 
@@ -27,6 +27,45 @@ cargo clippy -p shipper-cli --all-targets --all-features -- -D warnings
 - Preserve public API compatibility unless the request explicitly asks for breaking changes.
 - When touching serialization or state formats, update tests and related snapshots in the same crate.
 - Prefer using existing fixtures and helpers rather than introducing inline test data.
+
+## Keep process fixtures local
+
+Use `tests/support/git_fixture.rs` for Git writes in a temporary repository.
+A hook can export a different index and worktree. Check that a caller's staged
+and untracked files survive the test. Run lockfile creation and Doctor from
+the same fixture directory with the same temporary Cargo home.
+
+When a fake Cargo directory leads `PATH`, use
+`tests/support/cargo_proxy.rs` for the real executable. A bare `cargo`
+can start the proxy again. Test the selected path before forwarding.
+Give bounded metadata and interruption tests their own offline
+`CARGO_HOME`. A concurrent build can otherwise hold the shared package
+cache lock past a recovery deadline. Check the fixture controls below.
+
+```bash
+cargo test --locked -p shipper-cli --test e2e_doctor_summary
+cargo test --locked -p shipper-cli --test e2e_publish fake_cargo_forwarding
+cargo test --locked -p shipper-cli --test e2e_resume interruption:: # Linux
+```
+
+## Verify help and usage errors together
+
+Exercise the built `cli_command()` that the binary parses. After global
+propagation, edit options in place with `mut_args`. Removing and reinserting
+an argument can leave Clap's flag index stale and send a help request into a
+handler. Keep the recursive parser test for both help flags. Check that a
+missing provider or config action returns exit 2 with empty stdout. These
+errors reuse the same descriptions but have separate snapshots.
+
+```bash
+cargo test --locked -p shipper-cli --lib -- every_help_flag_exits
+cargo test --locked -p shipper-cli --test cli_snapshots --test e2e_expanded -- help error_missing_
+```
+
+Inspect the affected snapshots and run the full CLI suite. For examples that
+would change a registry, execute the documented arguments in a disposable
+workspace with fake Cargo. Check the target, exact calls, evidence and a
+refusal that makes zero calls.
 
 ## GitHub Actions recipe
 

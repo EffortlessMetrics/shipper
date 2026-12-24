@@ -1,0 +1,6 @@
+kind: fixed
+body: "The config help examples now create and validate files in a fresh directory. If the output directory is missing, config init explains how to create it or select another path."
+time: 2026-12-22T04:44:22Z
+custom:
+    Audience: Operators
+    Importance: Detailed

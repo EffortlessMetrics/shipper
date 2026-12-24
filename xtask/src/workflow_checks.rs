@@ -2,22 +2,18 @@
 //!
 //! Three subcommands:
 //!
-//! - `cargo xtask check-workflow-surfaces`  — every `.github/workflows/*.yml`
+//! - `cargo xtask check-workflow-surfaces`  — each `.yml` or `.yaml` workflow
 //!   (and `.github/dependabot.yml`) must be receipted in
 //!   `policy/workflow-allowlist.toml`. Each entry must name a
 //!   `process_policy` and `network_policy` that exist in their respective
 //!   ledgers.
-//! - `cargo xtask check-process-policy`     — for each receipted workflow,
-//!   scan its file content for command names; flag commands present in any
-//!   other process profile but NOT in this workflow's declared profile.
-//! - `cargo xtask check-network-policy`     — for each receipted workflow,
-//!   scan its file content for `https?://<host>` URLs; flag hostnames not in
-//!   the declared network profile.
+//! - `cargo xtask check-process-policy` compares recognized command names
+//!   in workflow run blocks with each workflow's process profile.
+//! - `cargo xtask check-network-policy` checks literal HTTP(S) hostnames
+//!   against the workflow's allowed endpoints and their subdomains.
 //!
-//! All three accept `--mode advisory|blocking-allowlist|blocking-strict`.
-//! The user's spec for PR 8 says explicitly "start simple": these checks are
-//! grep-style heuristics, not full YAML/AST parsers. Advisory mode is the
-//! default and what CI runs (PR 10).
+//! These checks are static heuristics. CI runs them in blocking-allowlist
+//! mode. All modes require readable input, including advisory reports.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -262,11 +258,13 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .collect();
     let process_profiles = load_profile_names(&workspace_root, PROCESS_ALLOWLIST)?;
     let network_profiles = load_profile_names(&workspace_root, NETWORK_ALLOWLIST)?;
-    let today = today_iso();
+    let today = crate::dates::today_iso();
 
     // unreceipted / unused
     let entry_paths: BTreeSet<String> = entries.iter().filter_map(|e| e.path.clone()).collect();
-    let workflow_set: BTreeSet<&str> = workflows.iter().map(String::as_str).collect();
+    // Both guard checks must analyze the same bytes. Only read paths from
+    // the Git inventory, never arbitrary paths supplied by ledger entries.
+    let contents = workflow_contents(&workspace_root, &workflows)?;
 
     let unreceipted: Vec<String> = workflows
         .iter()
@@ -278,7 +276,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .filter_map(|e| {
             e.path
                 .as_ref()
-                .filter(|p| !workflow_set.contains(p.as_str()))
+                .filter(|p| !contents.contains_key(p.as_str()))
                 .cloned()
         })
         .collect();
@@ -304,7 +302,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .iter()
         .filter_map(|e| {
             e.expires.as_ref().and_then(|exp| {
-                if date_is_past(exp, &today) {
+                if crate::dates::date_is_past(exp, &today) {
                     Some(ExpiredEntry {
                         entry: format!("workflow: {}", e.path.clone().unwrap_or_default()),
                         expires: exp.clone(),
@@ -321,7 +319,7 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         .iter()
         .filter_map(|e| {
             e.review_after.as_ref().and_then(|rev| {
-                if date_is_past(rev, &today) {
+                if crate::dates::date_is_past(rev, &today) {
                     Some(StaleEntry {
                         entry: format!("workflow: {}", e.path.clone().unwrap_or_default()),
                         review_after: rev.clone(),
@@ -361,19 +359,19 @@ pub fn check_workflow_surfaces(mode: Mode) -> Result<()> {
         }
     }
 
-    let repository_guard_violations = repository_guard_violations(&workspace_root, &entries);
-    let authority_violations = workflow_authority_violations(&workspace_root, &entries);
+    let repository_guard_violations = repository_guard_violations(&contents, &entries);
+    let authority_violations = workflow_authority_violations(&contents, &entries);
 
     // Reconcile every authority finding against the exact exception ledger.
-    // `NaiveDate::MAX` as the fallback fails closed: with no readable date,
+    // `Date::MAX` as the fallback fails closed: with no readable date,
     // every record reads as expired rather than as a live authorization.
-    let today_date = NaiveDate::parse_from_str(&today, "%Y-%m-%d").ok();
+    let today_date = Date::strptime("%F", &today).ok();
     let (authority_records, invalid_authority_ledger) =
         load_authority_records(&workspace_root, today_date);
     let reconciliation = reconcile_authority_exceptions(
         &authority_violations,
         &authority_records,
-        today_date.unwrap_or(NaiveDate::MAX),
+        today_date.unwrap_or(Date::MAX),
     );
 
     let findings = WorkflowFindings {
@@ -748,7 +746,7 @@ fn render_authority_exception_sections(out: &mut String, r: &WorkflowReport) {
 }
 
 fn repository_guard_violations(
-    workspace_root: &Path,
+    contents: &BTreeMap<&str, String>,
     entries: &[RawWorkflowEntry],
 ) -> Vec<RepositoryGuardViolation> {
     let mut violations = Vec::new();
@@ -770,8 +768,11 @@ fn repository_guard_violations(
             None => continue,
         };
 
-        let content = read_workflow_content(workspace_root, &path).unwrap_or_default();
-        let unguarded_jobs = workflow_jobs_missing_repository_guard(&content, &required_repository);
+        let Some(content) = contents.get(path.as_str()) else {
+            // A removed workflow is already reported as an unused entry.
+            continue;
+        };
+        let unguarded_jobs = workflow_jobs_missing_repository_guard(content, &required_repository);
         if unguarded_jobs.is_empty() {
             continue;
         }
@@ -808,7 +809,7 @@ struct PermissionScope {
 /// syntax validation remains actionlint's responsibility; this function owns
 /// only authority-bearing patterns that need a stable policy signal.
 fn workflow_authority_violations(
-    workspace_root: &Path,
+    contents: &BTreeMap<&str, String>,
     entries: &[RawWorkflowEntry],
 ) -> Vec<WorkflowAuthorityFinding> {
     let mut findings = Vec::new();
@@ -820,14 +821,14 @@ fn workflow_authority_violations(
         let Some(path) = entry.path.as_deref() else {
             continue;
         };
-        let Ok(content) = read_workflow_content(workspace_root, path) else {
+        let Some(content) = contents.get(path) else {
             continue;
         };
         findings.extend(analyze_workflow_authority(
             path,
             entry.kind.as_deref().unwrap_or("unknown"),
             entry.required_repository_guard.as_deref(),
-            &content,
+            content,
         ));
     }
 
@@ -1149,7 +1150,7 @@ fn authority_finding_identity(finding: &WorkflowAuthorityFinding) -> String {
 fn reconcile_authority_exceptions(
     findings: &[WorkflowAuthorityFinding],
     records: &[AuthorityException],
-    today: NaiveDate,
+    today: Date,
 ) -> AuthorityReconciliation {
     let mut out = AuthorityReconciliation::default();
     let mut consumed = vec![false; records.len()];
@@ -1177,7 +1178,7 @@ fn reconcile_authority_exceptions(
             let record = &records[first];
             // An unparseable review date is treated as expired: a record whose
             // lifecycle cannot be read has no lifecycle.
-            let live = NaiveDate::parse_from_str(record.review_after.trim(), "%Y-%m-%d")
+            let live = Date::strptime("%F", record.review_after.trim())
                 .is_ok_and(|review_after| review_after >= today);
             if live {
                 out.authorized.push(AuthorizedException {
@@ -1201,7 +1202,7 @@ fn reconcile_authority_exceptions(
                     repository_boundary: finding.repository_boundary.clone(),
                     owner: record.owner.clone(),
                     review_after: record.review_after.clone(),
-                    today: today.format("%Y-%m-%d").to_string(),
+                    today: today.to_string(),
                 });
             }
             continue;
@@ -1289,7 +1290,7 @@ fn reconcile_authority_exceptions(
 /// render so an operator can see the whole picture.
 fn load_authority_records(
     workspace_root: &Path,
-    today: Option<NaiveDate>,
+    today: Option<Date>,
 ) -> (Vec<AuthorityException>, Vec<String>) {
     let mut invalid = Vec::new();
     let doc = match authority_exceptions::load(workspace_root) {
@@ -1334,7 +1335,7 @@ fn workflow_name(yaml_text: &str) -> Option<String> {
     })
 }
 
-fn workflow_trigger_names(yaml_text: &str) -> BTreeSet<String> {
+pub(crate) fn workflow_trigger_names(yaml_text: &str) -> BTreeSet<String> {
     let mut triggers = BTreeSet::new();
     let mut in_on = false;
     let mut types_indent = None;
@@ -2245,7 +2246,7 @@ pub fn check_process_policy(mode: Mode) -> Result<()> {
 fn check_process_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
     let entries = load_workflow_allowlist(workspace_root)?;
     let workflows = tracked_workflow_files(workspace_root)?;
-    let today = today_date()?;
+    let today = crate::dates::today();
     let referenced = referenced_profiles(&entries, &workflows, ProfileKind::Process);
     let catalog = load_profile_catalog(workspace_root, PROCESS_ALLOWLIST, &referenced, today)?;
     let profiles_by_name = &catalog.profiles;
@@ -2267,7 +2268,7 @@ fn check_process_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
             .map(|p| p.allowed_processes.iter().cloned().collect())
             .unwrap_or_default();
 
-        let content = read_workflow_content(workspace_root, path).unwrap_or_default();
+        let content = read_workflow_content(workspace_root, path)?;
         let detected = detect_commands_in_runs(&content, KNOWN_COMMANDS);
         let unknown: Vec<String> = detected
             .iter()
@@ -2303,7 +2304,7 @@ pub fn check_network_policy(mode: Mode) -> Result<()> {
 fn check_network_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
     let entries = load_workflow_allowlist(workspace_root)?;
     let workflows = tracked_workflow_files(workspace_root)?;
-    let today = today_date()?;
+    let today = crate::dates::today();
     let referenced = referenced_profiles(&entries, &workflows, ProfileKind::Network);
     let catalog = load_profile_catalog(workspace_root, NETWORK_ALLOWLIST, &referenced, today)?;
     let profiles_by_name = &catalog.profiles;
@@ -2326,7 +2327,7 @@ fn check_network_policy_at(workspace_root: &Path, mode: Mode) -> Result<()> {
             .map(|p| p.allowed_endpoints.iter().cloned().collect())
             .unwrap_or_default();
 
-        let content = read_workflow_content(workspace_root, path).unwrap_or_default();
+        let content = read_workflow_content(workspace_root, path)?;
         let mut detected: BTreeSet<String> = BTreeSet::new();
         for caps in host_re.captures_iter(&content) {
             if let Some(host) = caps.get(1) {
@@ -2363,7 +2364,7 @@ fn finish_profile_scan(
     tool: &'static str,
     report_basename: &str,
     mode: Mode,
-    today: NaiveDate,
+    today: Date,
     catalog: ProfileCatalog,
     workflows: Vec<PerWorkflowReport>,
 ) -> Result<()> {
@@ -2374,7 +2375,7 @@ fn finish_profile_scan(
     let report = ScanReport {
         tool,
         mode: mode_str(mode),
-        today: today.format("%Y-%m-%d").to_string(),
+        today: today.to_string(),
         summary: ScanSummary {
             workflows: workflows.len(),
             profiles: catalog.entries,
@@ -2415,19 +2416,43 @@ fn finish_profile_scan(
 }
 
 fn endpoint_covered(host: &str, allowed: &BTreeSet<String>) -> bool {
-    // Exact match, or `host` is a subdomain of an allowed entry.
-    if allowed.contains(host) {
-        return true;
-    }
-    allowed.iter().any(|a| {
-        host == a || host.ends_with(&format!(".{}", a)) || a.ends_with(&format!(".{}", host))
-    })
+    allowed.contains(host)
+        || allowed.iter().any(|domain| {
+            host.strip_suffix(domain.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.'))
+        })
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+#[cfg(not(test))]
+fn workflow_git() -> Command {
+    Command::new("git")
+}
+
+// The test adapter reads and writes temporary indices. The real policy
+// command must continue to see the caller's selected index.
+#[cfg(test)]
+fn workflow_git() -> Command {
+    let mut command = Command::new("git");
+    for (key, _) in std::env::vars_os() {
+        if key
+            .as_encoded_bytes()
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"GIT_"))
+        {
+            command.env_remove(key);
+        }
+    }
+    command.env("GIT_CONFIG_NOSYSTEM", "1").env(
+        "GIT_CONFIG_GLOBAL",
+        if cfg!(windows) { "NUL" } else { "/dev/null" },
+    );
+    command
+}
+
 fn tracked_workflow_files(workspace_root: &Path) -> Result<Vec<String>> {
-    let output = Command::new("git")
+    let output = workflow_git()
         .arg("-C")
         .arg(workspace_root)
         .arg("ls-files")
@@ -2447,7 +2472,9 @@ fn tracked_workflow_files(workspace_root: &Path) -> Result<Vec<String>> {
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
         .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-        .filter(|p| p.starts_with(".github/workflows/") && p.ends_with(".yml"))
+        .filter(|p| {
+            p.starts_with(".github/workflows/") && (p.ends_with(".yml") || p.ends_with(".yaml"))
+        })
         .collect();
     paths.sort();
     Ok(paths)
@@ -2473,7 +2500,7 @@ fn load_profile_catalog(
     workspace_root: &Path,
     rel: &str,
     referenced: &BTreeSet<String>,
-    today: NaiveDate,
+    today: Date,
 ) -> Result<ProfileCatalog> {
     let path = workspace_root.join(rel);
     let raw = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -2485,7 +2512,7 @@ fn load_profile_catalog(
 fn reconcile_profiles(
     raw_profiles: Vec<RawProfile>,
     referenced: &BTreeSet<String>,
-    today: NaiveDate,
+    today: Date,
 ) -> ProfileCatalog {
     let entries = raw_profiles.len();
     let mut findings = ProfileLifecycleFindings::default();
@@ -2546,7 +2573,7 @@ fn reconcile_profiles(
                 findings.stale.push(StaleProfile {
                     profile: name.clone(),
                     review_after: raw.review_after.clone().unwrap_or_default(),
-                    today: today.format("%Y-%m-%d").to_string(),
+                    today: today.to_string(),
                 });
             }
         }
@@ -2603,11 +2630,11 @@ fn parse_canonical_profile_date(
     field: &'static str,
     raw: Option<&str>,
     findings: &mut ProfileLifecycleFindings,
-) -> Option<NaiveDate> {
+) -> Option<Date> {
     let raw = raw?;
-    let parsed = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok();
+    let parsed = Date::strptime("%F", raw).ok();
     if let Some(date) = parsed
-        && date.format("%Y-%m-%d").to_string() == raw
+        && date.to_string() == raw
     {
         return Some(date);
     }
@@ -2648,6 +2675,16 @@ fn referenced_profiles(
         .collect()
 }
 
+fn workflow_contents<'a>(
+    root: &Path,
+    workflows: &'a [String],
+) -> Result<BTreeMap<&'a str, String>> {
+    workflows
+        .iter()
+        .map(|path| Ok((path.as_str(), read_workflow_content(root, path)?)))
+        .collect()
+}
+
 fn read_workflow_content(workspace_root: &Path, rel: &str) -> Result<String> {
     let path = workspace_root.join(rel);
     fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
@@ -2655,83 +2692,53 @@ fn read_workflow_content(workspace_root: &Path, rel: &str) -> Result<String> {
 
 /// Position-aware command detection inside `run:` blocks only.
 ///
-/// The previous implementation grep-matched the whole YAML for known
-/// command tokens, which produced false positives where a command name
-/// appears as a cargo build target (`-p shipper`), an action ref
-/// (`taiki-e/install-action`), or in a step `name:` line. This refined
-/// scanner:
-///
-/// 1. Walks the YAML by indentation and picks out content under
-///    `run:` keys — both inline (`run: cargo build`) and block scalars
-///    (`run: |` followed by indented lines).
-/// 2. Splits each run-block's content by shell statement separators
-///    (newline, `;`, `&&`, `||`, `|`).
-/// 3. Looks at the **first word** of each segment. Only that first
-///    word can be a command in shell semantics; subsequent tokens are
-///    arguments.
-/// 4. Strips leading redirections and environment-variable assignments
-///    (`FOO=bar cmd ...` ⇒ `cmd`).
-///
-/// `cargo build -p shipper` now flags `cargo` and nothing else.
-/// `sudo apt-get install -y gcc` flags `sudo`.
-/// `mkdir -p /tmp/x` flags `mkdir`.
+/// Match the first command token of each shell segment, leaving step
+/// names, actions and arguments such as `cargo build -p shipper` alone.
+/// This is an indentation-based heuristic for ordinary workflow steps.
 fn detect_commands_in_runs(yaml_text: &str, vocabulary: &[&str]) -> Vec<String> {
     let mut found: BTreeSet<String> = BTreeSet::new();
     let vocab: BTreeSet<&str> = vocabulary.iter().copied().collect();
 
-    let mut buffer = String::new();
-    let mut in_run_block = false;
-    let mut run_indent: usize = 0;
-
+    let mut run_indent = None;
     for line in yaml_text.lines() {
-        let indent = line.len() - line.trim_start().len();
         let trimmed = line.trim_start();
-
-        // If we're inside a run block and the next line's indentation
-        // returns to or below the run's `run:` key indent, the block ends.
-        if in_run_block && !trimmed.is_empty() && indent <= run_indent {
-            scan_run_content(&buffer, &vocab, &mut found);
-            buffer.clear();
-            in_run_block = false;
-        }
-
-        if let Some(rest) = trimmed.strip_prefix("run:") {
-            // Flush any prior unterminated block (defensive).
-            if in_run_block {
-                scan_run_content(&buffer, &vocab, &mut found);
-                buffer.clear();
-            }
-            in_run_block = true;
-            run_indent = indent;
-            let value = rest.trim();
-            // Block-scalar markers: `|`, `>`, `|-`, `>-`, `|+`, `>+`.
-            if !value.is_empty() && !matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
-                buffer.push_str(value);
-                buffer.push('\n');
-            }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
 
-        if in_run_block {
-            // Skip blank lines (don't end the block; YAML allows them inside).
-            if !trimmed.is_empty() {
-                buffer.push_str(trimmed);
-                buffer.push('\n');
+        if let Some(parent) = run_indent {
+            if line.len() - trimmed.len() > parent {
+                scan_run_content(trimmed, &vocab, &mut found);
+                continue;
             }
+            run_indent = None;
         }
-    }
-    if in_run_block && !buffer.is_empty() {
-        scan_run_content(&buffer, &vocab, &mut found);
+
+        // A step can start with `- run:`. Use the key's column, not the
+        // dash, so siblings such as `name:` and `shell:` end the script.
+        let key = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+        let Some(rest) = key.strip_prefix("run:") else {
+            continue;
+        };
+        run_indent = Some(line.len() - key.len());
+        let value = strip_yaml_inline_comment(rest).trim();
+        if value.is_empty() || is_yaml_block_scalar(value) {
+            continue;
+        }
+
+        // Remove the YAML scalar's outer quotes, keeping shell arguments.
+        let command = ['\'', '"']
+            .into_iter()
+            .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+            .unwrap_or(value);
+        scan_run_content(command, &vocab, &mut found);
     }
 
     found.into_iter().collect()
 }
 
 fn scan_run_content(content: &str, vocab: &BTreeSet<&str>, found: &mut BTreeSet<String>) {
-    // Split by shell separators. We don't try to honor quoted strings;
-    // false-negatives there are acceptable (an attacker hiding a command
-    // inside quoted strings would also need to break out of them, and the
-    // policy stack assumes review).
+    // Shell quoting and expansion still require source review.
     let separators: &[char] = &['\n', ';', '|', '&'];
     for raw_segment in content.split(separators) {
         let segment = raw_segment.trim();
@@ -2880,15 +2887,6 @@ fn mode_str(mode: Mode) -> &'static str {
     }
 }
 
-fn date_is_past(date: &str, today: &str) -> bool {
-    let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok();
-    let today_parsed = NaiveDate::parse_from_str(today, "%Y-%m-%d").ok();
-    match (parsed, today_parsed) {
-        (Some(d), Some(t)) => d < t,
-        _ => date.trim() < today,
-    }
-}
-
 fn workspace_root() -> Result<PathBuf> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .context("CARGO_MANIFEST_DIR not set; run via `cargo xtask`")?;
@@ -2898,19 +2896,6 @@ fn workspace_root() -> Result<PathBuf> {
         .with_context(|| format!("xtask manifest dir has no parent: {}", xtask_dir.display()))?
         .to_path_buf();
     Ok(root)
-}
-
-fn today_iso() -> String {
-    chrono::Utc::now()
-        .date_naive()
-        .format("%Y-%m-%d")
-        .to_string()
-}
-
-fn today_date() -> Result<NaiveDate> {
-    let today = today_iso();
-    NaiveDate::parse_from_str(&today, "%Y-%m-%d")
-        .with_context(|| format!("parsing generated current date `{today}`"))
 }
 
 #[cfg(test)]
@@ -3811,8 +3796,8 @@ jobs:
 
     // ─── Authority exception reconciliation ────────────────────────────────
 
-    fn reconciliation_today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 8, 8).expect("valid date")
+    fn reconciliation_today() -> Date {
+        Date::new(2026, 8, 8).expect("valid date")
     }
 
     fn live_finding() -> WorkflowAuthorityFinding {
@@ -4150,7 +4135,7 @@ jobs:
         )
         .expect("write ledger");
 
-        let (records, invalid) = load_authority_records(&temp, NaiveDate::from_ymd_opt(2026, 8, 8));
+        let (records, invalid) = load_authority_records(&temp, Date::new(2026, 8, 8).ok());
 
         assert!(records.is_empty(), "{records:#?}");
         assert_eq!(invalid.len(), 1, "{invalid:#?}");
@@ -4195,7 +4180,7 @@ review_after = "2026-11-06"
         )
         .expect("write ledger");
 
-        let (records, invalid) = load_authority_records(&temp, NaiveDate::from_ymd_opt(2026, 8, 8));
+        let (records, invalid) = load_authority_records(&temp, Date::new(2026, 8, 8).ok());
 
         assert!(
             records.is_empty(),
@@ -4217,7 +4202,7 @@ review_after = "2026-11-06"
         let reconciled = reconcile_authority_exceptions(
             std::slice::from_ref(&finding),
             &records,
-            NaiveDate::from_ymd_opt(2026, 8, 8).expect("date"),
+            Date::new(2026, 8, 8).expect("date"),
         );
         assert!(reconciled.authorized.is_empty(), "{reconciled:#?}");
         assert_eq!(reconciled.unexcepted.len(), 1, "{reconciled:#?}");
@@ -4239,7 +4224,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn profile_lifecycle_accepts_current_referenced_profiles() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let referenced = BTreeSet::from(["ci".to_string(), "release".to_string()]);
         let catalog = reconcile_profiles(
             vec![
@@ -4260,7 +4245,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn profile_lifecycle_classifies_blank_and_invalid_fields_once() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let mut blank_owner = valid_profile("blank-owner", "2026-08-13");
         blank_owner.owner = Some("  ".to_string());
         let mut malformed_created = valid_profile("bad-created", "2026-08-13");
@@ -4297,7 +4282,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn duplicate_profile_names_fail_closed_without_last_write_wins() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let mut first = valid_profile("ci", "2026-08-13");
         first.allowed_processes = vec!["cargo".to_string()];
         let mut second = valid_profile("ci", "2026-08-13");
@@ -4320,7 +4305,7 @@ review_after = "2026-11-06"
 
     #[test]
     fn stale_and_orphan_findings_only_block_strict_mode() {
-        let today = NaiveDate::from_ymd_opt(2026, 8, 12).expect("valid fixture date");
+        let today = Date::new(2026, 8, 12).expect("valid fixture date");
         let catalog = reconcile_profiles(
             vec![
                 valid_profile("stale", "2026-08-11"),
@@ -4460,6 +4445,42 @@ review_after = "2026-11-06"
     }
 
     #[test]
+    fn process_scan_handles_run_as_the_first_step_key() {
+        let workflow = r#"
+jobs:
+  smoke:
+    steps:
+      - run: docker --version
+        name: npm
+      - run: |-
+          FOO=1 cargo build -p shipper && curl https://example.org
+        shell: bash
+      - name: node
+        run: 'python3 check.py'
+      - run: "jq --version" # validate the helper
+"#;
+        assert_eq!(
+            detect_commands_in_runs(workflow, KNOWN_COMMANDS),
+            ["cargo", "curl", "docker", "jq", "python3"]
+        );
+    }
+
+    #[test]
+    fn endpoint_grants_extend_only_to_descendants() {
+        let allowed = BTreeSet::from(["api.example.org".to_string()]);
+        assert!(endpoint_covered("api.example.org", &allowed));
+        assert!(endpoint_covered("v1.api.example.org", &allowed));
+        for host in [
+            "example.org",
+            "other.example.org",
+            "notapi.example.org",
+            "api.example.org.invalid",
+        ] {
+            assert!(!endpoint_covered(host, &allowed), "{host}");
+        }
+    }
+
+    #[test]
     fn process_and_network_adapters_enforce_lifecycle_modes_and_reports() {
         #[derive(Clone, Copy)]
         struct Case {
@@ -4487,12 +4508,11 @@ review_after = "{review_after}"
             )
         }
 
-        let today = today_iso();
-        let yesterday = NaiveDate::parse_from_str(&today, "%Y-%m-%d")
+        let today = crate::dates::today_iso();
+        let yesterday = Date::strptime("%F", &today)
             .expect("current date parses")
-            .pred_opt()
+            .yesterday()
             .expect("current date has a predecessor")
-            .format("%Y-%m-%d")
             .to_string();
         let cases = [
             Case {
@@ -4587,14 +4607,15 @@ network_policy = "ci"
                     .expect("write process ledger");
                 fs::write(root.join(NETWORK_ALLOWLIST), &profile_doc)
                     .expect("write network ledger");
-                let init = Command::new("git")
+                let init = workflow_git()
                     .arg("init")
                     .arg("--quiet")
                     .arg(&root)
                     .status()
                     .expect("initialize fixture repository");
                 assert!(init.success());
-                let add = Command::new("git")
+                assert!(root.join(".git").is_dir());
+                let add = workflow_git()
                     .arg("-C")
                     .arg(&root)
                     .args(["add", ".github/workflows/live.yml"])
@@ -4629,6 +4650,13 @@ network_policy = "ci"
                         .expect("read adapter report"),
                 )
                 .expect("parse adapter report");
+                if case.name == "valid" {
+                    let expected = match kind {
+                        ProfileKind::Process => serde_json::json!(["cargo", "curl"]),
+                        ProfileKind::Network => serde_json::json!(["crates.io"]),
+                    };
+                    assert_eq!(report["workflows"][0]["detected"], expected);
+                }
                 assert_eq!(report["summary"]["missing_fields"], case.missing);
                 assert_eq!(report["summary"]["invalid_profiles"], case.invalid);
                 assert_eq!(report["summary"]["stale"], case.stale);

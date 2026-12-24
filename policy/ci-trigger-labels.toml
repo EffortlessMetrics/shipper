@@ -1,4 +1,4 @@
-schema_version = "1.0"
+schema_version = "2.0"
 policy = "ci-trigger-labels"
 repository = "EffortlessMetrics/shipper-swarm"
 owner = "release/ci"
@@ -10,54 +10,50 @@ status = "active"
 [[label]]
 name = "coverage"
 color = "0e8a16"
-description = "Advisory coverage eligibility on the next code-changing PR event"
+description = "Request a coverage report on the next merge group, even outside the usual paths"
 owner = "release/ci"
 maintainer_controlled = true
 advisory = true
 broad_ci = false
 
 [[label.binding]]
-workflow = ".github/workflows/coverage.yml"
+workflow = ".github/workflows/em-ci-routed-rust.yml"
 job = "coverage"
-activation = "next-code-event"
-accepted_pr_actions = ["opened", "reopened", "synchronize"]
+activation = "merge-group"
 same_repository = true
 
 [[label]]
 name = "full-ci"
 color = "5319e7"
-description = "Advisory mutation now plus coverage on the next code-changing PR event"
+description = "Request coverage and changed-file mutation testing on the next merge group"
 owner = "release/ci"
 maintainer_controlled = true
 advisory = true
 broad_ci = false
 
 [[label.binding]]
-workflow = ".github/workflows/coverage.yml"
+workflow = ".github/workflows/em-ci-routed-rust.yml"
 job = "coverage"
-activation = "next-code-event"
-accepted_pr_actions = ["opened", "reopened", "synchronize"]
+activation = "merge-group"
 same_repository = true
 
 [[label.binding]]
-workflow = ".github/workflows/mutation.yml"
-job = "mutants-pr"
-activation = "label-event"
-accepted_pr_actions = ["opened", "reopened", "synchronize", "labeled"]
+workflow = ".github/workflows/em-ci-routed-rust.yml"
+job = "mutation"
+activation = "merge-group"
 same_repository = true
 
 [[label]]
 name = "mutation"
 color = "b60205"
-description = "Immediately trigger advisory PR-scoped mutation testing on label apply"
+description = "Request changed-file mutation testing on the next merge group"
 owner = "release/ci"
 maintainer_controlled = true
 advisory = true
 broad_ci = false
 
 [[label.binding]]
-workflow = ".github/workflows/mutation.yml"
-job = "mutants-pr"
-activation = "label-event"
-accepted_pr_actions = ["opened", "reopened", "synchronize", "labeled"]
+workflow = ".github/workflows/em-ci-routed-rust.yml"
+job = "mutation"
+activation = "merge-group"
 same_repository = true

@@ -155,7 +155,7 @@ cargo xtask check-doc-contracts --mode advisory
 
 PACKAGE_TARGET_DIR=$(mktemp -d)
 trap 'rm -rf "$PACKAGE_TARGET_DIR"' EXIT
-CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" \
+CARGO_TARGET_DIR="$PACKAGE_TARGET_DIR" CARGO_BUILD_BUILD_DIR="$PACKAGE_TARGET_DIR" \
   cargo package --workspace --locked --exclude xtask
 
 cargo changelog-roundtrip
@@ -164,35 +164,89 @@ git diff --check
 
 The isolated package gate is the complete 13-crate archive proof. It makes Cargo verify each generated `.crate` archive with intra-workspace path dependencies resolved through the archives produced by the same command, while avoiding stale temporary-registry state from a prior commit.
 
-A raw `cargo publish --dry-run --workspace` is not the pre-release all-crate gate. Cargo's publish verification resolves registry dependencies; dependent 0.5.0 crates correctly stop before publication because their 0.5.0 workspace dependencies are not yet present in crates.io.
+### Check Cargo's publish dry runs
 
-Exercise Cargo's publish checks directly for the five dependency-free crates:
+Keep the isolated archive proof above. To check the whole release together
+with Cargo 1.95, run this from the clean workspace root. Use a new path for
+each check. Cargo can reuse a cached sibling at the same version even if you
+delete the old target directory. A separate `build.build-dir` can also
+control where Cargo creates its temporary registry, so set both paths.
 
 ```bash
-for crate in \
-  shipper-cargo-failure \
-  shipper-duration \
-  shipper-encrypt \
-  shipper-output-sanitizer \
-  shipper-sparse-index
-do
-  cargo publish --dry-run --locked -p "$crate"
-done
+(
+  check_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$check_dir"' EXIT
+  CARGO_TARGET_DIR="$check_dir" CARGO_BUILD_BUILD_DIR="$check_dir" \
+    cargo publish --workspace --dry-run --locked --registry crates-io
+)
+```
+
+Cargo can verify dependent crates against the other packages selected in
+the same invocation, even before those versions appear on crates.io. Check
+for exit zero and all 13 expected packages at the candidate version. Cargo
+can print `Uploading` followed by `aborting upload due to dry run`. The
+`--dry-run` flag prevents uploads. The check still uses the registry index
+and cannot establish permission to publish.
+
+If this workspace check fails, investigate the first error. Check registry
+access, package selection and dependency versions. Keep the failure separate
+from any successful archive check. The later [Shipper preflight](preflight.md#4-dry-run-verification)
+still needs its own report for the approved plan.
+
+Check these five crates individually. They have no build or runtime
+dependencies on other Shipper crates. The loop stops at the first failure.
+
+```bash
+(
+  for crate in \
+    shipper-cargo-failure \
+    shipper-duration \
+    shipper-encrypt \
+    shipper-output-sanitizer \
+    shipper-sparse-index
+  do
+    cargo publish --dry-run --locked --registry crates-io -p "$crate" || exit 1
+  done
+)
 ```
 
 `shipper-webhook` and `shipper-retry` left this set when their configuration
 values moved to `shipper-types` (#261); both now publish after `shipper-types`
 and are covered by the dependent train.
 
-Do not misclassify a dependent-crate dry-run failure caused solely by an unpublished workspace dependency as a package defect. The dependent train is covered by the isolated package gate, release rehearsal, and the resumable live publish train.
+When run alone with `-p`, a dependent crate needs its packaged dependencies
+to resolve from the registry. For example, checking `shipper-types` alone
+can fail if crates.io lacks the required `shipper-duration` version. Confirm
+the exact missing version and its place in the workspace plan before
+attributing a single-package failure to release order. Investigate any
+workspace failure separately.
 
-Also require the normalized GitHub branch-protection result on the exact merged candidate:
+### Check the merged commit
+
+Swarm runs integration on the merge queue. Landing does not start a
+second Rust build. For fresh proof of the **exact merged candidate**,
+dispatch the Rust workflow on `main` and verify that the run SHA is the
+recorded candidate.
+
+```bash
+gh workflow run em-ci-routed-rust.yml --repo EffortlessMetrics/shipper-swarm --ref main
+```
+
+Record the run ID and attempt. Require both `Shipper Rust Small (GitHub-hosted)`
+and the following normalized check to finish with `success` in that same
+attempt on the exact candidate SHA. Verify that GitHub Actions app 15368
+reported the check. A missing, skipped, cancelled or failed job blocks
+qualification.
 
 ```text
 Shipper Rust Small Result
 ```
 
-Do not substitute a PR merge ref, an earlier branch head, a queued job, or a route-specific implementation job. Review output must be complete enough to show that no substantive thread remains unresolved.
+Do not substitute a PR merge ref, an earlier branch head, a queued job,
+or a route-specific implementation job. Review output must show that no
+substantive thread remains unresolved. The manual check can establish
+candidate evidence only. The [admission and queue procedure](ci/test-evidence-lanes.md#enter-and-verify-the-queue)
+governs integration.
 
 ### Install-facade smoke
 
@@ -229,6 +283,42 @@ The release record must identify current evidence for:
 - release binary targets on matching operating systems.
 
 An earlier proof may be reused only when the checklist records both SHAs, the complete diff boundary, and why that diff cannot affect the claim. The exact-head Rust gate and release-authority rehearsal are always rerun.
+
+### Check Rust API changes
+
+For the 0.5 candidate, use [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks)
+from the workspace root to compare all 13 publishable crates with their
+published 0.4.0 versions. Keep the tool version, output and exit status of
+each comparison in the external release record.
+
+```bash
+cargo semver-checks --version
+cargo semver-checks check-release --workspace --exclude xtask \
+  --baseline-version 0.4.0
+```
+
+**Read the counts for each crate.** Cargo treats 0.4 to 0.5 as a breaking
+release. For example, cargo-semver-checks 0.52.0 can exit 0 with `0 checks`
+on every crate. Record that the rules were skipped.
+
+Run this second comparison separately to find changes that could break
+downstream Rust code. `--release-type minor` changes the compatibility
+assumption for this check only. It leaves the release version unchanged.
+
+```bash
+cargo semver-checks check-release --workspace --exclude xtask \
+  --baseline-version 0.4.0 --release-type minor
+```
+
+This comparison can exit nonzero for an intentional change. For example,
+existing `RegistryConfig` literals that list every field need `allow_private`.
+Confirm that all 13 crates built and ran checks. Stop before freezing if a
+result is missing, a build failed or a change remains unexplained.
+
+Compare findings with the [migration notes](release/0.5.0-migration.md#rust-source-compatibility)
+and compile affected consumers. The checker can report a moved type such as
+`shipper_retry::RetryStrategyConfig` as missing even though the re-export
+still works. It can also miss the changed return type of `shipper_cli::run()`.
 
 ## 4. Freeze the candidate
 
@@ -379,11 +469,21 @@ Keep that tag fixed through finalization. Use the exact same workflow ref
 for the binary dispatch and every resume. A branch, the release tag and a
 different preparation tag at the same commit are refused.
 
-Run the section 3 commands again in the release-authority checkout, including `cargo changelog-roundtrip`.
+Repeat the local checks in section 3 in the release-authority checkout,
+including `cargo changelog-roundtrip`. For the Rust check, replace the
+swarm dispatch in section 3 with this command.
+
+```bash
+gh workflow run em-ci-routed-rust.yml --repo EffortlessMetrics/shipper --ref main
+```
+
+Apply the same provider and success checks to both jobs in one run attempt
+on `RELEASE_SHA`. Stop if public main moved. A run on `SWARM_SHA` cannot
+qualify the public commit.
 
 The release workflow consumes the approved identity through the protected
-`release` environment. Before any tag or dispatch, populate these non-secret
-environment variables from the reviewed GO record:
+`release` environment. Before tagging or dispatching `release.yml`, set
+the following non-secret environment variables from the reviewed GO record.
 
 ```text
 SHIPPER_APPROVED_RELEASE_VERSION

@@ -1,0 +1,6 @@
+kind: changed
+body: Update cc to 1.15.0, smallvec to 1.16.7 and block-buffer to 0.12.3 in the workspace and embedding example lockfiles. The workspace also picks up toml_edit 0.25.22. Rust 1.95 remains supported.
+time: 2026-12-19T19:27:38.332255428-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

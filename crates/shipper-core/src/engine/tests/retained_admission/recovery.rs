@@ -100,7 +100,7 @@ fn assert_informational_start_preserves_admission(execution_segment: bool) -> Re
         };
         for (package, event_type) in starts {
             log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type,
                 package: package.into(),
             });
@@ -255,7 +255,7 @@ fn refused_probe_preserves_both_causes_when_the_stop_cannot_be_retained() -> Res
         let path = events::events_path(&fixture.state_dir);
         let mut log = events::EventLog::new();
         log.record(PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             event_type: EventType::ExecutionStarted,
             package: "all".into(),
         });
@@ -315,6 +315,36 @@ fn refused_probe_preserves_both_causes_when_the_stop_cannot_be_retained() -> Res
         }
         ensure!(!state::receipt_path(&fixture.state_dir).exists());
         ensure!(fixture.cargo_calls() == 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[serial]
+fn direct_parallel_checks_rehearsal_before_claim_for_fresh_and_retained_runs() -> Result<()> {
+    for resume in [false, true] {
+        let fixture = Fixture::new(true, false);
+        let mut supplied = if resume {
+            fixture.seed_stop()?
+        } else {
+            fixture.released_owner_record()?;
+            init_state(&fixture.ws, &fixture.ws.workspace_root.join("seed"))?
+        };
+        let mut opts = fixture.opts.clone();
+        opts.max_attempts = 2;
+        opts.rehearsal_registry = Some("staging".into());
+        let before = serde_json::to_value(&supplied)?;
+        let retained = fixture.snapshot()?;
+        let calls = fixture.cargo_calls();
+        let hits = fixture.registry.hits();
+        let err = direct(&fixture, &opts, &mut supplied, "0")
+            .err()
+            .context("direct publication must require rehearsal evidence")?;
+        ensure!(is_publish_admission_error(&err), "{err:#}");
+        ensure!(crate::cli_bridge::is_rehearsal_gate_error(&err), "{err:#}");
+        ensure!(serde_json::to_value(&supplied)? == before);
+        ensure!(fixture.snapshot()? == retained, "changed retained evidence");
+        ensure!(fixture.cargo_calls() == calls && fixture.registry.hits() == hits);
     }
     Ok(())
 }

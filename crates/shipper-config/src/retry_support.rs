@@ -1,6 +1,18 @@
 use anyhow::{Result, bail};
 use shipper_retry::PerErrorConfig;
 
+/// Check a retry or readiness jitter factor, naming the setting in any error.
+///
+/// Pass the TOML key or CLI flag as `field`. Values must be finite and in the
+/// inclusive range 0.0 to 1.0.
+pub fn validate_jitter(field: &str, value: f64) -> Result<()> {
+    // Comparing only with < and > would let NaN through both checks.
+    if !(0.0..=1.0).contains(&value) {
+        bail!("{field} must be between 0.0 and 1.0");
+    }
+    Ok(())
+}
+
 /// Validate the supported per-error retry configuration at an execution boundary.
 ///
 /// Class policies remain parseable for diagnostics and migration, but the engine

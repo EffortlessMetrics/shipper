@@ -13,11 +13,11 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 serde = { workspace = true }
 serde_json.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
 hex = "0.4.3"
-toml = "1.1"
+toml.workspace = true
 globset = "0.4"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff.workspace = true
 regex = "1"
 # AST-based panic-family detector (no-panic baseline, #187). `span-locations`
 # on proc-macro2 enables `.start().line`/`.column` from non-proc-macro
@@ -26,6 +26,9 @@ syn = { version = "3", features = ["full", "visit", "extra-traits"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [dev-dependencies]
+# The lint fixture writes isolated manifests. Production xtask only parses TOML.
+toml = { workspace = true, features = ["display"] }
+serial_test.workspace = true
 tempfile = "3"
 
 [lints]

@@ -3,7 +3,7 @@
 //! Absorbed from the former `shipper-events` crate's inline `proptests` module.
 
 use super::*;
-use chrono::Utc;
+use jiff::Timestamp;
 use proptest::prelude::*;
 use shipper_types::{
     AuthEvidence, AuthEvidenceMode, ErrorClass, EventType, ExecutionResult, Finishability,
@@ -109,7 +109,7 @@ fn arb_event_type() -> impl Strategy<Value = EventType> {
         (".*", 0..u64::MAX).prop_map(|(reason, delay_ms)| EventType::PublishWaiting {
             reason,
             delay_ms,
-            until: Utc::now(),
+            until: Timestamp::now(),
         }),
         (any::<bool>(), prop::option::of(0..u64::MAX), ".*").prop_map(
             |(is_new_crate, retry_after_ms, message)| EventType::RateLimitObserved {
@@ -125,7 +125,7 @@ fn arb_event_type() -> impl Strategy<Value = EventType> {
             EventType::ReadinessPollScheduled {
                 attempt,
                 delay_ms,
-                next_poll_at: Utc::now(),
+                next_poll_at: Timestamp::now(),
             }
         }),
         (0..u64::MAX, 1..100u32).prop_map(|(d, a)| EventType::ReadinessComplete {
@@ -139,7 +139,7 @@ fn arb_event_type() -> impl Strategy<Value = EventType> {
                 attempt,
                 max_attempts,
                 delay_ms,
-                next_attempt_at: Utc::now(),
+                next_attempt_at: Timestamp::now(),
                 reason,
                 message,
             },
@@ -193,7 +193,7 @@ fn arb_event_type() -> impl Strategy<Value = EventType> {
 
 fn arb_publish_event() -> impl Strategy<Value = PublishEvent> {
     (arb_event_type(), ".*").prop_map(|(event_type, package)| PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type,
         package,
     })
@@ -309,7 +309,7 @@ proptest! {
         let mut log = EventLog::new();
         let mut timestamps = Vec::new();
         for i in 0..n {
-            let ts = Utc::now();
+            let ts = Timestamp::now();
             timestamps.push(ts);
             log.record(PublishEvent {
                 timestamp: ts,
@@ -506,11 +506,11 @@ proptest! {
         let td = tempdir().expect("tempdir");
         let path = td.path().join("events.jsonl");
 
-        let base = Utc::now();
+        let base = Timestamp::now();
         let mut log = EventLog::new();
         for i in 0..n {
             log.record(shipper_types::PublishEvent {
-                timestamp: base + chrono::Duration::seconds(i as i64),
+                timestamp: base + jiff::SignedDuration::from_secs(i as i64),
                 event_type: shipper_types::EventType::PackagePublished { duration_ms: i as u64 },
                 package: format!("pkg-{i}"),
             });

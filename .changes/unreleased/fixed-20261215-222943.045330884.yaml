@@ -1,0 +1,6 @@
+kind: fixed
+body: Explain how to share the staging index between Cargo uploads and rehearsal smoke installs. A workspace-only setting can leave the install without a registry after successful uploads.
+time: 2026-12-15T22:29:43.045330884-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

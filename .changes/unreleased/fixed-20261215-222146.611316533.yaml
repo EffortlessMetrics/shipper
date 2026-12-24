@@ -1,0 +1,6 @@
+kind: fixed
+body: Preflight names failed owner lookups, explains empty selections and separates lookup coverage from publishing authority. Human and JSON reports clarify when publication or rehearsal requires explicit approval.
+time: 2026-12-15T22:21:46.611316533-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

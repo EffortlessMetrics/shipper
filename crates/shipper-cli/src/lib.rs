@@ -12,19 +12,21 @@
 //! shipper (install façade) -> shipper-cli (this crate) -> shipper-core (engine)
 //! ```
 //!
-//! The `shipper` binary on crates.io is a three-line wrapper that
-//! calls [`run`]. This crate also ships its own `shipper-cli` binary,
-//! another three-line wrapper over [`run`], for callers that want the
-//! adapter crate installed directly (`cargo install shipper-cli`) or
-//! for workspace-local development.
+//! The `shipper` and `shipper-cli` binaries call [`run_process`] to install
+//! process-level termination handling, then report errors with [`report_error`].
+//! Install `shipper` for normal use.
 //!
 //! ## Embedding
 //!
-//! Most callers should use the `shipper` CLI directly. If you need to
-//! embed the exact CLI surface in another Rust program — for example,
-//! a wrapper that invokes `shipper` with extra preflight steps — call
-//! [`run`]. For programmatic use without a `clap` dependency, depend
-//! on [`shipper_core`](https://crates.io/crates/shipper-core) instead.
+//! Call [`run`] when your wrapper owns signal handling. It reads the process
+//! arguments. Propagate its exit code and render failures with [`report_error`].
+//! Clap may exit the process for help or usage errors. Use [`shipper_core`]
+//! to drive the engine directly without parsing process arguments.
+
+// Compile the wrapper shipped on the crate page without running its CLI.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
@@ -52,26 +54,10 @@ mod containment;
 mod doctor;
 mod output;
 mod status_durable;
+mod version;
 
 use crate::output::outcome::{ActionKind, OperatorAction};
 use crate::output::progress::ProgressReporter;
-
-/// Extra build metadata shown by `shipper --version --verbose`.
-///
-/// Format:
-/// ```text
-/// commit: abc1234
-/// build:  release
-/// rustc:  rustc 1.92.0 (... )
-/// ```
-const RICH_VERSION_DETAILS: &str = concat!(
-    "commit: ",
-    env!("SHIPPER_GIT_SHA"),
-    "\nbuild:  ",
-    env!("SHIPPER_BUILD_PROFILE"),
-    "\nrustc:  ",
-    env!("SHIPPER_RUSTC_VERSION"),
-);
 
 #[derive(Parser, Debug)]
 #[command(name = "shipper", version, disable_version_flag = true)]
@@ -104,7 +90,7 @@ struct Cli {
     #[arg(long, global = true)]
     allow_loopback: bool,
 
-    /// Restrict to specific packages (repeatable). If omitted, publishes all publishable workspace members.
+    /// Select workspace packages by name (repeatable). Defaults to all publishable members.
     #[arg(long = "package", global = true)]
     packages: Vec<String>,
 
@@ -143,7 +129,7 @@ struct Cli {
     #[arg(long, global = true)]
     base_delay: Option<String>,
 
-    /// Max backoff delay (e.g. 2m; default: 2m)
+    /// Cap the retry delay before jitter and registry guidance (default 2m)
     #[arg(long, global = true)]
     max_delay: Option<String>,
 
@@ -151,15 +137,15 @@ struct Cli {
     #[arg(long, global = true)]
     retry_strategy: Option<String>,
 
-    /// Jitter factor for retry delays (0.0 = no jitter, 1.0 = full jitter; default: 0.5)
+    /// Vary retry delays by a fraction from 0.0 to 1.0 (default 0.5, up to 50% either way)
     #[arg(long, global = true)]
     retry_jitter: Option<f64>,
 
-    /// How long to wait for registry visibility after a successful publish (default: 2m)
+    /// Legacy setting. Use --readiness-timeout for visibility checks.
     #[arg(long, global = true)]
     verify_timeout: Option<String>,
 
-    /// Poll interval for checking registry visibility (default: 5s)
+    /// Legacy setting. Use --readiness-poll for visibility checks.
     #[arg(long, global = true)]
     verify_poll: Option<String>,
 
@@ -179,7 +165,7 @@ struct Cli {
     #[arg(long, global = true)]
     no_readiness: bool,
 
-    /// Force resume even if the computed plan differs from the state file.
+    /// Allow a changed plan ID on the same registry. Can repeat uploads. Check durable status first.
     #[arg(long, global = true)]
     force_resume: bool,
 
@@ -191,7 +177,8 @@ struct Cli {
     #[arg(long, global = true)]
     lock_timeout: Option<String>,
 
-    /// Publish policy: safe (verify+strict), balanced (verify when needed), fast (no verify; default: safe)
+    /// Select safe (default), balanced or fast. Balanced skips ownership checks.
+    /// Fast also skips preflight dry runs and readiness checks.
     #[arg(long, global = true)]
     policy: Option<String>,
 
@@ -227,12 +214,11 @@ struct Cli {
     #[arg(long, global = true)]
     encrypt_passphrase: Option<String>,
 
-    /// Target registries for multi-registry publishing (comma-separated list)
-    /// Example: --registries crates-io,my-registry
+    /// Select registry names from the configured catalog (comma-separated)
     #[arg(long, global = true, conflicts_with = "all_registries")]
     registries: Option<String>,
 
-    /// Publish to all configured registries
+    /// Select all configured registries
     #[arg(long, global = true)]
     all_registries: bool,
 
@@ -241,36 +227,22 @@ struct Cli {
     #[arg(long, global = true)]
     resume_from: Option<String>,
 
-    /// Name of a registry (from `[[registries.registries]]` in `.shipper.toml`) to
-    /// rehearse the publish against before live dispatch.
-    ///
-    /// Runs the rehearsal publish flow against the alternate registry and
-    /// enables the live-publish rehearsal gate when configured.
+    /// Name the alternate registry for `rehearse`. On a live run, require a
+    /// passing receipt for this registry and plan. Run the rehearsal separately.
     #[arg(long, global = true)]
     rehearsal_registry: Option<String>,
 
-    /// Skip rehearsal even if `.shipper.toml` enables it.
-    ///
-    /// Use with caution — rehearsal is the proof boundary between "we built
-    /// it" and "we verified it actually resolves from a registry." Bypassing
-    /// it should be rare.
+    /// Bypass the configured rehearsal requirement for a live run.
+    /// This allows uploads without a passing rehearsal.
     #[arg(long, global = true)]
     skip_rehearsal: bool,
 
-    /// Crate name to smoke-install after a successful rehearsal.
-    ///
-    /// Runs `cargo install --registry <rehearsal> <CRATE>` against the
-    /// rehearsal registry to prove the crate actually resolves and
-    /// installs end-to-end — the scenario that workspace-path
-    /// dependencies defeat and that killed the rc.1 first-publish.
-    ///
-    /// The named crate must be in the plan AND have a `[[bin]]` target.
-    /// Library-only crates cannot be smoke-installed directly; use a
-    /// consumer-workspace build instead (follow-on).
+    /// After rehearsal uploads, run Cargo install for a binary crate in the plan
+    /// using the alternate registry and a temporary installation directory.
     #[arg(long = "smoke-install", global = true, value_name = "CRATE")]
     rehearsal_smoke_install: Option<String>,
 
-    /// Output format: text (default) or json
+    /// Choose text or JSON on commands that support both.
     #[arg(long, default_value = "text", value_parser = ["text", "json"], global = true)]
     format: String,
 
@@ -278,7 +250,7 @@ struct Cli {
     #[arg(long, global = true)]
     verbose: bool,
 
-    /// Suppress informational output
+    /// Hide routine messages and progress. Keep requested output and blocking errors.
     #[arg(short, long, global = true)]
     quiet: bool,
 
@@ -325,50 +297,143 @@ const ADVANCED_RELEASE_ARG_IDS: &[&str] = &[
     "rehearsal_smoke_install",
 ];
 
-// Subcommands whose help should not advertise publish/resume control
-// flags. These commands either read nothing (`ci`, `completion`,
-// `config`, `status`) or only touch `state_dir` (`clean`, `inspect-*`), so
-// listing `--retry-jitter`, `--webhook-secret`, or `--max-concurrent` under
-// them is pure noise. Release-execution commands (publish, resume,
-// preflight, rehearse) keep the full list, because those flags apply there.
-const NON_EXECUTING_HELP_SUBCOMMANDS: &[&str] = &[
-    "plan",
-    "doctor",
-    "ci",
-    "clean",
-    "config",
-    "completion",
-    "inspect-events",
-    "inspect-receipt",
-    "plan-yank",
-    "fix-forward",
-    "status",
-];
-const DOCTOR_HELP_HIDDEN_ARG_IDS: &[&str] = &["verbose"];
 const ENCRYPTION_ARG_IDS: &[&str] = &["encrypt", "encrypt_passphrase"];
 
 fn cli_command() -> Command {
     let mut command = Cli::command();
+    // Scope display after Clap propagates globals, including nested commands.
+    // Keep accepting global arguments on either side for existing scripts.
+    // Use mut_args in place. mut_arg removes and re-inserts a flag, which
+    // can invalidate Clap's built indices and let --help reach dispatch.
     command.build();
+    let command = hide_args_from_help(command, ADVANCED_RELEASE_ARG_IDS);
+    hide_args_from_help(command, ENCRYPTION_ARG_IDS).mut_subcommands(|cmd| match cmd.get_name() {
+        "completion" => show_only_globals(cmd, &[]),
+        "config" => show_only_globals(cmd, &["quiet", "allow_loopback"])
+            .mut_subcommand("init", |init| show_only_globals(init, &["quiet"])),
+        "ci" => show_only_globals(
+            cmd,
+            &["manifest_path", "config", "state_dir", "allow_loopback"],
+        ),
+        "yank" | "remediate" | "plan-yank" | "fix-forward" | "clean" | "plan" | "doctor"
+        | "status" | "inspect-events" | "inspect-receipt" => {
+            let name = cmd.get_name().to_owned();
+            cmd.mut_args(|arg| {
+                let id = arg.get_id().as_str();
+                let visible = match id {
+                    "verbose" => name == "plan",
+                    "force" => name == "clean",
+                    "packages" | "api_base" => {
+                        matches!(name.as_str(), "plan" | "doctor" | "status")
+                    }
+                    "registry" => !matches!(
+                        name.as_str(),
+                        "clean" | "inspect-events" | "inspect-receipt"
+                    ),
+                    "registries" => matches!(name.as_str(), "plan" | "status" | "doctor"),
+                    "all_registries" => matches!(name.as_str(), "status" | "doctor"),
+                    "format" => name != "yank",
+                    _ if ENCRYPTION_ARG_IDS.contains(&id) => name == "status",
+                    _ => !ADVANCED_RELEASE_ARG_IDS.contains(&id),
+                };
+                if arg.is_global_set() && !visible {
+                    arg.hide(true)
+                } else if name == "plan" && id == "registries" {
+                    arg.help("Select one target from the configured registry catalog")
+                } else {
+                    arg
+                }
+            })
+        }
+        "preflight" => show_only_globals(
+            cmd,
+            &[
+                "manifest_path",
+                "config",
+                "registry",
+                "api_base",
+                "allow_loopback",
+                "packages",
+                "state_dir",
+                "output_lines",
+                "allow_dirty",
+                "skip_ownership_check",
+                "strict_ownership",
+                "no_verify",
+                "lock_timeout",
+                "policy",
+                "verify_mode",
+                "registries",
+                "format",
+                "quiet",
+            ],
+        )
+        .mut_args(|arg| match arg.get_id().as_str() {
+            "registries" => arg.help("Select one target from the configured registry catalog"),
+            "no_verify" => arg.help("Skip Cargo dry runs. The missing check can prevent proof."),
+            _ => arg,
+        }),
+        "rehearse" => show_only_globals(
+            cmd,
+            &[
+                "manifest_path",
+                "config",
+                "registry",
+                "api_base",
+                "allow_loopback",
+                "packages",
+                "state_dir",
+                "output_lines",
+                "allow_dirty",
+                "no_verify",
+                "force",
+                "lock_timeout",
+                "registries",
+                "rehearsal_registry",
+                "rehearsal_smoke_install",
+                "quiet",
+            ],
+        )
+        .mut_args(|arg| match arg.get_id().as_str() {
+            "registries" => arg.help("Select the rehearsal registry from the configured catalog"),
+            "registry" => arg.help("Name of the live target to keep isolated from rehearsal"),
+            _ => arg,
+        }),
+        "publish" | "resume" => hide_args_from_help(
+            cmd,
+            &[
+                "verbose",
+                "encrypt",
+                "encrypt_passphrase",
+                "verify_mode",
+                "verify_timeout",
+                "verify_poll",
+                "skip_ownership_check",
+            ],
+        )
+        .mut_args(|arg| match arg.get_id().as_str() {
+            "rehearsal_smoke_install" => arg.help(
+                "Require a successful install of this package and version in the latest rehearsal journal. Requires a rehearsal registry. No live install runs.",
+            ),
+            "skip_rehearsal" => arg.help(
+                "Bypass rehearsal for this invocation. Allows real uploads without a passing receipt. Conflicts with --smoke-install.",
+            ),
+            _ => arg,
+        }),
+        _ => cmd,
+    })
+}
 
-    let mut command = hide_args_from_help(command, ADVANCED_RELEASE_ARG_IDS);
-    command = hide_args_from_help(command, ENCRYPTION_ARG_IDS);
-    for subcommand in NON_EXECUTING_HELP_SUBCOMMANDS {
-        command = command.mut_subcommand(*subcommand, |subcommand_args| {
-            let subcommand_args = hide_args_from_help(subcommand_args, ADVANCED_RELEASE_ARG_IDS);
-            let subcommand_args = if *subcommand == "status" {
-                subcommand_args
-            } else {
-                hide_args_from_help(subcommand_args, ENCRYPTION_ARG_IDS)
-            };
-            if *subcommand == "doctor" {
-                hide_args_from_help(subcommand_args, DOCTOR_HELP_HIDDEN_ARG_IDS)
-            } else {
-                subcommand_args
-            }
-        });
-    }
+fn show_only_globals(command: Command, visible: &[&str]) -> Command {
     command
+        .mut_args(|arg| {
+            if arg.is_global_set() && !visible.contains(&arg.get_id().as_str()) {
+                arg.hide(true)
+            } else {
+                arg
+            }
+        })
+        .mut_subcommands(|subcommand| show_only_globals(subcommand, visible))
 }
 
 fn hide_args_from_help(command: Command, hidden_ids: &[&str]) -> Command {
@@ -444,6 +509,18 @@ fn global_package_selection(
     Ok(packages)
 }
 
+fn is_containment(cli: &Cli) -> bool {
+    matches!(
+        &cli.cmd,
+        Some(
+            Commands::Yank { .. }
+                | Commands::Remediate { .. }
+                | Commands::PlanYank { .. }
+                | Commands::FixForward { .. }
+        )
+    )
+}
+
 fn validate_cli_combinations(cli: &Cli) -> std::result::Result<(), clap::Error> {
     // Global flags can appear on opposite sides of a subcommand. Check the
     // combined values as well as clap's per-command conflict rules.
@@ -475,14 +552,50 @@ fn validate_cli_combinations(cli: &Cli) -> std::result::Result<(), clap::Error> 
             ));
         }
     }
-    let containment = matches!(
-        &cli.cmd,
-        Some(Commands::Yank { .. } | Commands::Remediate { .. })
-    );
+    // A discovery filter cannot safely narrow cleanup or the recorded
+    // entries of an incident plan. Refuse it before opening a workspace.
+    if matches!(cli.cmd, Some(Commands::Clean { .. }))
+        && (!cli.packages.is_empty()
+            || cli.registry.is_some()
+            || cli.registries.is_some()
+            || cli.all_registries
+            || cli.api_base.is_some())
+    {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "clean cannot use --package or registry selectors. Choose an inactive --state-dir and archive it first. Cleanup includes every immediate subdirectory",
+        ));
+    }
+    let containment = is_containment(cli);
+    if containment && !cli.packages.is_empty() {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--package cannot limit containment or successor planning. Review the complete receipt and every target before executing a plan",
+        ));
+    }
+    if containment && cli.api_base.is_some() {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--api-base cannot select a containment target. Verify Cargo's registry mapping and use --registry with the receipt's registry name",
+        ));
+    }
     if containment && (cli.registries.is_some() || cli.all_registries) {
         return Err(cli_command().error(
             clap::error::ErrorKind::ArgumentConflict,
-            "yank and remediate support one registry; use --registry, not --registries or --all-registries",
+            "yank, remediate, plan-yank and fix-forward support one registry. Use --registry with the receipt's registry name",
+        ));
+    }
+    if matches!(
+        cli.cmd,
+        Some(Commands::Remediate {
+            execute_plan: None,
+            dry_run: false,
+            ..
+        })
+    ) {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            "select --dry-run to prepare a plan or --execute-plan to run an approved plan",
         ));
     }
     let containment_execution = matches!(
@@ -499,6 +612,12 @@ fn validate_cli_combinations(cli: &Cli) -> std::result::Result<(), clap::Error> 
         return Err(cli_command().error(
             clap::error::ErrorKind::ArgumentConflict,
             "--format json is not supported for containment execution; use --format text. JSON remains available for remediate --dry-run",
+        ));
+    }
+    if matches!(cli.cmd, Some(Commands::Rehearse)) && cli.format == "json" {
+        return Err(cli_command().error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "rehearse supports text only. After an approved rehearsal, inspect rehearsal.json and events.jsonl in the selected state directory",
         ));
     }
     let durable_status = matches!(&cli.cmd, Some(Commands::Status { durable: true, .. }));
@@ -599,11 +718,10 @@ enum Commands {
     #[command(long_about = "\
 Print the deterministic publish plan (dependency-first ordering).
 
-Reads the workspace via `cargo metadata`, filters publishable crates,
-topologically sorts them, and prints the order in which they will be
-published. The plan is deterministic — the same workspace produces the
-same plan ID on any machine — which is the anchor that makes `resume`
-safe.
+Uses `cargo metadata` to order publishable workspace members with dependencies
+first. Review the target, package selection, exclusions and plan ID before a
+release. For multiple registries, check each target separately. A plan alone
+cannot establish that an interrupted run is safe to resume.
 
 EXAMPLES:
     # Preview the publish order for every publishable workspace member:
@@ -617,11 +735,11 @@ EXAMPLES:
     #[command(long_about = "\
 Run preflight checks without publishing.
 
-Validates everything that can fail a live publish — git cleanliness,
-registry reachability, token availability, dry-run, ownership — and
-prints a `Finishability` verdict (PROVEN / NOT PROVEN / FAILED). No
-crate is uploaded. Run this before `publish` on any run you cannot
-afford to restart from scratch.
+Checks the configured release policy, workspace and registry evidence.
+PROVEN means the requested checks passed. NOT PROVEN means some evidence
+is missing. FAILED means a check failed. Preflight can run Cargo dry runs
+and write audit evidence. It uploads no crates and cannot guarantee that a
+later publish will succeed.
 
 Preflight reserves the journal and isolates its audit when publication
 evidence exists. Use --preflight-only to avoid reading the retained run.
@@ -641,20 +759,18 @@ EXAMPLES:
         /// does not append to the authoritative `events.jsonl`, and never
         /// writes publish state (`state.json`). Use this when you want a fresh
         /// Proven/NotProven/Failed signal without mutating resumable publish
-        /// state. Part of
-        /// [#100 Prove](https://github.com/EffortlessMetrics/shipper/issues/100).
+        /// state.
         #[arg(long = "preflight-only")]
         preflight_only: bool,
     },
-    /// Execute the plan (will resume if a matching state file exists).
+    /// Publish workspace packages to the selected registry and retain evidence.
     #[command(long_about = "\
-Execute the publish plan end-to-end, persisting resumable state after
-every step.
-
-If `.shipper/state.json` already exists for this plan, `publish` picks
-up where the previous run left off — already-published crates are
-skipped, and the run continues from the first pending or failed
-package.
+Run a live publish. This can upload crates to the selected registry.
+Use `shipper plan` and `shipper preflight --preflight-only` to review the
+release first. Allowing a dirty working tree still performs real uploads.
+Run a separate rehearsal for an install check. With rehearsal enabled,
+`--smoke-install <CRATE>` here requires matching proof in the latest
+rehearsal journal. Publish does not run an install.
 
 If a run stops (Ctrl-C, network drop, or ambiguous registry response),
 inspect retained evidence before another publish. For one registry, run
@@ -671,21 +787,23 @@ disagreement, identity mismatch, malformed evidence, or inconclusive
 liveness must stop; preserve `reconciliation.json` when present.
 
 EXAMPLES:
-    # Publish the whole workspace to crates.io:
+    # After approval, publish the workspace to the selected registry:
     shipper publish
 
-    # Publish a subset, allowing a dirty git tree (local rehearsal):
-    shipper publish --package shipper-core --allow-dirty
+    # Publish a reviewed package selection to the live target:
+    shipper publish --package shipper-core
 ")]
     Publish,
     /// Resume a previous publish run.
     #[command(long_about = "\
 Resume a previous publish run.
 
-Loads `.shipper/state.json`, validates it against the current plan, skips
-already-published packages, and continues from the first pending or failed
-package. Use this after a killed runner, network interruption, or manual
-stop.
+This can upload crates. Run `shipper status --durable` first from the matching
+checkout with the same registry, state directory and readiness settings. Resume
+only when the retained evidence permits it. Stop on an unknown disposition,
+a live owner, mismatched evidence or an unresolved registry response.
+Retain the rehearsal receipt and journal. Pass the same `--smoke-install`
+requirement if the original approval depended on that check.
 
 EXAMPLES:
     # Continue the current workspace release from persisted state:
@@ -699,31 +817,38 @@ entries. In parallel mode, it selects the target's whole dependency level and
 later levels; an earlier same-level sibling can therefore block retry-budget
 admission.
 
-    # Force resume when the computed plan differs from saved state:
-    shipper resume --force-resume
+A changed plan can repeat uploads. Restore the original inputs and inspect
+the journal before considering an override.
 ")]
     Resume,
     /// Rehearse a release against an alternate registry.
     #[command(long_about = "\
 Rehearse a release against an alternate registry.
 
-Publishes every crate in the plan to the registry named by
-`--rehearsal-registry` (or `[rehearsal] registry = \"...\"` in
-`.shipper.toml`), verifies visibility on that registry, and emits a
-`RehearsalComplete { passed, ... }` event to `events.jsonl` so the outcome is
-auditable.
+This makes real uploads, in plan order. Use a registry with a distinct configured API/index authority.
+Select a matching `[[registries.registries]]` entry with
+`--registries NAME --rehearsal-registry NAME`. Check Cargo's mapping first.
+Shipper rejects every crates.io-family host and overlap with the configured live
+target. This does not prove DNS or administrative isolation.
 
-The named registry must have a matching `[[registries.registries]]` entry and
-must be selected for the run with `--registries NAME --rehearsal-registry NAME`.
+Use `--smoke-install` for a binary package in the plan. Before uploading,
+check the staging index. This form of `cargo install` ignores the workspace
+`.cargo/config.toml`. Set the same index for both steps in
+`$CARGO_HOME/config.toml` or via `CARGO_REGISTRIES_<NAME>_INDEX`.
 
-Rehearse must target a separately named registry. The target requires a
-distinct configured API/index authority. Shipper rejects name or authority
-overlap with the live target and rejects every crates.io-family host. This guard
-checks configured identity; it does not prove DNS or administrative isolation
-of a remote registry.
+Shipper refuses missing packages and packages without a binary target
+before uploading. After all packages are visible, Shipper installs from
+staging into a temporary directory and checks for an executable without
+running it. To require that proof on publish or resume, pass the same
+option and keep the v2 rehearsal receipt and matching journal.
 
-When a rehearsal registry is configured, live publish later enforces the
-recorded `rehearsal.json` gate unless `--skip-rehearsal` is used.
+The result is text only. Check the exit status, `rehearsal.json` and the
+latest run in `events.jsonl`. Earlier receipts are history. A failure or
+interruption can follow real uploads. Check staging before acting again.
+
+EXAMPLES:
+    # After verifying isolation, make real uploads to the staging registry:
+    shipper rehearse --registries rehearsal --rehearsal-registry rehearsal
 ")]
     Rehearse,
     /// Compare local workspace versions to the registry.
@@ -740,6 +865,9 @@ EXAMPLES:
 
     # Check one package against the configured registry:
     shipper status --package shipper-core
+
+    # Check the retained evidence and next action for one interrupted run:
+    shipper status --durable --format json
 
     # Watch persisted release progress while publish or resume is running:
     shipper status --watch
@@ -774,11 +902,17 @@ EXAMPLES:
     Doctor,
     /// View detailed event log.
     #[command(long_about = "\
-View the authoritative event log.
+Inspect publish history and standalone preflight audits.
 
-Reads `<state-dir>/events.jsonl`, which is the truth source for publish and
-resume state transitions. Use `--follow` while another terminal is running
-publish or resume.
+Reads `<state-dir>/events.jsonl` first, then preflight-only logs in filename
+order. JSON Lines omit filenames. A standalone audit alone can succeed.
+Check the exit status even after output. A damaged log stops inspection
+after any earlier complete logs. With `--follow`, wait for the publish
+journal and stream only that file.
+
+With an absolute `--state-dir`, read retained evidence without loading Cargo
+or workspace configuration. Workspace correlation and rerun permission remain
+unverified.
 
 Events are printed in append order within each log, preserving their original
 wall-clock timestamps. Timestamps can move backward; they do not define replay
@@ -787,6 +921,9 @@ order.
 EXAMPLES:
     # Print the current event log:
     shipper inspect-events
+
+    # Read archived events as JSON Lines without a checkout:
+    shipper inspect-events --state-dir /archive/run --format json
 
     # Follow appended events during a release:
     shipper inspect-events --follow
@@ -803,12 +940,16 @@ View the end-of-run receipt with evidence.
 Reads `<state-dir>/receipt.json` and prints the completed release summary,
 package outcomes, git context, environment fingerprint, and captured evidence.
 
+With an absolute `--state-dir`, read retained evidence without loading Cargo
+or workspace configuration. Workspace correlation and rerun permission remain
+unverified.
+
 EXAMPLES:
     # Print the human-readable release receipt:
     shipper inspect-receipt
 
-    # Emit the receipt in JSON for CI or an internal developer portal:
-    shipper inspect-receipt --format json
+    # Read an archived receipt as one JSON document without a checkout:
+    shipper inspect-receipt --state-dir /archive/run --format json
 ")]
     InspectReceipt,
     /// Print CI configuration snippets for various platforms.
@@ -823,10 +964,11 @@ and an unconditional upload of hidden Shipper evidence. Insert it under
 requires a separately selected recovery operation; the generated steps
 refuse to treat existing state as permission to publish again.
 
-Use a literal checkout-relative `--state-dir`; spaces are supported. The
-Cargo workspace must be at the checkout root. The snippet does not copy
-generator-side manifest paths, registry selections or other runtime flags.
-Other providers retain their platform-specific starting configurations.
+Use a dedicated checkout-relative `--state-dir` such as `.shipper`. Keep
+credentials out of it. Paths containing `.git` or `.cargo` directories are
+refused. Spaces are supported. The workspace must be at the checkout root.
+The snippet uses the checkout's manifest, registry and runtime settings.
+See docs/how-to/run-in-ci.md for GitLab, CircleCI and Azure Pipelines.
 
 The output is printed to stdout. Install Shipper and run plan and
 `preflight --preflight-only` before the GitHub publish steps. For a complete
@@ -843,45 +985,54 @@ EXAMPLES:
 "
     )]
     Ci(CiCommands),
-    /// Clean state files (state.json, receipt.json, events.jsonl, preflight-only-*.events.jsonl).
+    /// Delete local run evidence after checking directory ownership.
     #[command(long_about = "\
-Delete the run artifacts under `state_dir` (default `.shipper`).
-Keep sparse-index data and guard files, including in a registry named `cache`.
+Delete retained run evidence from the state directory and every immediate
+subdirectory. Archive the files first. Package and registry filters are
+refused. Select the intended directory with `--state-dir`.
+For a stopped publish, preserve the evidence and check
+`shipper status --durable` before acting.
 
-Removes `state.json`, `receipt.json`, `events.jsonl`, and any
-`preflight-only-*.events.jsonl` sidecars. This discards the authoritative
-event log for the run, so treat it as destructive: clean when you are
-deliberately starting a fresh plan, not to work around a failed publish
-(use `shipper resume` for that).
+Removes `state.json`, `events.jsonl`, regular preflight audit logs,
+`receipt.json` and `reconciliation.json`. Use `--keep-receipt` to retain
+the last two. Any `rehearsal.json` becomes history even with that option.
+Archive the journal first. Sparse-index data and guard files stay in place.
+An active owner or incomplete process cleanup blocks deletion even with
+`--force`. Check for older or foreign writers before overriding a lock record.
 
 EXAMPLES:
-    # Start a fresh plan after an abandoned run:
-    shipper clean
-
-    # Clear resumable state but keep the audit receipt:
+    # After archiving an inactive run, retain the receipt and reconciliation:
     shipper clean --keep-receipt
+
+    # Remove the run evidence in a disposable state directory:
+    shipper clean --state-dir .shipper-test --format json
 ")]
     Clean {
-        /// Keep receipt.json (remove state.json and all event logs only)
+        /// Keep receipt.json and reconciliation.json while removing the state and logs.
         #[arg(long)]
         keep_receipt: bool,
     },
-    /// Yank a crate@version from the registry — containment, not undo.
-    ///
-    /// `cargo yank` marks a specific version as not-installable for NEW
-    /// dependency resolves. Existing lockfile pins and already-downloaded
-    /// copies are unaffected. See
-    /// [cargo yank docs](https://doc.rust-lang.org/cargo/commands/cargo-yank.html).
-    ///
-    /// Part of [#98 Remediate](https://github.com/EffortlessMetrics/shipper/issues/98).
-    /// Follow-on commands (`shipper plan-yank`, `shipper fix-forward`)
-    /// compose this primitive into reverse-topological containment and
-    /// fix-forward plans.
-    ///
-    /// Uses the selected workspace and single configured registry. Select a
-    /// registry with `--registry`; multi-registry selectors are unsupported.
-    /// A reviewed plan must name that same registry. Relative state paths are
-    /// resolved from the selected workspace, including with `--manifest-path`.
+    /// Yank a published version or execute a reviewed yank plan.
+    #[command(
+        long_about = r#"Change registry visibility for new dependency resolutions. Existing lockfiles
+and downloaded copies remain usable. There is no confirmation prompt.
+
+Check Cargo's registry mapping in this workspace. Select the matching
+`--registry` by name. An API URL cannot redirect Cargo. Plan execution
+visits every entry in order. Package filters are refused.
+
+Inspect the registry, versions and reasons and obtain approval before
+running either form. Execution supports text only. If it stops, check
+the registry and `events.jsonl` before any further action.
+
+EXAMPLES:
+    # After approval, contain one version:
+    shipper yank --registry crates-io --crate core-lib --version 0.2.0 --reason affected-build
+
+    # After reviewing every entry in a plan-yank JSON file:
+    shipper yank --registry crates-io --plan yank-plan.json
+"#
+    )]
     Yank {
         /// Name of the crate to yank (e.g., `shipper-types`). Required
         /// unless `--plan` is supplied.
@@ -896,18 +1047,13 @@ EXAMPLES:
             conflicts_with = "plan"
         )]
         version: Option<String>,
-        /// Operator-supplied reason. Required unless `--plan` is supplied.
-        /// Recorded in the event log, audit trails, and any future
-        /// receipts that reference this yank.
-        ///
-        /// Example: `"CVE-2026-0001 disclosed; containing while patch
-        /// released"`.
+        /// Non-sensitive incident reference. Recorded in the event log
+        /// and any requested receipt annotation. Required without `--plan`.
         #[arg(long, conflicts_with = "plan")]
         reason: Option<String>,
         /// Also mark the crate's existing receipt entry as compromised.
-        /// Ignored in `--plan` mode (plan execution already
-        /// carries per-entry reasons from the planning step).
-        #[arg(long)]
+        /// Only available for a single yank. Conflicts with `--plan`.
+        #[arg(long, conflicts_with = "plan")]
         mark_compromised: bool,
         /// **Plan execution mode.** Path to a yank plan JSON
         /// file (the `--format json` output of `shipper plan-yank`).
@@ -917,33 +1063,45 @@ EXAMPLES:
         #[arg(long, value_name = "PATH")]
         plan: Option<PathBuf>,
     },
-    /// Generate a reverse-topological yank plan from a receipt.
-    ///
-    /// Reads a prior `receipt.json` and emits the order in which to yank
-    /// the released crates — dependents first, dependencies last — so
-    /// downstream consumers stop resolving against the bad version before
-    /// the bad version itself is pulled. Output is either human-readable
-    /// `shipper yank ...` lines or structured JSON for scripting.
-    ///
-    /// **Planning only.** This command does NOT execute yanks. Pipe the
-    /// output through `sh`, or consume the JSON, once you've reviewed it.
-    /// `shipper fix-forward` will wrap execution.
+    /// Plan containment in reverse dependency order from a receipt.
+    #[command(
+        long_about = r#"Planning only. Read the receipt and list dependents before dependencies.
+By default, include every published version. The numbered text is for human
+review. Never execute it as a shell script. Use JSON to save a plan for
+`yank --plan`.
+
+Choose a new path. Shell redirection can overwrite a reviewed plan.
+Check the exit status and stop on failure, even if a file exists.
+
+Graph mode needs the complete release checkout and matching `--registry`.
+Package filters are refused. Check every expected dependent against release
+records.
+Confirm each version still needs containment. A marker can record an earlier
+yank. Reasons appear in the plan and event log. Use a non-sensitive reference.
+Execution changes the registry immediately without a confirmation prompt.
+
+EXAMPLES:
+    # Use the matching checkout. Save affected versions to a new file:
+    shipper plan-yank --registry crates-io --starting-crate top-app --reason affected-build --format json > yank-plan.json
+
+    # Only after review and approval for this registry:
+    shipper yank --registry crates-io --plan yank-plan.json
+"#
+    )]
     PlanYank {
         /// Path to the receipt to derive the plan from. Defaults to
         /// `<state_dir>/receipt.json` when omitted.
         #[arg(long, value_name = "PATH")]
         from_receipt: Option<PathBuf>,
-        /// Restrict the plan to packages whose receipt carries a
-        /// `compromised_at` marker. Without this, every `Published`
-        /// package is included (full rollback). Mutually exclusive
-        /// with `--starting-crate`.
+        /// Select every receipt entry with a `compromised_at` marker,
+        /// even if its state is Skipped. Conflicts with `--starting-crate`.
         #[arg(long, conflicts_with = "starting_crate")]
         compromised_only: bool,
         /// **Graph mode.** Given a specific broken crate
         /// name, walk the workspace's dependency graph to find every
         /// crate that transitively depends on it, and emit a yank
-        /// plan covering only that affected chain (not a full
-        /// rollback). Resolves the graph from the current workspace's
+        /// plan covering only that affected chain.
+        /// Resolves the graph from the current workspace's
         /// `Cargo.toml` metadata — the receipt supplies the versions
         /// and Published-state filter.
         #[arg(long, value_name = "CRATE")]
@@ -954,20 +1112,17 @@ EXAMPLES:
         #[arg(long, value_name = "REASON")]
         reason: Option<String>,
     },
-    /// Generate a fix-forward supersession plan from a compromised
-    /// receipt.
-    ///
-    /// Reads a prior `receipt.json`, finds packages whose receipt entry
-    /// carries a `compromised_at` marker (populated by
-    /// `shipper yank ... --mark-compromised`), and prints an ordered
-    /// list of successor versions to publish. Dependencies go first
-    /// (opposite of plan-yank) so downstream consumers can upgrade to a
-    /// clean chain on `cargo update`.
-    ///
-    /// **Planning only.** This command does NOT edit Cargo.toml or
-    /// invoke publish — that's operator territory. It prints the
-    /// steps, you execute them.
-    #[command(name = "fix-forward")]
+    /// Plan successor releases for packages marked compromised.
+    #[command(
+        long_about = r#"Planning only. Suggest successors in dependency order for all published
+versions marked compromised in a receipt. This command makes no manifest
+edits, yanks or uploads. Review and implement the changes separately.
+
+EXAMPLES:
+    shipper fix-forward --format json
+    shipper fix-forward --from-receipt archive/receipt.json
+"#
+    )]
     FixForward {
         /// Path to the compromised receipt. Defaults to
         /// `<state_dir>/receipt.json` when omitted.
@@ -987,25 +1142,29 @@ EXAMPLES:
     #[command(
         name = "remediate",
         long_about = "\
-Generate or execute a receipt-driven remediation plan.
+Prepare or execute containment for a compromised version.
 
-In `--dry-run` mode, reads a prior `receipt.json`, targets a specific bad
-crate version, computes the affected reverse-topological yank order and
-publish-directional fix-forward suggestions, then writes
-`<state-dir>/remediation-plan.json` for operator review and agent consumption.
+`--dry-run` writes `<state-dir>/remediation-plan.json` for review, including
+suggested successors. It makes no registry changes. Use the complete release
+checkout and the receipt's `--registry`. Check the version and every affected
+dependent against the incident record. The reason is redacted in the plan.
 
-In `--execute-plan` mode, consumes that reviewed artifact and executes only the
-recorded containment yanks. It does NOT edit manifests or publish fix-forward
-successors.
+Copy any plan you need before another dry run. Shipper saves the new file
+before printing it. If the command fails, stop and check which receipt,
+crate and version the file describes.
 
-Execution uses the selected workspace and single configured registry. Use
-`--registry` to select a target; multi-registry selectors are unsupported.
-The reviewed plan must name that same registry. Relative state paths are
-resolved from the selected workspace, including with `--manifest-path`.
+`--execute-plan` runs the recorded yanks only, with no confirmation prompt.
+Verify Cargo's registry mapping. Use the same workspace, state directory,
+plan path and single `--registry`. Package filters are refused.
+Execution is text only. A stopped attempt can already have changed the
+registry. Reconcile the journal and remote state before acting again.
+Neither mode edits manifests or publishes a successor.
 
 EXAMPLES:
-    shipper remediate --dry-run --from-receipt .shipper/receipt.json --crate bad-crate --target-version 0.4.0 --reason \"CVE-2026-0001\"
-    shipper remediate --execute-plan .shipper/remediation-plan.json
+    shipper remediate --dry-run --registry crates-io --crate core-lib --target-version 0.2.0 --reason affected-build --format json
+
+    # After approval of this exact file and target:
+    shipper remediate --execute-plan .shipper/remediation-plan.json --registry crates-io
 "
     )]
     Remediate {
@@ -1029,7 +1188,7 @@ EXAMPLES:
             conflicts_with = "execute_plan"
         )]
         target_version: Option<String>,
-        /// Operator-supplied reason recorded in the artifact and command list.
+        /// Incident reference. Redacted in the artifact and events.
         #[arg(
             long,
             value_name = "REASON",
@@ -1037,8 +1196,8 @@ EXAMPLES:
             conflicts_with = "execute_plan"
         )]
         reason: Option<String>,
-        /// Required for now: generate the remediation artifact without
-        /// executing yanks, editing manifests, or publishing successors.
+        /// Generate a review artifact without executing yanks, editing
+        /// manifests or publishing successors. Conflicts with `--execute-plan`.
         #[arg(long, conflicts_with = "execute_plan")]
         dry_run: bool,
         /// Execute a reviewed remediation plan artifact. Runs only the
@@ -1057,14 +1216,13 @@ locking, and registry selection; CLI flags always override them. Both
 subcommands work on a file path and do not need a loadable workspace.
 
 EXAMPLES:
-    # Write a documented default config to .shipper.toml:
+    # Create and validate the default file in an empty directory.
     shipper config init
+    shipper config validate
 
-    # Write it somewhere else:
-    shipper config init --output config/shipper.toml
-
-    # Check an existing config before a release:
-    shipper config validate --path .shipper.toml
+    # Or choose an unused path in an existing directory.
+    shipper config init --output release.toml
+    shipper config validate --path release.toml
 "
     )]
     Config(ConfigCommands),
@@ -1072,16 +1230,14 @@ EXAMPLES:
     #[command(long_about = "\
 Generate a shell completion script on stdout.
 
-Supported shells: bash, elvish, fish, powershell, zsh. The script is
-printed, never installed — redirect it to wherever your shell loads
-completions from.
+Choose bash, elvish, fish, powershell or zsh. No workspace is needed.
+Shipper writes the script to stdout. Use a new file and check the exit
+status before installing it. A failed write can leave a partial script.
 
 EXAMPLES:
-    # Bash, for the current user:
-    shipper completion bash > ~/.local/share/bash-completion/completions/shipper
-
-    # Zsh, into a directory already on $fpath:
-    shipper completion zsh > \"${fpath[1]}/_shipper\"
+    # Run in an empty directory with the matching shell installed.
+    shipper completion bash > shipper.bash && bash -n shipper.bash
+    shipper completion zsh > _shipper && zsh -n _shipper
 ")]
     Completion {
         /// Shell to generate completions for.
@@ -1108,13 +1264,15 @@ enum CiCommands {
 
 #[derive(Subcommand, Debug, Clone)]
 enum ConfigCommands {
-    /// Create a new .shipper.toml configuration file; refuse existing paths.
+    /// Create a configuration file at a new path. Existing files are preserved.
+    #[command(after_help = "Example: shipper config init -o release.toml")]
     Init {
-        /// Output path for the new configuration file (must not exist)
+        /// New file path in an existing directory. Existing files are preserved
         #[arg(short, long, default_value = ".shipper.toml")]
         output: PathBuf,
     },
-    /// Validate a configuration file.
+    /// Validate a configuration file without publishing.
+    #[command(after_help = "Example: shipper config validate -p release.toml")]
     Validate {
         /// Path to the configuration file to validate (default: .shipper.toml)
         #[arg(short, long, default_value = ".shipper.toml")]
@@ -1166,19 +1324,19 @@ impl Reporter for CliReporter {
 
     fn info(&mut self, msg: &str) {
         if !self.quiet {
-            eprintln!("[info] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[info] {msg}");
         }
     }
 
     fn warn(&mut self, msg: &str) {
         if !self.quiet {
-            eprintln!("[warn] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[warn] {msg}");
         }
     }
 
     fn error(&mut self, msg: &str) {
         if !self.suppress_errors {
-            eprintln!("[error] {msg}");
+            let _ = writeln!(std::io::stderr().lock(), "[error] {msg}");
         }
     }
 
@@ -1215,9 +1373,10 @@ impl Reporter for CliReporter {
                 message,
             );
         } else if !self.quiet {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr().lock(),
                 "[warn] {pkg_name}@{pkg_version}: {message} ({reason:?}); next attempt in {} (attempt {}/{})",
-                humantime::format_duration(delay),
+                awhile::format_duration(delay),
                 attempt.saturating_add(1),
                 max_attempts,
             );
@@ -1261,29 +1420,34 @@ fn cleanup_incomplete_action() -> OperatorAction {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum CleanupCommand {
+enum ExecutionCommand {
     Publish,
     Resume,
 }
 
 #[derive(Debug)]
-struct CleanupIncompleteError {
+struct StoppedExecutionError {
+    // Only a verified controlled stop can authorize another resume.
+    verified_resume: bool,
+    category: &'static str,
+    summary: &'static str,
+    next_action: OperatorAction,
     format: String,
-    command: CleanupCommand,
+    command: ExecutionCommand,
     rendered_error: String,
     evidence: Vec<String>,
 }
 
-impl std::fmt::Display for CleanupIncompleteError {
+impl std::fmt::Display for StoppedExecutionError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(CLEANUP_INCOMPLETE_REASON)
+        formatter.write_str(self.summary)
     }
 }
 
-impl std::error::Error for CleanupIncompleteError {}
+impl std::error::Error for StoppedExecutionError {}
 
 #[derive(Serialize)]
-struct CleanupIncompleteReport<'a> {
+struct StoppedExecutionReport<'a> {
     schema_version: &'static str,
     command: &'static str,
     status: &'static str,
@@ -1294,42 +1458,42 @@ struct CleanupIncompleteReport<'a> {
     safe_to_rerun: Option<PublishEarlySafeRerun>,
     #[serde(skip_serializing_if = "Option::is_none")]
     safe_to_resume: Option<ResumeSafeToResume>,
-    next_action: OperatorAction,
+    next_action: &'a OperatorAction,
     evidence: &'a [String],
 }
 
-impl CleanupIncompleteError {
-    fn report(&self) -> CleanupIncompleteReport<'_> {
+impl StoppedExecutionError {
+    fn report(&self) -> StoppedExecutionReport<'_> {
         let (schema_version, command, safe_to_rerun, safe_to_resume) = match self.command {
-            CleanupCommand::Publish => (
+            ExecutionCommand::Publish => (
                 "shipper.publish.error.v1",
                 "publish",
                 Some(PublishEarlySafeRerun {
                     value: Some(false),
-                    reason: CLEANUP_INCOMPLETE_REASON,
+                    reason: self.summary,
                 }),
                 None,
             ),
-            CleanupCommand::Resume => (
+            ExecutionCommand::Resume => (
                 "shipper.resume.error.v1",
                 "resume",
                 None,
                 Some(ResumeSafeToResume {
-                    value: false,
-                    reason: CLEANUP_INCOMPLETE_REASON.to_string(),
+                    value: self.verified_resume,
+                    reason: self.summary.to_string(),
                 }),
             ),
         };
-        CleanupIncompleteReport {
+        StoppedExecutionReport {
             schema_version,
             command,
             status: "failed",
-            category: "cleanup_incomplete",
-            summary: CLEANUP_INCOMPLETE_REASON,
+            category: self.category,
+            summary: self.summary,
             detail: &self.rendered_error,
             safe_to_rerun,
             safe_to_resume,
-            next_action: cleanup_incomplete_action(),
+            next_action: &self.next_action,
             evidence: &self.evidence,
         }
     }
@@ -1338,16 +1502,118 @@ impl CleanupIncompleteError {
 fn mark_cleanup_incomplete_error(
     error: anyhow::Error,
     format: &str,
-    command: CleanupCommand,
+    command: ExecutionCommand,
     evidence_state_dir: &Path,
 ) -> anyhow::Error {
-    CleanupIncompleteError {
+    StoppedExecutionError {
+        verified_resume: false,
+        category: "cleanup_incomplete",
+        summary: CLEANUP_INCOMPLETE_REASON,
+        next_action: cleanup_incomplete_action(),
         format: format.to_string(),
         command,
         rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
             .trim_end()
             .to_string(),
         evidence: still_unknown_evidence(evidence_state_dir, true),
+    }
+    .into()
+}
+
+fn check_batch_evidence(
+    targets: &[plan::PlannedWorkspace],
+    opts: &RuntimeOptions,
+    format: &str,
+    command: ExecutionCommand,
+) -> Result<BTreeSet<String>> {
+    let mut retained = BTreeSet::new();
+    let mut silent = CliReporter::new(true, true);
+    let mut first_error = None;
+    for target in targets {
+        let name = &target.plan.registry.name;
+        let state_dir = shipper_core::runtime::execution::resolve_state_dir(
+            &target.workspace_root,
+            &opts.state_dir.join(name),
+        );
+        let error = match shipper_core::cli_bridge::precheck_batch_target(
+            target,
+            opts,
+            &state_dir,
+            &mut silent,
+        ) {
+            Ok(has_state) => {
+                if has_state {
+                    retained.insert(name.clone());
+                }
+                continue;
+            }
+            Err(error) => error,
+        };
+        let error = error.context(format!("checking evidence for registry '{name}'"));
+        // A cleanup hold in any directory outranks ordinary proof failures
+        // regardless of the order in which the operator listed the targets.
+        if matches!(
+            engine::classify_publish_stop(&error),
+            Some(engine::PublishStopClassification::CleanupIncomplete)
+        ) {
+            return Err(mark_cleanup_incomplete_error(
+                error, format, command, &state_dir,
+            ));
+        }
+        first_error.get_or_insert((error, state_dir));
+    }
+    let Some((error, state_dir)) = first_error else {
+        return Ok(retained);
+    };
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return Err(mark_rehearsal_gate_error(
+            error, format, command, &state_dir,
+        ));
+    }
+    Err(StoppedExecutionError {
+        verified_resume: false,
+        category: "state_conflict",
+        summary: "cannot inspect retained publication evidence for this target",
+        next_action: OperatorAction::posture(
+            ActionKind::StopAndInvestigate,
+            "preserve the target directory and check its state, journal and reconciliation evidence before continuing",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+            .trim_end().to_string(),
+        evidence: still_unknown_evidence(&state_dir, true),
+    }.into())
+}
+
+fn mark_rehearsal_gate_error(
+    error: anyhow::Error,
+    format: &str,
+    command: ExecutionCommand,
+    evidence_state_dir: &Path,
+) -> anyhow::Error {
+    let evidence = [
+        shipper_core::state::rehearsal::rehearsal_path(evidence_state_dir),
+        shipper_core::state::events::events_path(evidence_state_dir),
+    ]
+    .into_iter()
+    .filter(|path| path.is_file())
+    .map(|path| path.display().to_string())
+    .collect();
+    StoppedExecutionError {
+        verified_resume: false,
+        category: "state_conflict",
+        summary: "the required rehearsal could not be verified for this target",
+        next_action: OperatorAction::posture(
+            ActionKind::InspectEvents,
+            "preserve rehearsal.json and events.jsonl. Check the plan, staging registry and recorded results before any further uploads",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+            .trim_end()
+            .to_string(),
+        evidence,
     }
     .into()
 }
@@ -1496,7 +1762,7 @@ fn still_unknown_evidence(state_dir: &Path, reconciliation_written: bool) -> Vec
     }
     paths
         .into_iter()
-        .filter(|path| path.exists())
+        .filter(|path| path.is_file())
         .map(|path| path.display().to_string())
         .collect()
 }
@@ -1585,10 +1851,33 @@ fn inconclusive_precheck_hint(error: &anyhow::Error) -> Option<String> {
 
 const INTERRUPTED_RECOVERY: &str = "Preserve and inspect retained evidence. If resumable, use a fresh invocation with the same plan, registry, workspace, state directory and readiness settings. Each ambiguous package is reconciled before retrying its upload.";
 
+fn invalid_evidence_error(
+    error: anyhow::Error,
+    format: &str,
+    command: ExecutionCommand,
+    evidence_state_dir: &Path,
+) -> anyhow::Error {
+    StoppedExecutionError {
+        verified_resume: false,
+        category: "state_conflict",
+        summary: "the publication directory or a retained file cannot be used",
+        next_action: OperatorAction::posture(
+            ActionKind::StopAndInvestigate,
+            "preserve the directory and restore the original path and regular files from the matching run before continuing",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+            .trim_end()
+            .to_string(),
+        evidence: still_unknown_evidence(evidence_state_dir, false),
+    }
+    .into()
+}
+
 fn mark_publish_engine_error(
     error: anyhow::Error,
     format: &str,
-    configured_state_dir: &Path,
     evidence_state_dir: &Path,
 ) -> anyhow::Error {
     // A cleanup hold can be wrapped in the admission marker. Its more precise
@@ -1600,7 +1889,23 @@ fn mark_publish_engine_error(
         return mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Publish,
+            ExecutionCommand::Publish,
+            evidence_state_dir,
+        );
+    }
+    if shipper_core::cli_bridge::is_invalid_evidence_entry(&error) {
+        return invalid_evidence_error(
+            error,
+            format,
+            ExecutionCommand::Publish,
+            evidence_state_dir,
+        );
+    }
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return mark_rehearsal_gate_error(
+            error,
+            format,
+            ExecutionCommand::Publish,
             evidence_state_dir,
         );
     }
@@ -1666,7 +1971,7 @@ fn mark_publish_engine_error(
         }
         let classification = classify_publish_early_error(&error);
         return mark_publish_early_error(
-            error.context(publish_failure_hint(configured_state_dir)),
+            error.context(publish_failure_hint(evidence_state_dir)),
             format,
             classification,
         );
@@ -1719,7 +2024,7 @@ fn mark_publish_engine_error(
         engine::PublishStopClassification::CleanupIncomplete => mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Publish,
+            ExecutionCommand::Publish,
             evidence_state_dir,
         ),
     }
@@ -1728,60 +2033,183 @@ fn mark_publish_engine_error(
 fn mark_resume_engine_error(
     error: anyhow::Error,
     format: &str,
-    configured_state_dir: &Path,
     evidence_state_dir: &Path,
     multi_target: Option<&str>,
 ) -> anyhow::Error {
-    if shipper_core::cli_bridge::is_empty_resume(&error) {
-        if let Some(registry) = multi_target {
-            return anyhow::anyhow!(
-                "no publish state for registry '{registry}' in {}. Other targets may have published. \
-                 Preserve each directory and run `shipper status --durable` separately with \
-                 each registry's `--state-dir` and a single-registry `--config` matching its \
-                 name, API, index and policy before continuing.",
-                evidence_state_dir.display()
-            );
+    if shipper_core::cli_bridge::is_invalid_evidence_entry(&error) {
+        return invalid_evidence_error(error, format, ExecutionCommand::Resume, evidence_state_dir);
+    }
+    if shipper_core::cli_bridge::is_rehearsal_gate_error(&error) {
+        return mark_rehearsal_gate_error(
+            error,
+            format,
+            ExecutionCommand::Resume,
+            evidence_state_dir,
+        );
+    }
+    // A resume failure may follow an acknowledged upload. Limit the claim
+    // to this invocation and direct operators to the retained evidence.
+    let stop = engine::classify_publish_stop(&error);
+    let verified_resume = matches!(
+        stop,
+        Some(engine::PublishStopClassification::RecoverableNotPublished {
+            evidence_consistent: true
+        })
+    ) && !engine::is_stop_evidence_failure(&error);
+    // An older report or even a directory can survive a failed write.
+    // Only the engine can attribute reconciliation to the current stop.
+    let reconciliation_written = verified_resume
+        || matches!(
+            stop,
+            Some(engine::PublishStopClassification::StillUnknown {
+                reconciliation_written: true
+            })
+        );
+    let stopped = |error: anyhow::Error, category, summary, next_action| {
+        StoppedExecutionError {
+            verified_resume,
+            category,
+            summary,
+            next_action,
+            format: format.to_owned(),
+            command: ExecutionCommand::Resume,
+            rendered_error: shipper_output_sanitizer::redact_sensitive(&format_error(&error))
+                .trim_end()
+                .to_string(),
+            evidence: still_unknown_evidence(evidence_state_dir, reconciliation_written),
         }
-        return anyhow::anyhow!(
-            "nothing to resume: no publish state at {}\n  \
-             * run `shipper plan` to preview the release\n  \
-             * run `shipper publish` to start it — `resume` continues \
-             an interrupted run, it does not begin one",
-            shipper_core::state::execution_state::state_path(evidence_state_dir).display()
+        .into()
+    };
+    if shipper_core::cli_bridge::is_empty_resume(&error) {
+        let (detail, next_action) = if let Some(registry) = multi_target {
+            (
+                anyhow::anyhow!(
+                    "no publish state for registry '{registry}' in {}. Other targets may have published.",
+                    evidence_state_dir.display()
+                ),
+                OperatorAction::posture(
+                    ActionKind::StopAndInvestigate,
+                    "Preserve each directory and run `shipper status --durable` separately with \
+                     each registry's `--state-dir` and a single-registry `--config` matching its \
+                     name, API, index and policy before continuing.",
+                ),
+            )
+        } else {
+            (
+                anyhow::anyhow!(
+                    "nothing to resume: no publish state at {}",
+                    shipper_core::state::execution_state::state_path(evidence_state_dir).display()
+                ),
+                OperatorAction::posture(
+                    ActionKind::Plan,
+                    "Check the workspace, registry and state directory. Restore any prior evidence. \
+                     For a new release, run `shipper plan` and review preflight. \
+                     Only run `shipper publish` with explicit release approval.",
+                ),
+            )
+        };
+        return stopped(
+            detail,
+            "no_state",
+            "no retained run was found for this target",
+            next_action,
         );
     }
     if matches!(
-        engine::classify_publish_stop(&error),
+        stop,
         Some(engine::PublishStopClassification::CleanupIncomplete)
     ) {
         return mark_cleanup_incomplete_error(
             error,
             format,
-            CleanupCommand::Resume,
+            ExecutionCommand::Resume,
             evidence_state_dir,
         );
     }
     if engine::is_stop_evidence_failure(&error) {
         let hint = recovery_hint(&error, FAILED_STOP_RECOVERY);
-        return error.context(hint);
+        return stopped(
+            error,
+            "state_conflict",
+            "resume stopped without reliable recovery evidence",
+            OperatorAction::posture(ActionKind::InspectEvents, hint),
+        );
     }
-    if matches!(
-        engine::classify_publish_stop(&error),
-        Some(engine::PublishStopClassification::Interrupted)
-    ) {
+    if matches!(stop, Some(engine::PublishStopClassification::Interrupted)) {
         let hint = recovery_hint(&error, INTERRUPTED_RECOVERY);
-        return error.context(format!("resume was interrupted. {hint}"));
+        return stopped(
+            error,
+            "interrupted",
+            "resume was interrupted",
+            OperatorAction::posture(ActionKind::InspectEvents, hint),
+        );
+    }
+    if let Some(engine::PublishStopClassification::RecoverableNotPublished {
+        evidence_consistent,
+    }) = stop
+    {
+        let (summary, action) = if evidence_consistent {
+            (
+                "registry confirmed the package absent and retained evidence permits a controlled resume",
+                OperatorAction::posture(
+                    ActionKind::Resume,
+                    "review a higher cumulative --max-attempts ceiling before resuming with the same plan, registry, workspace, state directory and readiness settings",
+                ),
+            )
+        } else {
+            (
+                "registry confirmed the package absent but recovery evidence is missing or inconsistent",
+                OperatorAction::posture(
+                    ActionKind::InspectEvents,
+                    "inspect the retained state, events and reconciliation before considering another resume",
+                ),
+            )
+        };
+        return stopped(error, "recoverable_stop", summary, action);
     }
     let Some(budget) = engine::classify_resume_retry_budget(&error) else {
         if engine::is_publish_admission_error(&error) {
-            return error.context(
-                "resume was refused before changing retained evidence or dispatching a publish attempt; inspect the lock, state, events, and reconciliation evidence before retrying",
+            return stopped(
+                error.context("resume was refused before changing retained evidence or dispatching a publish attempt"),
+                "state_conflict",
+                "resume conflicts with retained evidence or invocation ownership",
+                OperatorAction::posture(
+                    ActionKind::InspectEvents,
+                    "preserve the directory and inspect the lock, state, events and reconciliation evidence before retrying",
+                ),
             );
         }
         if let Some(hint) = inconclusive_precheck_hint(&error) {
-            return error.context(hint);
+            return stopped(
+                error,
+                "registry_unreachable",
+                "registry visibility is inconclusive before upload",
+                OperatorAction::posture(ActionKind::StopAndInvestigate, hint),
+            );
         }
-        return error.context(resume_failure_hint(configured_state_dir));
+        if matches!(
+            stop,
+            Some(engine::PublishStopClassification::StillUnknown { .. })
+        ) {
+            return stopped(
+                error,
+                "ambiguous",
+                "the registry outcome is still unknown",
+                OperatorAction::posture(
+                    ActionKind::Reconcile,
+                    "restore registry access and inspect retained events and reconciliation evidence before any retry",
+                ),
+            );
+        }
+        return stopped(
+            error.context(resume_failure_hint(evidence_state_dir)),
+            "resume_failed",
+            "the failed invocation cannot establish that another resume is safe",
+            OperatorAction::posture(
+                ActionKind::StopAndInvestigate,
+                "preserve the run, check `shipper status --durable` and verify registry visibility before continuing",
+            ),
+        );
     };
     let evidence = still_unknown_evidence(evidence_state_dir, true);
     let (safe_to_resume, next_action, next_action_reason) = match budget.minimum_max_attempts {
@@ -1853,28 +2281,43 @@ fn mark_publish_early_error_with_next_action(
 
 /// Render a top-level error to stderr via [`format_error`].
 pub fn report_error(error: &anyhow::Error) {
-    if let Some(cleanup_error) = error.downcast_ref::<CleanupIncompleteError>() {
-        let report = cleanup_error.report();
-        if cleanup_error.format == "json" {
+    // A pipe can carry both streams. Preserve the original exit status
+    // even when the consumer has also closed stderr.
+    let _ = write_error(&mut std::io::stderr().lock(), error);
+}
+
+fn write_error(out: &mut impl Write, error: &anyhow::Error) -> std::io::Result<()> {
+    if let Some(stopped) = error.downcast_ref::<StoppedExecutionError>() {
+        let report = stopped.report();
+        if stopped.format == "json" {
             match serde_json::to_string_pretty(&report) {
-                Ok(json) => eprintln!("{json}"),
-                Err(_) => eprintln!("{}", cleanup_error.rendered_error),
+                Ok(json) => writeln!(out, "{json}")?,
+                Err(_) => writeln!(out, "{}", stopped.rendered_error)?,
             }
-            return;
+            return Ok(());
         }
-        eprintln!("{}", cleanup_error.rendered_error);
-        eprintln!();
-        eprintln!("Result: failed — {}", report.summary);
-        let action = match cleanup_error.command {
-            CleanupCommand::Publish => "rerun",
-            CleanupCommand::Resume => "resume",
+        writeln!(out, "{}", stopped.rendered_error)?;
+        writeln!(out)?;
+        writeln!(out, "Result: failed — {}", report.summary)?;
+        let action = match stopped.command {
+            ExecutionCommand::Publish => "rerun",
+            ExecutionCommand::Resume => "resume",
         };
-        eprintln!("Safe to {action}: no — {CLEANUP_INCOMPLETE_REASON}");
-        eprintln!("Next: {}", report.next_action.reason);
+        let answer = if report
+            .safe_to_resume
+            .as_ref()
+            .is_some_and(|safe| safe.value)
+        {
+            "yes"
+        } else {
+            "no"
+        };
+        writeln!(out, "Safe to {action}: {answer} — {}", report.summary)?;
+        writeln!(out, "Next: {}", report.next_action.reason)?;
         if !report.evidence.is_empty() {
-            eprintln!("Evidence: {}", report.evidence.join(", "));
+            writeln!(out, "Evidence: {}", report.evidence.join(", "))?;
         }
-        return;
+        return Ok(());
     }
     if let Some(resume_error) = error.downcast_ref::<ResumeRetryBudgetError>() {
         if resume_error.format == "json" {
@@ -1896,29 +2339,31 @@ pub fn report_error(error: &anyhow::Error) {
                 evidence: resume_error.evidence.clone(),
             };
             match serde_json::to_string_pretty(&report) {
-                Ok(json) => eprintln!("{json}"),
-                Err(_) => eprintln!("{}", resume_error.rendered_error),
+                Ok(json) => writeln!(out, "{json}")?,
+                Err(_) => writeln!(out, "{}", resume_error.rendered_error)?,
             }
-            return;
+            return Ok(());
         }
 
-        eprintln!("{}", resume_error.rendered_error);
-        eprintln!();
-        eprintln!(
+        writeln!(out, "{}", resume_error.rendered_error)?;
+        writeln!(out)?;
+        writeln!(
+            out,
             "Result: failed — the requested cumulative retry ceiling cannot permit another attempt"
-        );
+        )?;
         let safe_to_resume = if resume_error.safe_to_resume.value {
             "yes"
         } else {
             "no"
         };
-        eprintln!(
+        writeln!(
+            out,
             "Safe to resume: {safe_to_resume} — {}",
             resume_error.safe_to_resume.reason
-        );
-        eprintln!("Next: {}", resume_error.next_action.reason);
-        eprintln!("Evidence: {}", resume_error.evidence.join(", "));
-        return;
+        )?;
+        writeln!(out, "Next: {}", resume_error.next_action.reason)?;
+        writeln!(out, "Evidence: {}", resume_error.evidence.join(", "))?;
+        return Ok(());
     }
     if let Some(publish_error) = error.downcast_ref::<PublishEarlyError>() {
         if publish_error.format == "json" {
@@ -1936,33 +2381,35 @@ pub fn report_error(error: &anyhow::Error) {
                 evidence: publish_error.evidence.clone(),
             };
             match serde_json::to_string_pretty(&report) {
-                Ok(json) => eprintln!("{json}"),
-                Err(_) => eprintln!("{}", publish_error.rendered_error),
+                Ok(json) => writeln!(out, "{json}")?,
+                Err(_) => writeln!(out, "{}", publish_error.rendered_error)?,
             }
-            return;
+            return Ok(());
         }
 
-        eprintln!("{}", publish_error.rendered_error);
-        eprintln!();
-        eprintln!("Result: failed — {}", publish_error.summary);
+        writeln!(out, "{}", publish_error.rendered_error)?;
+        writeln!(out)?;
+        writeln!(out, "Result: failed — {}", publish_error.summary)?;
         let safe_to_rerun = match publish_error.safe_to_rerun.value {
             Some(true) => "yes",
             Some(false) => "no",
             None => "unknown",
         };
-        eprintln!(
+        writeln!(
+            out,
             "Safe to rerun: {safe_to_rerun} — {}",
             publish_error.safe_to_rerun.reason
-        );
-        eprintln!("Next: {}", publish_error.next_action.reason);
+        )?;
+        writeln!(out, "Next: {}", publish_error.next_action.reason)?;
         if publish_error.evidence.is_empty() {
-            eprintln!("Evidence: none from a completed receipt");
+            writeln!(out, "Evidence: none from a completed receipt")?;
         } else {
-            eprintln!("Evidence: {}", publish_error.evidence.join(", "));
+            writeln!(out, "Evidence: {}", publish_error.evidence.join(", "))?;
         }
-        return;
+        return Ok(());
     }
-    eprintln!("{}", format_error(error));
+    writeln!(out, "{}", format_error(error))?;
+    Ok(())
 }
 
 /// Doctor may defer only a registry-destination policy error to its
@@ -2032,7 +2479,7 @@ pub fn run() -> Result<std::process::ExitCode> {
     let mut cli = Cli::from_arg_matches(&matches)?;
 
     if cli.version {
-        print_version(cli.verbose);
+        version::print_version(cli.verbose).context("failed to write version output")?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
 
@@ -2040,6 +2487,25 @@ pub fn run() -> Result<std::process::ExitCode> {
         .unwrap_or_else(|error| error.exit());
     if let Err(error) = validate_cli_combinations(&cli) {
         error.exit();
+    }
+
+    // An explicit absolute path identifies retained evidence by itself.
+    // Keep relative/default paths on the workspace/config resolution path.
+    if let Some(state_dir) = cli.state_dir.as_deref().filter(|dir| dir.is_absolute()) {
+        let notice = "Workspace correlation unavailable. Inspecting retained evidence only.";
+        match &cli.cmd {
+            Some(Commands::InspectEvents { follow }) => {
+                let _ = writeln!(std::io::stderr().lock(), "{notice}");
+                run_inspect_events(state_dir, &cli.format, *follow, true)?;
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+            Some(Commands::InspectReceipt) => {
+                let _ = writeln!(std::io::stderr().lock(), "{notice}");
+                run_inspect_receipt(state_dir, &cli.format)?;
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+            _ => {}
+        }
     }
 
     // Handle Config commands early (they don't need workspace plan)
@@ -2055,9 +2521,14 @@ pub fn run() -> Result<std::process::ExitCode> {
     }
 
     if cli.cmd.is_none() {
-        print_first_run_guidance();
+        let _ = print_first_run_guidance();
         // Exit 2 keeps the clap usage-error convention: no work was done.
         return Ok(std::process::ExitCode::from(2));
+    }
+
+    // Reject invalid explicit jitter before Cargo metadata can write a lockfile.
+    if let Some(jitter) = cli.retry_jitter {
+        shipper_config::validate_jitter("--retry-jitter", jitter)?;
     }
 
     // Reject explicit encryption requests without launching Cargo. An implicit
@@ -2112,6 +2583,9 @@ pub fn run() -> Result<std::process::ExitCode> {
         }
     };
 
+    // An explicit encryption policy must be checked before any Cargo
+    // process. For an implicit policy, reuse the discovered workspace root.
+    let mut discovered_root = None;
     let prechecked_config = if writes_execution_evidence(&cli) {
         let config = if let Some(path) = &cli.config {
             Some(
@@ -2124,8 +2598,10 @@ pub fn run() -> Result<std::process::ExitCode> {
             // Full metadata may fetch dependencies or write a lockfile.
             let root = shipper_core::cli_bridge::discover_workspace_root(&spec.manifest_path)
                 .map_err(|err| plan_error(err, None))?;
-            ShipperConfig::load_from_workspace_without_value_validation(&root)
-                .context("Failed to load config from workspace")?
+            let config = ShipperConfig::load_from_workspace_without_value_validation(&root)
+                .context("Failed to load config from workspace")?;
+            discovered_root = Some(root);
+            config
         };
         check_execution_encryption(&cli, config.as_ref().is_some_and(|c| c.encryption.enabled))?;
         Some(config)
@@ -2137,7 +2613,17 @@ pub fn run() -> Result<std::process::ExitCode> {
     // must be loaded before publish eligibility and plan identity are computed.
     // `doctor` and `ci` still diagnose environments whose metadata or plan is
     // unavailable; neither should require a successful plan to explain why.
-    let (planning_workspace, workspace_root, mut workspace_status) =
+    let retained = is_containment(&cli) || matches!(cli.cmd, Some(Commands::Clean { .. }));
+    let (planning_workspace, workspace_root, mut workspace_status) = if retained {
+        // Resolve paths without requiring a publish plan. Only the
+        // graph commands will load metadata, after reading the receipt.
+        let root = match discovered_root {
+            Some(root) => root,
+            None => shipper_core::cli_bridge::discover_workspace_root(&spec.manifest_path)
+                .context("cannot locate the selected workspace. Check --manifest-path and Cargo")?,
+        };
+        (None, root, doctor::WorkspaceStatus::Planned)
+    } else {
         match shipper_core::cli_bridge::PlanningWorkspace::load(&spec.manifest_path) {
             Ok(workspace) => {
                 let root = workspace.workspace_root().to_path_buf();
@@ -2152,7 +2638,8 @@ pub fn run() -> Result<std::process::ExitCode> {
                 )
             }
             Err(err) => return Err(plan_error(err, None)),
-        };
+        }
+    };
 
     // Load configuration file
     let config = if let Some(prechecked) = prechecked_config {
@@ -2181,7 +2668,10 @@ pub fn run() -> Result<std::process::ExitCode> {
             .config
             .clone()
             .unwrap_or_else(|| workspace_root.join(".shipper.toml"));
-        let validation = cfg.validate_with_loopback(cli.allow_loopback);
+        let validation = cfg.validate_with_rehearsal_override(
+            cli.allow_loopback,
+            cli.rehearsal_registry.as_deref(),
+        );
         let validation = validation.or_else(|error| {
             if matches!(cli.cmd.as_ref(), Some(Commands::Doctor))
                 && is_registry_destination_validation_error(&error)
@@ -2281,7 +2771,9 @@ pub fn run() -> Result<std::process::ExitCode> {
 
     check_execution_encryption(&cli, opts.encryption.enabled)?;
 
-    let target_registries = if uses_catalog_targets(&cli) && !opts.registries.is_empty() {
+    let target_registries = if retained {
+        Vec::new()
+    } else if uses_catalog_targets(&cli) && !opts.registries.is_empty() {
         opts.registries.clone()
     } else {
         vec![spec.registry.clone()]
@@ -2338,6 +2830,7 @@ pub fn run() -> Result<std::process::ExitCode> {
         doctor_plan_statuses.push(target_status.filter(|_| multiple_targets));
     }
 
+    let mut batch_retained = BTreeSet::new();
     if matches!(cli.cmd.as_ref(), Some(Commands::Publish | Commands::Resume)) {
         // Building a graph does not validate --resume-from. Check the engine's
         // selection contract for every target before the first can mutate state
@@ -2358,32 +2851,62 @@ pub fn run() -> Result<std::process::ExitCode> {
                 });
             }
         }
+        // Check every target's retained files and cleanup holds, even when
+        // rehearsal is disabled. Each target rechecks under ownership.
+        if multiple_targets {
+            let command = if matches!(cli.cmd.as_ref(), Some(Commands::Publish)) {
+                ExecutionCommand::Publish
+            } else {
+                ExecutionCommand::Resume
+            };
+            batch_retained =
+                check_batch_evidence(&planned_workspaces, &opts, &cli.format, command)?;
+        }
     }
-    let planned = &planned_workspaces[0];
+    let primary_plan = || {
+        planned_workspaces
+            .first()
+            .context("missing release plan for this command")
+    };
 
     let structured_execution =
         matches!(cli.cmd.as_ref(), Some(Commands::Publish | Commands::Resume))
             && cli.format == "json";
     let mut reporter = CliReporter::new(cli.quiet || structured_execution, structured_execution);
 
-    match cli.cmd.expect("subcommand checked above") {
+    match cli.cmd.context("a Shipper subcommand is required")? {
         Commands::Plan => {
-            print_plan(planned, cli.verbose, &cli.format);
+            let ws = primary_plan()?;
+            stdout_report("plan", |out| write_plan(out, ws, cli.verbose, &cli.format))?;
         }
         Commands::Preflight { preflight_only } => {
+            let planned = planned_workspaces
+                .first_mut()
+                .context("preflight requires a release plan")?;
             let rep = engine::run_preflight_in_place_with_options(
-                &mut planned_workspaces[0],
+                planned,
                 &opts,
                 &mut reporter,
                 engine::PreflightRunOptions {
                     fresh_audit: preflight_only,
                 },
             )
-            .with_context(|| preflight_failure_hint(&opts.state_dir))?;
-            print_preflight(&rep, &cli.format);
+            .map_err(|error| {
+                // Invalid evidence already names the path and the recovery action.
+                if shipper_core::cli_bridge::is_invalid_evidence_entry(&error) {
+                    return error;
+                }
+                let state_dir = shipper_core::runtime::execution::resolve_state_dir(
+                    &planned.workspace_root,
+                    &opts.state_dir,
+                );
+                error.context(preflight_failure_hint(&state_dir, preflight_only))
+            })?;
+            stdout_report("preflight", |out| write_preflight(out, &rep, &cli.format))?;
         }
         Commands::Publish => {
-            if let Err(error) = engine::prevalidate_publish_registry_tokens(planned, &opts) {
+            if let Err(error) = engine::prevalidate_publish_registry_tokens(primary_plan()?, &opts)
+            {
                 let classification = classify_publish_early_error(&error);
                 let error = error.context(
                     "publish token prevalidation failed before execution; configure a token for every selected registry, then rerun publish",
@@ -2400,10 +2923,14 @@ pub fn run() -> Result<std::process::ExitCode> {
             for current_planned in planned_workspaces {
                 let reg = &current_planned.plan.registry;
                 if opts.registries.len() > 1 && !structured_execution {
-                    println!(
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out,
                         "\n🚀 Publishing to registry: {} ({})",
                         reg.name, reg.api_base
-                    );
+                    ).and_then(|()| out.flush()).with_context(|| format!(
+        "failed to write the registry heading to stdout before starting '{}'. Earlier targets may have completed. Inspect each target's evidence before continuing",
+        reg.name
+    ))?;
                 }
 
                 let mut current_opts = opts.clone();
@@ -2423,9 +2950,11 @@ pub fn run() -> Result<std::process::ExitCode> {
                     .map(|(idx, pkg)| (format!("{}@{}", pkg.name, pkg.version), idx + 1))
                     .collect();
 
-                // Show initial progress if we have packages
-                if total_packages > 0 && current_opts.resume_from.is_none() {
-                    let first_pkg = &current_planned.plan.packages[0];
+                let requires_state = batch_retained.contains(&reg.name);
+                if !requires_state
+                    && current_opts.resume_from.is_none()
+                    && let Some(first_pkg) = current_planned.plan.packages.first()
+                {
                     progress.set_package(1, &first_pkg.name, &first_pkg.version);
                 }
 
@@ -2439,36 +2968,40 @@ pub fn run() -> Result<std::process::ExitCode> {
                     &current_opts.state_dir,
                 );
 
+                // The batch may have inspected this target before a lengthy
+                // earlier publish. Carry that observation through locked
+                // admission even if its directory now looks empty.
+                let run = if requires_state {
+                    engine::run_resume_with_state
+                } else {
+                    engine::run_publish_with_state
+                };
                 let engine::PublishRunOutcome { receipt, state } =
-                    match engine::run_publish_with_state(
-                        &current_planned,
-                        &current_opts,
-                        &mut reporter,
-                    ) {
-                        Ok(outcome) => outcome,
-                        Err(error) => {
-                            return Err(mark_publish_engine_error(
-                                error,
-                                &cli.format,
-                                &current_opts.state_dir,
-                                &evidence_state_dir,
-                            ));
-                        }
-                    };
+                    run(&current_planned, &current_opts, &mut reporter).map_err(|error| {
+                        mark_publish_engine_error(error, &cli.format, &evidence_state_dir)
+                    })?;
 
-                let packages = full_plan_package_progress(&current_planned.plan, &state)?;
+                let command = ExecutionCommand::Publish;
+                let report_error = |error| {
+                    mark_report_error(error, command, &cli.format, &receipt, &evidence_state_dir)
+                };
+                let packages = full_plan_package_progress(&current_planned.plan, &state)
+                    .map_err(report_error)?;
                 if let Some(progress) = reporter.take_progress() {
                     let counts = command_package_counts(&packages, &receipt);
                     progress.finish_with_completed(counts.published + counts.skipped);
                 }
 
-                print_publish_output(
+                write_execution_report(
+                    &mut std::io::stdout().lock(),
+                    command,
                     &receipt,
                     &packages,
-                    &current_planned.workspace_root,
                     &current_opts.state_dir,
+                    &evidence_state_dir,
                     &cli.format,
-                )?;
+                )
+                .map_err(report_error)?;
 
                 worst_outcome = Some(worst_result(worst_outcome, &receipt.execution_result));
             }
@@ -2482,10 +3015,14 @@ pub fn run() -> Result<std::process::ExitCode> {
             for current_planned in planned_workspaces {
                 let reg = &current_planned.plan.registry;
                 if opts.registries.len() > 1 && !structured_execution {
-                    println!(
+                    let mut out = std::io::stdout().lock();
+                    writeln!(out,
                         "\n🔄 Resuming for registry: {} ({})",
                         reg.name, reg.api_base
-                    );
+                    ).and_then(|()| out.flush()).with_context(|| format!(
+        "failed to write the registry heading to stdout before starting '{}'. Earlier targets may have completed. Inspect each target's evidence before continuing",
+        reg.name
+    ))?;
                 }
 
                 let mut current_opts = opts.clone();
@@ -2526,25 +3063,32 @@ pub fn run() -> Result<std::process::ExitCode> {
                         mark_resume_engine_error(
                             error,
                             &cli.format,
-                            &current_opts.state_dir,
                             &evidence_state_dir,
                             (opts.registries.len() > 1).then_some(reg.name.as_str()),
                         )
                     })?;
 
-                let packages = full_plan_package_progress(&current_planned.plan, &state)?;
+                let command = ExecutionCommand::Resume;
+                let report_error = |error| {
+                    mark_report_error(error, command, &cli.format, &receipt, &evidence_state_dir)
+                };
+                let packages = full_plan_package_progress(&current_planned.plan, &state)
+                    .map_err(report_error)?;
                 if let Some(progress) = reporter.take_progress() {
                     let counts = command_package_counts(&packages, &receipt);
                     progress.finish_with_completed(counts.published + counts.skipped);
                 }
 
-                print_resume_output(
+                write_execution_report(
+                    &mut std::io::stdout().lock(),
+                    command,
                     &receipt,
                     &packages,
-                    &current_planned.workspace_root,
                     &current_opts.state_dir,
+                    &evidence_state_dir,
                     &cli.format,
-                )?;
+                )
+                .map_err(report_error)?;
 
                 worst_outcome = Some(worst_result(worst_outcome, &receipt.execution_result));
             }
@@ -2554,32 +3098,48 @@ pub fn run() -> Result<std::process::ExitCode> {
                 .map_or(std::process::ExitCode::SUCCESS, exit_code_for_result));
         }
         Commands::Rehearse => {
-            let outcome = engine::run_rehearsal(planned, &opts, &mut reporter)?;
+            let outcome = planning_workspace
+                .as_ref()
+                .context("rehearsal requires workspace metadata")?
+                .run_rehearsal(primary_plan()?, &opts, &mut reporter)?;
 
-            // Stdout is the operator-facing receipt: mirrors the live
-            // publish path, so a human scanning the terminal sees one
-            // consistent "did it work?" line regardless of which command
-            // they ran. Full per-package detail is in events.jsonl.
-            if outcome.passed {
-                println!(
+            let mut out = std::io::stdout().lock();
+            let result = if outcome.passed {
+                writeln!(
+                    out,
                     "rehearsal OK: {} packages against '{}'",
                     outcome.packages_published, outcome.registry_name
-                );
+                )
+            } else if opts.rehearsal_skip {
+                writeln!(
+                    out,
+                    "rehearsal skipped against '{}'. No new receipt was written.",
+                    outcome.registry_name
+                )
             } else {
-                println!(
-                    "rehearsal FAILED after {}/{} packages against '{}': {}",
-                    outcome.packages_published,
-                    outcome.packages_attempted,
-                    outcome.registry_name,
-                    outcome.summary
-                );
-                // Exit non-zero so CI lanes that wrap `shipper rehearse`
-                // fail the job on a failed rehearsal without needing extra
-                // scripting.
+                writeln!(
+                    out,
+                    "rehearsal FAILED against '{}'\n{}",
+                    outcome.registry_name, outcome.summary
+                )
+            };
+            result.and_then(|()| out.flush()).with_context(|| {
+                if opts.rehearsal_skip {
+                    return "rehearsal skipped. Failed to write status to stdout. No new rehearsal receipt was written".to_string();
+                }
+                let dir = shipper_core::runtime::execution::resolve_state_dir(&workspace_root, &opts.state_dir);
+                let verdict = if outcome.passed { "passed" } else { "failed" };
+                format!(
+                    "rehearsal {verdict} against '{}', but its stdout report failed. Check rehearsal.json and events.jsonl in {} and verify staging before any further upload",
+                    outcome.registry_name, dir.display()
+                )
+            })?;
+            if !outcome.passed {
                 anyhow::bail!("rehearsal did not pass");
             }
         }
         Commands::Status { watch, durable } => {
+            let planned = primary_plan()?;
             if durable {
                 let state_dir = absolute_state_dir(planned, &opts);
                 status_durable::run(
@@ -2620,14 +3180,21 @@ pub fn run() -> Result<std::process::ExitCode> {
                 registries: registry_reports,
                 outcome,
             };
-            write_status_report(&report, &cli.format)?;
+            stdout_report("status", |out| {
+                write_status_report(out, &report, &cli.format)
+            })?;
         }
         Commands::Doctor => {
+            // Do not silently truncate a multi-registry report if a planning
+            // change forgets to record a status for one of the targets.
+            anyhow::ensure!(
+                planned_workspaces.len() == doctor_plan_statuses.len(),
+                "doctor requires a planning status for every registry"
+            );
+            let targets = planned_workspaces.iter().zip(&doctor_plan_statuses);
             if cli.format == "json" {
                 let mut reports = Vec::new();
-                for (current_planned, target_status) in
-                    planned_workspaces.iter().zip(&doctor_plan_statuses)
-                {
+                for (current_planned, target_status) in targets {
                     reports.push(doctor::collect_report(
                         current_planned,
                         &opts,
@@ -2636,34 +3203,42 @@ pub fn run() -> Result<std::process::ExitCode> {
                 }
                 doctor::print_json(reports, &workspace_status)?;
             } else {
-                for (idx, current_planned) in planned_workspaces.iter().enumerate() {
+                for (idx, (current_planned, target_status)) in targets.enumerate() {
                     if opts.registries.len() > 1 {
                         let reg = &current_planned.plan.registry;
-                        println!(
+                        writeln!(
+                            std::io::stdout().lock(),
                             "\n🩺 Diagnostics for registry: {} ({})",
                             reg.name,
                             doctor::redact_diagnostic_value(&reg.api_base)
-                        );
+                        )
+                        .context("failed to write doctor heading to stdout")?;
                     }
                     doctor::run(
                         current_planned,
                         &opts,
                         &mut reporter,
                         &workspace_status,
-                        doctor_plan_statuses[idx].as_ref(),
+                        target_status.as_ref(),
                         idx == 0,
                     )?;
                 }
             }
         }
         Commands::InspectEvents { follow } => {
-            run_inspect_events(planned, &opts, &cli.format, follow)?;
+            run_inspect_events(
+                &absolute_state_dir(primary_plan()?, &opts),
+                &cli.format,
+                follow,
+                false,
+            )?;
         }
         Commands::InspectReceipt => {
-            run_inspect_receipt(planned, &opts, &cli.format)?;
+            run_inspect_receipt(&absolute_state_dir(primary_plan()?, &opts), &cli.format)?;
         }
         Commands::Ci(ci_cmd) => {
-            run_ci(ci_cmd, &opts.state_dir, &planned.workspace_root)?;
+            let yaml = ci::render(ci_cmd, &opts.state_dir)?;
+            write_stdout(&yaml).context("failed to write CI configuration to stdout")?;
         }
         Commands::Yank {
             crate_name,
@@ -2676,7 +3251,7 @@ pub fn run() -> Result<std::process::ExitCode> {
             use shipper_core::cargo;
             use shipper_core::engine::plan_yank;
 
-            let context = ContainmentContext::resolve(planned, &opts)?;
+            let context = ContainmentContext::resolve(&workspace_root, &spec.registry.name, &opts)?;
 
             // #98 PR 5 — plan execution mode. Dispatched entirely
             // separately from the single-yank path below; the two share
@@ -2851,7 +3426,7 @@ pub fn run() -> Result<std::process::ExitCode> {
 
             let receipt_path = from_receipt.unwrap_or_else(|| {
                 shipper_core::runtime::execution::resolve_state_dir(
-                    &planned.workspace_root,
+                    &workspace_root,
                     &opts.state_dir,
                 )
                 .join(shipper_core::state::execution_state::RECEIPT_FILE)
@@ -2864,17 +3439,25 @@ pub fn run() -> Result<std::process::ExitCode> {
                     .to_string()
             })?;
 
+            if starting_crate.is_some() || cli.registry.is_some() {
+                let context = containment::ContainmentContext::resolve(
+                    &workspace_root,
+                    &spec.registry.name,
+                    &opts,
+                )?;
+                context.validate_plan_registry("receipt", &receipt.registry.name)?;
+            }
+
             // Three mutually-informative modes:
             //   --starting-crate <N>   → graph mode (walk dependents)
             //   --compromised-only     → receipt-filter mode (marker)
             //   (default)              → receipt-filter mode (all Published)
             // clap's `conflicts_with` already rejects combinations at parse time.
             let plan = if let Some(ref starting) = starting_crate {
-                // Graph mode uses the *current workspace's* dependency graph,
-                // read from the planned workspace we already built upstream.
+                let graph = containment::receipt_graph(&workspace_root, &spec, &receipt)?;
                 plan_yank::build_plan_from_starting_crate(
                     &receipt,
-                    &planned.plan.dependencies,
+                    &graph,
                     starting,
                     reason.clone(),
                 )?
@@ -2887,28 +3470,27 @@ pub fn run() -> Result<std::process::ExitCode> {
                 plan_yank::build_plan_with_reason(&receipt, filter, reason.as_deref())
             };
 
-            match cli.format.as_str() {
+            let output = match cli.format.as_str() {
                 "json" => {
                     let report = PlanYankJsonReport {
                         schema_version: plan_yank::PLAN_YANK_SCHEMA_VERSION,
                         command: "plan-yank",
                         plan: &plan,
                     };
-                    let out = serde_json::to_string_pretty(&report)
-                        .context("failed to serialize yank plan as JSON")?;
-                    println!("{out}");
+                    serde_json::to_string_pretty(&report)
+                        .context("failed to serialize yank plan as JSON")?
                 }
-                _ => {
-                    println!("{}", plan_yank::render_text(&plan));
-                }
-            }
+                _ => plan_yank::render_text(&plan),
+            };
+            write_stdout(format_args!("{output}\n"))
+                .context("failed to write plan-yank report to stdout")?;
         }
         Commands::FixForward { from_receipt } => {
             use shipper_core::engine::fix_forward::{self, SuccessorStrategy};
 
             let receipt_path = from_receipt.unwrap_or_else(|| {
                 shipper_core::runtime::execution::resolve_state_dir(
-                    &planned.workspace_root,
+                    &workspace_root,
                     &opts.state_dir,
                 )
                 .join(shipper_core::state::execution_state::RECEIPT_FILE)
@@ -2923,35 +3505,42 @@ pub fn run() -> Result<std::process::ExitCode> {
                             .to_string()
                     })?;
 
-            match cli.format.as_str() {
+            if cli.registry.is_some() {
+                let context = containment::ContainmentContext::resolve(
+                    &workspace_root,
+                    &spec.registry.name,
+                    &opts,
+                )?;
+                context.validate_plan_registry("receipt", &plan.registry)?;
+            }
+            let output = match cli.format.as_str() {
                 "json" => {
                     let report = FixForwardJsonReport {
                         schema_version: "shipper.fix_forward.v1",
                         command: "fix-forward",
                         plan: &plan,
                     };
-                    let out = serde_json::to_string_pretty(&report)
-                        .context("failed to serialize fix-forward plan as JSON")?;
-                    println!("{out}");
+                    serde_json::to_string_pretty(&report)
+                        .context("failed to serialize fix-forward plan as JSON")?
                 }
-                _ => {
-                    println!("{}", fix_forward::render_text(&plan));
-                }
-            }
+                _ => fix_forward::render_text(&plan),
+            };
+            write_stdout(format_args!("{output}\n"))
+                .context("failed to write fix-forward report to stdout")?;
         }
         Commands::Remediate {
             from_receipt,
             crate_name,
             target_version,
             reason,
-            dry_run,
+            dry_run: _,
             execute_plan,
         } => {
             use crate::containment::ContainmentContext;
             use shipper_core::cargo;
             use shipper_core::engine::{plan_yank, remediation};
 
-            let context = ContainmentContext::resolve(planned, &opts)?;
+            let context = ContainmentContext::resolve(&workspace_root, &spec.registry.name, &opts)?;
             let state_dir = &context.state_dir;
             if let Some(plan_path) = execute_plan {
                 let expected_plan_path =
@@ -3049,9 +3638,6 @@ pub fn run() -> Result<std::process::ExitCode> {
                 return Ok(std::process::ExitCode::SUCCESS);
             }
 
-            if !dry_run {
-                bail!("remediate currently supports planning only; rerun with --dry-run");
-            }
             let crate_name = crate_name.ok_or_else(|| {
                 anyhow::anyhow!("--crate is required when --execute-plan is not supplied")
             })?;
@@ -3071,9 +3657,11 @@ pub fn run() -> Result<std::process::ExitCode> {
                     .to_string()
             })?;
 
+            context.validate_plan_registry("receipt", &receipt.registry.name)?;
+            let graph = containment::receipt_graph(&workspace_root, &spec, &receipt)?;
             let plan = remediation::build_dry_run_plan(
                 &receipt,
-                &planned.plan.dependencies,
+                &graph,
                 &receipt_path,
                 &crate_name,
                 &target_version,
@@ -3081,33 +3669,27 @@ pub fn run() -> Result<std::process::ExitCode> {
             )?;
             let artifact_path = remediation::write_dry_run_artifact(state_dir, &plan)?;
 
-            match cli.format.as_str() {
-                "json" => {
-                    let out = serde_json::to_string_pretty(&plan)
-                        .context("failed to serialize remediation dry-run plan as JSON")?;
-                    println!("{out}");
-                }
-                _ => {
-                    println!("{}", remediation::render_text(&plan, &artifact_path));
-                }
-            }
+            let output = match cli.format.as_str() {
+                "json" => serde_json::to_string_pretty(&plan)
+                    .context("failed to serialize remediation dry-run plan as JSON")?,
+                _ => remediation::render_text(&plan, &artifact_path),
+            };
+            write_stdout(format_args!("{output}\n")).with_context(|| format!(
+                    "failed to write report to stdout. Remediation plan saved to {}. Review the saved plan before taking action",
+                    artifact_path.display()
+                ))?;
         }
         Commands::Clean { keep_receipt } => {
             run_clean(
                 &opts.state_dir,
-                &planned.workspace_root,
+                &workspace_root,
                 keep_receipt,
                 opts.force,
                 &cli.format,
             )?;
         }
-        Commands::Config(_) => {
-            // This should never be reached since we handle Config commands early
-            unreachable!("Config commands should be handled before this match");
-        }
-        Commands::Completion { .. } => {
-            // This should never be reached since we handle Completion commands early
-            unreachable!("Completion commands should be handled before this match");
+        Commands::Config(_) | Commands::Completion { .. } => {
+            bail!("internal error dispatching a workspace-independent command after planning")
         }
     }
 
@@ -3159,82 +3741,69 @@ fn worst_result(current: Option<ExecutionResult>, next: &ExecutionResult) -> Exe
     }
 }
 
-/// Operator-facing hint attached to a failed `preflight` run.
-///
-/// Preflight errors are almost always "something about your environment
-/// isn't ready yet" — missing token, dirty git, registry unreachable —
-/// and the answer is almost always `shipper doctor`. Point operators
-/// there so they don't have to guess.
-fn preflight_failure_hint(state_dir: &Path) -> String {
+/// An assessment can fail before recording anything. An isolated assessment
+/// never appends to the publisher's journal, even on an early failure.
+fn preflight_failure_hint(state_dir: &Path, preflight_only: bool) -> String {
+    let audit = if preflight_only {
+        "--preflight-only uses a separate `preflight-only-*.events.jsonl` file"
+    } else {
+        "check `events.jsonl` for a new run, or `preflight-only-*.events.jsonl` alongside retained execution evidence"
+    };
     let hint = format!(
-        "preflight failed — next steps:\n  \
-         * run `shipper doctor` to diagnose auth / git / registry\n  \
-         * inspect {}/events.jsonl for the authoritative event log\n  \
-         * `shipper preflight --format json` for machine-readable detail",
+        "preflight failed — check the cause below\n  \
+         * look in {} for this assessment's audit, if written\n  \
+         * {audit}\n  \
+         * use the same manifest, packages, config, registry and state directory",
         state_dir.display()
     );
     with_common_blockers(
         hint,
         &[
-            "missing token/auth: run `shipper doctor` for guidance scoped to the selected registry before changing credentials",
-            "dirty git: commit or stash changes, or pass `--allow-dirty` only for intentional rehearsal",
-            "version already exists: run `shipper status`, then bump or skip the crate version",
-            "ownership failure: confirm the token can publish with `cargo owner --list <crate>`",
-            "registry unreachable: verify `--registry`, `--api-base`, and network access",
+            "missing token/auth — run `shipper doctor` for the selected registry",
+            "dirty git — commit intended changes or stash local edits before a release",
+            "version already exists — compare `shipper status` with the selected plan",
+            "ownership failure — check the account and token scope. Listing owners cannot prove publish permission",
+            "registry unreachable — check `--registry`, `--api-base` and network access",
         ],
     )
 }
 
-/// Operator-facing hint attached to a failed `publish` run.
-///
-/// Publish can fail mid-plan (network, ambiguous response, auth, version
-/// collision). In every case the authoritative record is
-/// `events.jsonl`; resuming (once the root cause is fixed) is how you
-/// continue without re-uploading successfully-published crates.
+/// Share the evidence location and read-only first steps across generic
+/// failures. A failed visibility check can follow an accepted upload.
+fn execution_failure_hint(command: &str, state_dir: &Path, blockers: &[&str]) -> String {
+    let hint = format!(
+        "{command} failed — preserve the run evidence in {dir}\n  \
+         * inspect events.jsonl and state.json for accepted uploads and pending work\n  \
+         * run `shipper status --durable` for one registry at a time. Match the original checkout, manifest, package selection, config, `--registry` and `--state-dir`\n  \
+         * use `shipper status` with the same selection to check registry visibility. An unavailable registry cannot rule out an upload",
+        dir = state_dir.display()
+    );
+    with_common_blockers(hint, blockers)
+}
+
 fn publish_failure_hint(state_dir: &Path) -> String {
-    let hint = format!(
-        "publish failed — next steps:\n  \
-         * inspect {dir}/events.jsonl (authoritative) and {dir}/state.json (projection)\n  \
-         * run `shipper status` to compare local versions to the registry\n  \
-         * after fixing the root cause, use `shipper resume` with the same registry, state directory and readiness settings\n  \
-         * run `shipper doctor` if auth / network is suspect",
-        dir = state_dir.display()
-    );
-    with_common_blockers(
-        hint,
+    execution_failure_hint(
+        "publish",
+        state_dir,
         &[
-            "ambiguous publish: inspect reconciliation evidence; do not blind-retry outside Shipper",
-            "rate limit or Retry-After: wait for Shipper's scheduled retry instead of restarting",
-            "version already exists: run `shipper status` before deciding to bump or resume",
-            "stale lock: verify no release is active before using `--force` or `shipper clean`",
-            "auth/network failure: run `shipper doctor` before resuming",
+            "ambiguous publish — inspect reconciliation evidence before considering resume",
+            "rate limit or Retry-After — wait for the scheduled retry instead of restarting",
+            "version already exists — check the exact version against the saved plan",
+            "stale lock — confirm the original publisher has stopped. Age alone cannot establish that",
+            "auth/network failure — run `shipper doctor` for the same registry",
         ],
     )
 }
 
-/// Operator-facing hint attached to a failed `resume` run.
-///
-/// The most common resume failure is a plan-ID mismatch: the workspace
-/// changed since the interrupted run, so the computed plan no longer
-/// matches the one recorded in `state.json`. Point operators at the
-/// two real paths out — delete state, or `--force-resume`.
 fn resume_failure_hint(state_dir: &Path) -> String {
-    let hint = format!(
-        "resume failed — next steps:\n  \
-         * if plan-ID mismatch: either `shipper clean` and start a fresh plan, \
-         or pass `--force-resume` if you understand the divergence\n  \
-         * inspect {dir}/events.jsonl for the authoritative event log\n  \
-         * inspect {dir}/state.json to see what was already published\n  \
-         * run `shipper status` to compare local versions to the registry",
-        dir = state_dir.display()
-    );
-    with_common_blockers(
-        hint,
+    execution_failure_hint(
+        "resume",
+        state_dir,
         &[
-            "state mismatch: compare the current plan with the saved `plan_id` before forcing",
-            "corrupt state: preserve `events.jsonl`, then rebuild or clean state intentionally",
-            "stale lock: verify no other release process owns the lock before forcing",
-            "ambiguous state: inspect `reconciliation.json` and let resume reconcile registry truth",
+            "state mismatch — restore the original checkout and package selection, then compare the plan IDs",
+            "corrupt state — retain the complete directory and check the event history before repair",
+            "stale lock — confirm the original publisher has stopped. Age alone cannot establish that",
+            "ambiguous state — inspect reconciliation.json and restore registry access before continuing",
         ],
     )
 }
@@ -3291,7 +3860,7 @@ fn workspace_less_plan(spec: &ReleaseSpec) -> plan::PlannedWorkspace {
         plan: ReleasePlan {
             plan_version: shipper_core::state::execution_state::CURRENT_PLAN_VERSION.to_string(),
             plan_id: String::new(),
-            created_at: chrono::Utc::now(),
+            created_at: shipper_types::Timestamp::now(),
             registry: spec.registry.clone(),
             packages: Vec::new(),
             dependencies: BTreeMap::new(),
@@ -3406,36 +3975,25 @@ fn parse_retry_strategy(s: &str) -> Result<shipper_core::retry::RetryStrategyTyp
     }
 }
 
-/// Print the zero-argument first-run screen.
-///
-/// A bare `shipper` used to emit only clap's "requires a subcommand"
-/// usage error, which tells a first-time operator nothing about where to
-/// start. Print the happy path instead — the four commands, in the order
-/// they are meant to be run — and keep clap's exit code.
-fn print_first_run_guidance() {
-    eprintln!(
-        "shipper {} — resumable, evidence-backed publishing for Rust workspaces",
-        env!("CARGO_PKG_VERSION")
+/// Keep the standalone assessment separate from an approved live upload.
+/// The caller retains the usage exit code even if this stream is closed.
+fn print_first_run_guidance() -> std::io::Result<()> {
+    const GUIDANCE: &str = concat!(
+        "shipper ",
+        env!("CARGO_PKG_VERSION"),
+        " — resumable, evidence-backed publishing for Rust workspaces\n\n",
+        "Start in a clean workspace\n\n",
+        "  shipper doctor                      Check tools and registry setup\n",
+        "  shipper plan                        Review packages and publish order\n",
+        "  shipper preflight --preflight-only  Run a separate assessment\n\n",
+        "Read the verdict. Stop on FAILED or NOT PROVEN, even with exit 0.\n",
+        "Rehearse before publishing. Uploads can be permanent.\n\n",
+        "Run shipper publish only after review and approval.\n",
+        "If it stops, inspect retained evidence and follow its typed next action.\n\n",
+        "Usage: shipper [OPTIONS] <COMMAND>\n\n",
+        "Run `shipper --help` for every command, or `shipper <command> --help` for one.\n",
     );
-    eprintln!();
-    eprintln!("Start here, in this order:");
-    eprintln!("  shipper doctor      check auth, git, tooling, and registry reachability");
-    eprintln!("  shipper plan        preview the deterministic publish order");
-    eprintln!("  shipper preflight   prove the release can finish before anything uploads");
-    eprintln!(
-        "  shipper publish     execute the plan — after a stop, inspect retained evidence and follow its typed next action"
-    );
-    eprintln!();
-    eprintln!("Usage: shipper [OPTIONS] <COMMAND>");
-    eprintln!();
-    eprintln!("Run `shipper --help` for every command, or `shipper <command> --help` for one.");
-}
-
-fn print_version(verbose: bool) {
-    println!("shipper {}", env!("CARGO_PKG_VERSION"));
-    if verbose {
-        println!("{RICH_VERSION_DETAILS}");
-    }
+    std::io::stderr().lock().write_all(GUIDANCE.as_bytes())
 }
 
 #[derive(Debug, Serialize)]
@@ -3546,65 +4104,81 @@ struct PreflightArtifactReport {
     description: &'static str,
 }
 
-fn print_plan(ws: &plan::PlannedWorkspace, verbose: bool, format: &str) {
+fn write_plan(
+    out: &mut impl std::io::Write,
+    ws: &plan::PlannedWorkspace,
+    verbose: bool,
+    format: &str,
+) -> Result<()> {
     let report = build_plan_report(ws);
     if format == "json" {
-        let json = serde_json::to_string_pretty(&report).expect("serialize plan report");
-        println!("{}", json);
-        return;
+        let json = serde_json::to_string_pretty(&report).context("serialize plan report")?;
+        writeln!(out, "{}", json)?;
+        return Ok(());
     }
 
-    println!("plan_id: {}", ws.plan.plan_id);
-    println!(
+    writeln!(out, "plan_id: {}", ws.plan.plan_id)?;
+    writeln!(
+        out,
         "registry: {} ({})",
         ws.plan.registry.name, ws.plan.registry.api_base
-    );
-    println!("workspace_root: {}", ws.workspace_root.display());
-    println!();
+    )?;
+    writeln!(out, "workspace_root: {}", ws.workspace_root.display())?;
+    writeln!(out)?;
 
     let total_packages = ws.plan.packages.len();
-    println!("Total packages to publish: {}", total_packages);
-    println!("Plan summary:");
-    println!("  Publishable packages: {}", total_packages);
-    println!("  Skipped packages: {}", ws.skipped.len());
-    println!(
+    writeln!(out, "Total packages to publish: {}", total_packages)?;
+    writeln!(out, "Plan summary:")?;
+    writeln!(out, "  Publishable packages: {}", total_packages)?;
+    writeln!(out, "  Skipped packages: {}", ws.skipped.len())?;
+    writeln!(
+        out,
         "  Internal dependency edges: {}",
         internal_dependency_edges(&ws.plan)
-    );
-    println!("  Publish levels: {}", ws.plan.group_by_levels().len());
-    println!("  Plan artifact: .shipper/plan.txt (`shipper plan --format json` capture)");
-    println!();
+    )?;
+    writeln!(out, "  Publish levels: {}", ws.plan.group_by_levels().len())?;
+    writeln!(
+        out,
+        "  Plan artifact: .shipper/plan.txt (`shipper plan --format json` capture)"
+    )?;
+    writeln!(out)?;
 
     if !ws.skipped.is_empty() {
-        println!("Skipped packages:");
+        writeln!(out, "Skipped packages:")?;
         for p in &ws.skipped {
-            println!("  - {}@{} ({})", p.name, p.version, p.reason);
+            writeln!(out, "  - {}@{} ({})", p.name, p.version, p.reason)?;
         }
-        println!();
+        writeln!(out)?;
     }
 
     if verbose {
         // Enhanced verbose output with dependency analysis
-        print_detailed_plan(ws);
+        write_detailed_plan(out, ws)?;
     } else {
         // Simple output
         for (idx, p) in ws.plan.packages.iter().enumerate() {
-            println!(
+            writeln!(
+                out,
                 "{:>3}. {}@{} ({})",
                 idx + 1,
                 p.name,
                 p.version,
                 dependency_summary(&ws.plan, p)
-            );
+            )?;
         }
     }
 
-    println!();
-    println!("Result: {}", plan_outcome_summary(&report.outcome));
+    writeln!(out)?;
+    writeln!(out, "Result: {}", plan_outcome_summary(&report.outcome))?;
     match report.outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", report.outcome.next_action.reason),
-        None => println!("Next: {}", report.outcome.next_action.reason),
+        Some(command) => writeln!(
+            out,
+            "Next: {command} — {}",
+            report.outcome.next_action.reason
+        )?,
+        None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
     }
+    Ok(())
 }
 
 fn build_plan_report(ws: &plan::PlannedWorkspace) -> PlanReport {
@@ -3816,44 +4390,48 @@ fn dependency_names(plan: &ReleasePlan, package: &PlannedPackage) -> Vec<String>
         .unwrap_or_default()
 }
 
-fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
+fn write_detailed_plan(out: &mut impl std::io::Write, ws: &plan::PlannedWorkspace) -> Result<()> {
     // Get dependency levels for parallel publishing analysis
     let levels = ws.plan.group_by_levels();
     let total_levels = levels.len();
 
-    println!("=== Dependency Analysis ===");
-    println!();
+    writeln!(out, "=== Dependency Analysis ===")?;
+    writeln!(out)?;
 
     // Show dependency levels for parallel publishing
-    println!("Publishing Levels (packages at same level can be published in parallel):");
-    println!();
+    writeln!(
+        out,
+        "Publishing Levels (packages at same level can be published in parallel):"
+    )?;
+    writeln!(out)?;
     for level in &levels {
         let level_pkgs: Vec<String> = level
             .packages
             .iter()
             .map(|p| format!("{}@{}", p.name, p.version))
             .collect();
-        println!("  Level {}: {}", level.level, level_pkgs.join(", "));
+        writeln!(out, "  Level {}: {}", level.level, level_pkgs.join(", "))?;
     }
-    println!();
+    writeln!(out)?;
 
     // Show full dependency graph
-    println!("Dependency Graph:");
-    println!();
+    writeln!(out, "Dependency Graph:")?;
+    writeln!(out)?;
     for (idx, p) in ws.plan.packages.iter().enumerate() {
-        println!(
+        writeln!(
+            out,
             "  {:>3}. {}@{} ({})",
             idx + 1,
             p.name,
             p.version,
             dependency_summary(&ws.plan, p)
-        );
+        )?;
     }
-    println!();
+    writeln!(out)?;
 
     // Show potential issues / preflight considerations
-    println!("=== Preflight Considerations ===");
-    println!();
+    writeln!(out, "=== Preflight Considerations ===")?;
+    writeln!(out)?;
 
     // Analyze potential issues
     let mut issues: Vec<String> = Vec::new();
@@ -3894,51 +4472,54 @@ fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
     }
 
     if issues.is_empty() {
-        println!("  No obvious issues detected.");
-        println!("  All packages have reasonable dependency structures.");
+        writeln!(out, "  No obvious issues detected.")?;
+        writeln!(out, "  All packages have reasonable dependency structures.")?;
     } else {
         for issue in &issues {
-            println!("{}", issue);
+            writeln!(out, "{}", issue)?;
         }
     }
-    println!();
+    writeln!(out)?;
 
     // Estimate time analysis (rough estimates)
-    println!("=== Estimated Publishing Analysis ===");
-    println!();
+    writeln!(out, "=== Estimated Publishing Analysis ===")?;
+    writeln!(out)?;
 
     // Calculate max parallel packages per level
     let max_parallel = levels.iter().map(|l| l.packages.len()).max().unwrap_or(0);
-    println!(
+    writeln!(
+        out,
         "  Parallel publishing: {}",
         if max_parallel > 1 {
             "enabled"
         } else {
             "sequential"
         }
-    );
-    println!("  Max concurrent packages: {}", max_parallel);
-    println!("  Total publish levels: {}", total_levels);
+    )?;
+    writeln!(out, "  Max concurrent packages: {}", max_parallel)?;
+    writeln!(out, "  Total publish levels: {}", total_levels)?;
 
     // Rough time estimate (assuming ~30s per package + network overhead)
     let total_packages = ws.plan.packages.len();
     let estimated_sequential_secs = total_packages * 30;
     let estimated_parallel_secs = levels.iter().map(|_l| 30).sum::<usize>();
-    println!(
+    writeln!(
+        out,
         "  Estimated time (sequential): ~{}s ({:.1}min)",
         estimated_sequential_secs,
         estimated_sequential_secs as f64 / 60.0
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "  Estimated time (parallel): ~{}s ({:.1}min)",
         estimated_parallel_secs,
         estimated_parallel_secs as f64 / 60.0
-    );
-    println!();
+    )?;
+    writeln!(out)?;
 
     // Show final publish order
-    println!("=== Full Publish Order ===");
-    println!();
+    writeln!(out, "=== Full Publish Order ===")?;
+    writeln!(out)?;
     for (idx, p) in ws.plan.packages.iter().enumerate() {
         let level = levels
             .iter()
@@ -3946,84 +4527,70 @@ fn print_detailed_plan(ws: &plan::PlannedWorkspace) {
         let level_str = level
             .map(|l| format!("[Level {}]", l.level))
             .unwrap_or_else(|| "[?]".to_string());
-        println!("  {:>3}. {} {} @{}", idx + 1, level_str, p.name, p.version);
+        writeln!(
+            out,
+            "  {:>3}. {} {} @{}",
+            idx + 1,
+            level_str,
+            p.name,
+            p.version
+        )?;
     }
+    Ok(())
 }
 
-fn print_preflight(rep: &PreflightReport, format: &str) {
+fn write_preflight(
+    out: &mut impl std::io::Write,
+    rep: &PreflightReport,
+    format: &str,
+) -> Result<()> {
     let report = build_preflight_json_report(rep);
     match format {
         "json" => {
-            let json = serde_json::to_string_pretty(&report).expect("serialize preflight report");
-            println!("{}", json);
+            let json =
+                serde_json::to_string_pretty(&report).context("serialize preflight report")?;
+            writeln!(out, "{}", json)?;
         }
         _ => {
-            println!("Preflight Report");
-            println!("===============");
-            println!();
-            println!("Plan ID: {}", rep.plan_id);
-            println!("Timestamp: {}", rep.timestamp.format("%Y-%m-%dT%H:%M:%SZ"));
-            println!();
-            println!(
+            writeln!(out, "Preflight Report")?;
+            writeln!(out, "===============")?;
+            writeln!(out)?;
+            writeln!(out, "Plan ID: {}", rep.plan_id)?;
+            writeln!(
+                out,
+                "Timestamp: {}",
+                rep.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+            )?;
+            writeln!(out)?;
+            writeln!(
+                out,
                 "Token Detected: {}",
                 if rep.token_detected { "✓" } else { "✗" }
-            );
-            println!();
+            )?;
+            writeln!(out)?;
 
-            // Display finishability with color-coded status
+            // Keep redirected reports plain. Reset color on this line so
+            // the package table and the calling shell retain their colors.
             let (finishability_color, finishability_text) = match rep.finishability {
                 Finishability::Proven => ("\x1b[32m", "PROVEN"),
                 Finishability::NotProven => ("\x1b[33m", "NOT PROVEN"),
                 Finishability::Failed => ("\x1b[31m", "FAILED"),
             };
-            println!(
-                "Finishability: {}{}",
-                finishability_color, finishability_text
-            );
-            println!();
-
-            // Display packages in table format
-            println!("Packages:");
-            println!(
-                "┌─────────────────────┬─────────┬──────────┬──────────┬───────────────┬─────────────┬─────────────┐"
-            );
-            println!(
-                "│ Package             │ Version │ Published│ New Crate │ Auth Type     │ Ownership   │ Dry-run     │"
-            );
-            println!(
-                "├─────────────────────┼─────────┼──────────┼──────────┼───────────────┼─────────────┼─────────────┤"
-            );
-            for p in &rep.packages {
-                let published = if p.already_published { "Yes" } else { "No" };
-                let new_crate = if p.is_new_crate { "Yes" } else { "No" };
-                let auth_type = match p.auth_type {
-                    Some(shipper_core::types::AuthType::Token) => "Token",
-                    Some(shipper_core::types::AuthType::TrustedPublishing) => "Trusted",
-                    Some(shipper_core::types::AuthType::Unknown) => "Unknown",
-                    None => "-",
-                };
-                let ownership = if p.ownership_verified {
-                    "verified"
-                } else {
-                    "unverified"
-                };
-                let dry_run = match p.dry_run_status {
-                    PreflightCheckStatus::Passed => "passed",
-                    PreflightCheckStatus::Failed => "failed",
-                    PreflightCheckStatus::Skipped => "skipped",
-                    PreflightCheckStatus::NotApplicable => "n/a",
-                    PreflightCheckStatus::Unknown => "unknown",
-                };
-
-                println!(
-                    "│ {:<19} │ {:<7} │ {:<8} │ {:<8} │ {:<13} │ {:<11} │ {:<11} │",
-                    p.name, p.version, published, new_crate, auth_type, ownership, dry_run
-                );
+            if output::progress::is_tty()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            {
+                writeln!(
+                    out,
+                    "Finishability: {finishability_color}{finishability_text}\x1b[0m"
+                )?;
+            } else {
+                writeln!(out, "Finishability: {finishability_text}")?;
             }
-            println!(
-                "└─────────────────────┴─────────┴──────────┴──────────┴───────────────┴─────────────┴─────────────┘"
-            );
-            println!();
+            writeln!(out)?;
+
+            writeln!(out, "Packages:")?;
+            output::preflight::write_packages(out, &rep.packages)?;
+            writeln!(out)?;
 
             // Display dry-run failures if any
             let failed_packages: Vec<_> = rep
@@ -4035,19 +4602,19 @@ fn print_preflight(rep: &PreflightReport, format: &str) {
                 .collect();
 
             if !failed_packages.is_empty() {
-                println!("Dry-run Failures:");
-                println!("-----------------");
+                writeln!(out, "Dry-run Failures:")?;
+                writeln!(out, "-----------------")?;
                 for p in failed_packages {
-                    println!("Package: {}@{}", p.name, p.version);
-                    println!("{}", p.dry_run_output.as_ref().unwrap());
-                    println!();
+                    writeln!(out, "Package: {}@{}", p.name, p.version)?;
+                    writeln!(out, "{}", p.dry_run_output.as_ref().unwrap())?;
+                    writeln!(out)?;
                 }
             } else if rep.finishability == Finishability::Failed && rep.dry_run_output.is_some() {
                 // Check if workspace dry-run failed
-                println!("Workspace Dry-run Failure:");
-                println!("--------------------------");
-                println!("{}", rep.dry_run_output.as_ref().unwrap());
-                println!();
+                writeln!(out, "Workspace Dry-run Failure:")?;
+                writeln!(out, "--------------------------")?;
+                writeln!(out, "{}", rep.dry_run_output.as_ref().unwrap())?;
+                writeln!(out)?;
             }
 
             // Summary
@@ -4061,48 +4628,61 @@ fn print_preflight(rep: &PreflightReport, format: &str) {
                 .filter(|p| p.dry_run_status.is_passed())
                 .count();
 
-            println!("Summary:");
-            println!("  Total packages: {}", total);
-            println!("  Already published: {}", already_published);
-            println!("  New crates: {}", new_crates);
-            println!("  Ownership verified: {}", ownership_verified);
-            println!("  Dry-run passed: {}", dry_run_passed);
+            writeln!(out, "Summary:")?;
+            writeln!(out, "  Total packages: {}", total)?;
+            writeln!(out, "  Already published: {}", already_published)?;
+            writeln!(out, "  New crates: {}", new_crates)?;
+            writeln!(out, "  Ownership verified: {}", ownership_verified)?;
+            writeln!(out, "  Dry-run passed: {}", dry_run_passed)?;
             if let Some(estimate) = &rep.estimated_publish_duration {
-                println!(
+                writeln!(
+                    out,
                     "  Estimated registry pacing: at least {}",
-                    humantime::format_duration(estimate.minimum_registry_pacing)
-                );
-                println!(
+                    awhile::format_duration(estimate.minimum_registry_pacing)
+                )?;
+                writeln!(
+                    out,
                     "    profile={} first_publish={} updates={}",
                     estimate.registry_profile, estimate.first_publish_count, estimate.update_count
-                );
+                )?;
             }
-            println!();
+            writeln!(out)?;
 
-            print_preflight_proof_explanation(rep);
+            write_preflight_proof_explanation(out, &report)?;
 
-            println!("Result: {}", preflight_outcome_summary(&report.outcome));
+            writeln!(
+                out,
+                "Result: {}",
+                preflight_outcome_summary(&report.outcome)
+            )?;
             match report.outcome.next_action.command_line() {
-                Some(command) => {
-                    println!("Next: {command} — {}", report.outcome.next_action.reason)
-                }
-                None => println!("Next: {}", report.outcome.next_action.reason),
+                Some(command) => writeln!(
+                    out,
+                    "Next: {command} — {}",
+                    report.outcome.next_action.reason
+                )?,
+                None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
             }
         }
     }
+    Ok(())
 }
 
 fn build_preflight_outcome(rep: &PreflightReport) -> PreflightOutcomeReport {
     let next_action = match rep.finishability {
         Finishability::Proven => OperatorAction::posture(
             ActionKind::Publish,
-            "publish or rehearse with the same manifest, package, configuration, and registry selection",
+            "Get explicit approval before publishing or rehearsing with the same manifest, package, configuration and registry selection.",
         )
         .with_confirmation(),
+        Finishability::NotProven if rep.packages.is_empty() => OperatorAction::posture(
+            ActionKind::Plan,
+            "review the manifest, package selection and registry in the plan before repeating preflight",
+        ),
         Finishability::NotProven if all_packages_are_first_publish_candidates(rep) => {
             OperatorAction::posture(
                 ActionKind::Publish,
-                "ownership cannot be verified before a first publish; review the advisory gaps, then deliberately publish or rehearse with the same selection",
+                "Shipper cannot verify ownership before a first publish. Review the gaps with the release owner. Get explicit approval before publishing or rehearsing with the same selection.",
             )
             .with_confirmation()
         }
@@ -4146,7 +4726,7 @@ fn preflight_outcome_summary(outcome: &PreflightOutcomeReport) -> &'static str {
 mod preflight_outcome_tests {
     use super::*;
     use anyhow::ensure;
-    use chrono::Utc;
+    use shipper_types::Timestamp;
 
     fn report(
         finishability: Finishability,
@@ -4158,7 +4738,7 @@ mod preflight_outcome_tests {
             token_detected,
             finishability,
             packages,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             estimated_publish_duration: None,
             dry_run_output: None,
         }
@@ -4177,10 +4757,10 @@ mod preflight_outcome_tests {
             is_new_crate,
             auth_type: None,
             ownership_verified,
-            owners_query_status: if ownership_verified {
-                PreflightCheckStatus::Passed
+            owners_query_status: if is_new_crate {
+                PreflightCheckStatus::NotApplicable
             } else {
-                PreflightCheckStatus::Failed
+                PreflightCheckStatus::Unknown
             },
             dry_run_passed,
             dry_run_status: if dry_run_passed {
@@ -4205,6 +4785,7 @@ mod preflight_outcome_tests {
         ensure!(outcome.next_action.kind == ActionKind::Publish);
         ensure!(outcome.next_action.command_line().is_none());
         ensure!(outcome.next_action.requires_confirmation);
+        ensure!(outcome.next_action.reason.contains("explicit approval"));
         Ok(())
     }
 
@@ -4219,7 +4800,10 @@ mod preflight_outcome_tests {
         ensure!(outcome.next_action.kind == ActionKind::Publish);
         ensure!(outcome.next_action.command_line().is_none());
         ensure!(outcome.next_action.requires_confirmation);
+        ensure!(outcome.next_action.reason.contains("explicit approval"));
         ensure!(outcome.next_action.reason.contains("first publish"));
+        ensure!(outcome.status == Finishability::NotProven);
+        ensure!(!outcome.publication_performed);
         Ok(())
     }
 
@@ -4330,6 +4914,95 @@ mod preflight_outcome_tests {
     }
 
     #[test]
+    fn empty_preflight_names_the_selection_gap_and_preserves_workspace_failure() {
+        for (status, action) in [
+            (Finishability::NotProven, ActionKind::Plan),
+            (Finishability::Failed, ActionKind::ResolveBlockers),
+        ] {
+            let assessment = report(status, true, vec![]);
+            let output = build_preflight_json_report(&assessment);
+            assert_eq!(output.outcome.next_action.kind, action);
+            assert!(!output.outcome.next_action.requires_confirmation);
+            assert!(output.proofs.is_empty());
+            assert!(
+                output
+                    .gaps
+                    .iter()
+                    .any(|item| item.id == "no_publishable_packages")
+            );
+            assert_eq!(
+                output.failed_checks.is_empty(),
+                assessment.finishability != Finishability::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn owner_lookup_failures_coexist_with_failed_checks_but_absences_do_not() {
+        let mut failed = package("failed", false, false, false);
+        failed.owners_query_status = PreflightCheckStatus::Failed;
+        let mut skipped = package("skipped", false, false, true);
+        skipped.owners_query_status = PreflightCheckStatus::Skipped;
+        let assessment = report(
+            Finishability::Failed,
+            true,
+            vec![
+                failed,
+                skipped,
+                package("new", true, false, true),
+                package("legacy", false, false, true),
+            ],
+        );
+        let output = build_preflight_json_report(&assessment);
+        assert!(output.proofs.iter().all(|item| item.id != "owners_query"));
+        assert_eq!(output.failed_checks.len(), 2);
+        assert_eq!(output.failed_checks[0].id, "local_dry_run");
+        assert_eq!(output.failed_checks[1].id, "owners_query");
+        assert!(
+            output
+                .failed_checks
+                .iter()
+                .all(|item| item.packages == ["failed@1.0.0"])
+        );
+        assert_eq!(output.outcome.next_action.kind, ActionKind::ResolveBlockers);
+    }
+
+    #[test]
+    fn preflight_columns_keep_full_package_identity_and_check_labels() -> Result<()> {
+        let mut long = package("shipper-registry-support", false, false, true);
+        long.version = "2.0.0-rc.1+build.123".into();
+        long.owners_query_status = PreflightCheckStatus::Failed;
+        let mut wide = package("工具", true, false, true);
+        wide.dry_run_status = PreflightCheckStatus::Unknown;
+        let mut bytes = Vec::new();
+        output::preflight::write_packages(&mut bytes, &[long, wide])?;
+        let text = String::from_utf8(bytes)?;
+        let mut lines = text.lines();
+        let header = lines.next().context("table header")?;
+        let owners = header.find("Owners").context("owners column")?;
+        let dry_run = header.find("Dry-run").context("verification column")?;
+        for (id, lookup, status) in [
+            (
+                "shipper-registry-support@2.0.0-rc.1+build.123",
+                "failed",
+                "passed",
+            ),
+            ("工具@1.0.0", "n/a", "unknown"),
+        ] {
+            let line = lines.next().context("package row")?;
+            assert!(line.starts_with(id));
+            let (prefix, _) = line.split_once(lookup).context("lookup")?;
+            assert_eq!(console::measure_text_width(prefix), owners);
+            assert_eq!(
+                console::measure_text_width(line.strip_suffix(status).context("dry run")?),
+                dry_run
+            );
+        }
+        assert!(lines.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn only_executed_failures_enter_failed_checks() {
         let failed = package("failed", false, false, false);
         let mut skipped = package("skipped", false, false, false);
@@ -4426,7 +5099,7 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     if !queried.is_empty() {
         proofs.push(PreflightEvidenceItem {
             id: "owners_query",
-            status: "completed",
+            status: if queried.len() == total { "completed" } else { "partial" },
             summary: format!(
                 "Public owners queries succeeded for {} of {} {}; this does not establish credential scope or publish authority.",
                 queried.len(), total, package_noun(total)
@@ -4436,6 +5109,14 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     }
 
     let mut gaps = Vec::new();
+    if total == 0 {
+        gaps.push(PreflightEvidenceItem {
+            id: "no_publishable_packages",
+            status: "not_proven",
+            summary: "No publishable packages were selected for this registry.".to_string(),
+            packages: Vec::new(),
+        });
+    }
     for (status, id, summary) in [
         (
             PreflightCheckStatus::Skipped,
@@ -4499,6 +5180,18 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
             packages: vec![package_ref(package)],
         })
         .collect();
+    // Non-strict preflight can finish after a lookup error. Preserve that
+    // observation without changing the engine verdict or hiding a dry-run failure.
+    for package in &rep.packages {
+        if package.owners_query_status == PreflightCheckStatus::Failed {
+            failed_checks.push(PreflightEvidenceItem {
+                id: "owners_query",
+                status: "failed",
+                summary: format!("Public owners query failed for {}.", package_ref(package)),
+                packages: vec![package_ref(package)],
+            });
+        }
+    }
     // The engine can report an executed workspace failure with no selected
     // packages. There is no package row on which to preserve that failure.
     if total == 0 && rep.finishability == Finishability::Failed {
@@ -4532,10 +5225,8 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
                 name: estimate.registry_profile.clone(),
                 first_publish_count: estimate.first_publish_count,
                 update_count: estimate.update_count,
-                minimum_registry_pacing: humantime::format_duration(
-                    estimate.minimum_registry_pacing,
-                )
-                .to_string(),
+                minimum_registry_pacing: awhile::format_duration(estimate.minimum_registry_pacing)
+                    .to_string(),
                 notes: estimate.notes.clone(),
             }
         }),
@@ -4547,24 +5238,27 @@ fn build_preflight_json_report(rep: &PreflightReport) -> PreflightJsonReport<'_>
     }
 }
 
-fn print_preflight_proof_explanation(rep: &PreflightReport) {
-    let report = build_preflight_json_report(rep);
-    println!("Proof explanation:");
+fn write_preflight_proof_explanation(
+    out: &mut impl std::io::Write,
+    report: &PreflightJsonReport,
+) -> Result<()> {
+    writeln!(out, "Proof explanation:")?;
     for (heading, items) in [
         ("Proven now", &report.proofs),
         ("Proof gaps", &report.gaps),
         ("Failed checks", &report.failed_checks),
         ("Live-release evidence", &report.live_release_evidence),
     ] {
-        println!("  {heading}:");
+        writeln!(out, "  {heading}:")?;
         if items.is_empty() {
-            println!("    - none.");
+            writeln!(out, "    - none.")?;
         }
         for item in items {
-            println!("    - {}", evidence_bullet(&item.summary));
+            writeln!(out, "    - {}", evidence_bullet(&item.summary))?;
         }
     }
-    println!();
+    writeln!(out)?;
+    Ok(())
 }
 
 fn package_ref(package: &PreflightPackage) -> String {
@@ -4764,32 +5458,6 @@ struct CommandJsonArtifact {
     exists: bool,
 }
 
-fn print_publish_output(
-    receipt: &shipper_core::types::Receipt,
-    packages: &[&PackageProgress],
-    workspace_root: &Path,
-    state_dir: &Path,
-    format: &str,
-) -> Result<()> {
-    let counts = command_package_counts(packages, receipt);
-    let evidence_state_dir = publish_evidence_state_dir(workspace_root, state_dir);
-    let outcome =
-        build_publish_operator_outcome(&receipt.execution_result, &counts, &evidence_state_dir);
-    if format == "json" {
-        let report =
-            build_publish_json_report(receipt, packages, state_dir, &evidence_state_dir, outcome)?;
-        let json = serde_json::to_string_pretty(&report)
-            .context("failed to serialize publish JSON envelope")?;
-        println!("{}", json);
-        return Ok(());
-    }
-
-    print_receipt(receipt, workspace_root, state_dir, format);
-    print_omitted_package_states(receipt, packages);
-    print_publish_operator_outcome(&outcome);
-    Ok(())
-}
-
 fn publish_evidence_state_dir(workspace_root: &Path, state_dir: &Path) -> PathBuf {
     if state_dir.is_absolute() {
         state_dir.to_path_buf()
@@ -4798,29 +5466,78 @@ fn publish_evidence_state_dir(workspace_root: &Path, state_dir: &Path) -> PathBu
     }
 }
 
-fn print_resume_output(
+fn mark_report_error(
+    error: anyhow::Error,
+    command: ExecutionCommand,
+    format: &str,
+    receipt: &shipper_core::types::Receipt,
+    evidence_dir: &Path,
+) -> anyhow::Error {
+    let detail = format!(
+        "Error: could not complete the stdout report for registry '{}'. Recorded result: {}. {}",
+        receipt.registry.name,
+        execution_result_name(&receipt.execution_result),
+        error
+    );
+    StoppedExecutionError {
+        verified_resume: false,
+        category: "report_failed",
+        summary: "reporting failed after execution returned a receipt",
+        next_action: OperatorAction::posture(
+            ActionKind::StopAndInvestigate,
+            "discard incomplete output. Check the receipt, journal and registry for each target before any further upload",
+        ),
+        format: format.to_owned(),
+        command,
+        rendered_error: shipper_output_sanitizer::redact_sensitive(&detail),
+        evidence: publish_outcome_evidence(evidence_dir),
+    }.into()
+}
+
+fn write_execution_report(
+    out: &mut impl Write,
+    command: ExecutionCommand,
     receipt: &shipper_core::types::Receipt,
     packages: &[&PackageProgress],
-    workspace_root: &Path,
     state_dir: &Path,
+    evidence_dir: &Path,
     format: &str,
 ) -> Result<()> {
     let counts = command_package_counts(packages, receipt);
-    let evidence_state_dir = publish_evidence_state_dir(workspace_root, state_dir);
-    let outcome =
-        build_resume_operator_outcome(&receipt.execution_result, &counts, &evidence_state_dir);
-    if format == "json" {
-        let report =
-            build_resume_json_report(receipt, packages, state_dir, &evidence_state_dir, outcome)?;
-        let json = serde_json::to_string_pretty(&report)
-            .context("failed to serialize resume JSON envelope")?;
-        println!("{}", json);
-        return Ok(());
+    let json = format == "json";
+    if !json {
+        write_receipt(out, receipt, evidence_dir)?;
+        write_omitted_package_states(out, receipt, packages)?;
     }
-
-    print_receipt(receipt, workspace_root, state_dir, format);
-    print_omitted_package_states(receipt, packages);
-    print_resume_operator_outcome(&outcome);
+    match command {
+        ExecutionCommand::Publish => {
+            let outcome =
+                build_publish_operator_outcome(&receipt.execution_result, &counts, evidence_dir);
+            if json {
+                let report =
+                    build_publish_json_report(receipt, packages, state_dir, evidence_dir, outcome)?;
+                serde_json::to_writer_pretty(&mut *out, &report)
+                    .context("failed to write publish JSON")?;
+                writeln!(out)?;
+            } else {
+                write_publish_operator_outcome(out, &outcome)?;
+            }
+        }
+        ExecutionCommand::Resume => {
+            let outcome =
+                build_resume_operator_outcome(&receipt.execution_result, &counts, evidence_dir);
+            if json {
+                let report =
+                    build_resume_json_report(receipt, packages, state_dir, evidence_dir, outcome)?;
+                serde_json::to_writer_pretty(&mut *out, &report)
+                    .context("failed to write resume JSON")?;
+                writeln!(out)?;
+            } else {
+                write_resume_operator_outcome(out, &outcome)?;
+            }
+        }
+    }
+    out.flush()?;
     Ok(())
 }
 
@@ -4917,10 +5634,11 @@ fn full_plan_package_progress<'a>(
         .collect()
 }
 
-fn print_omitted_package_states(
+fn write_omitted_package_states(
+    out: &mut impl Write,
     receipt: &shipper_core::types::Receipt,
     packages: &[&PackageProgress],
-) {
+) -> std::io::Result<()> {
     let receipted: BTreeSet<_> = receipt
         .packages
         .iter()
@@ -4930,14 +5648,16 @@ fn print_omitted_package_states(
         .iter()
         .filter(|package| !receipted.contains(&(&package.name, &package.version)))
     {
-        println!(
+        writeln!(
+            out,
             "{}@{}: {} (outside this invocation's receipt; durable attempts={})",
             package.name,
             package.version,
             package_state_name(&package.state),
             package.attempts
-        );
+        )?;
     }
+    Ok(())
 }
 
 fn command_package_counts(
@@ -5238,10 +5958,14 @@ fn publish_outcome_evidence(state_dir: &Path) -> Vec<String> {
     evidence
 }
 
-fn print_publish_operator_outcome(outcome: &PublishOperatorOutcome) {
-    println!();
-    println!("Result: {}", outcome.status.replace('_', " "));
-    println!(
+fn write_publish_operator_outcome(
+    out: &mut impl Write,
+    outcome: &PublishOperatorOutcome,
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    writeln!(out, "Result: {}", outcome.status.replace('_', " "))?;
+    writeln!(
+        out,
         "Safe to rerun: {} — {}",
         if outcome.safe_to_rerun.value {
             "yes"
@@ -5249,18 +5973,23 @@ fn print_publish_operator_outcome(outcome: &PublishOperatorOutcome) {
             "no"
         },
         outcome.safe_to_rerun.reason
-    );
+    )?;
     match outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", outcome.next_action.reason),
-        None => println!("Next: {}", outcome.next_action.reason),
+        Some(command) => writeln!(out, "Next: {command} — {}", outcome.next_action.reason)?,
+        None => writeln!(out, "Next: {}", outcome.next_action.reason)?,
     }
-    println!("Evidence: {}", outcome.evidence.join(", "));
+    writeln!(out, "Evidence: {}", outcome.evidence.join(", "))?;
+    Ok(())
 }
 
-fn print_resume_operator_outcome(outcome: &ResumeOperatorOutcome) {
-    println!();
-    println!("Result: {}", outcome.status.replace('_', " "));
-    println!(
+fn write_resume_operator_outcome(
+    out: &mut impl Write,
+    outcome: &ResumeOperatorOutcome,
+) -> std::io::Result<()> {
+    writeln!(out)?;
+    writeln!(out, "Result: {}", outcome.status.replace('_', " "))?;
+    writeln!(
+        out,
         "Safe to resume: {} — {}",
         if outcome.safe_to_resume.value {
             "yes"
@@ -5268,12 +5997,13 @@ fn print_resume_operator_outcome(outcome: &ResumeOperatorOutcome) {
             "no"
         },
         outcome.safe_to_resume.reason
-    );
+    )?;
     match outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", outcome.next_action.reason),
-        None => println!("Next: {}", outcome.next_action.reason),
+        Some(command) => writeln!(out, "Next: {command} — {}", outcome.next_action.reason)?,
+        None => writeln!(out, "Next: {}", outcome.next_action.reason)?,
     }
-    println!("Evidence: {}", outcome.evidence.join(", "));
+    writeln!(out, "Evidence: {}", outcome.evidence.join(", "))?;
+    Ok(())
 }
 
 fn command_package_reports(
@@ -5353,171 +6083,178 @@ fn package_state_name(state: &PackageState) -> &'static str {
     }
 }
 
-fn print_receipt(
+fn write_receipt(
+    out: &mut impl Write,
     receipt: &shipper_core::types::Receipt,
-    workspace_root: &Path,
-    state_dir: &Path,
-    format: &str,
-) {
-    match format {
-        "json" => {
-            let json = serde_json::to_string_pretty(receipt).expect("serialize receipt");
-            println!("{}", json);
-        }
-        _ => {
-            println!("plan_id: {}", receipt.plan_id);
-            println!(
-                "registry: {} ({})",
-                receipt.registry.name, receipt.registry.api_base
-            );
+    abs_state: &Path,
+) -> std::io::Result<()> {
+    writeln!(out, "plan_id: {}", receipt.plan_id)?;
+    writeln!(
+        out,
+        "registry: {} ({})",
+        receipt.registry.name, receipt.registry.api_base
+    )?;
 
-            let abs_state = if state_dir.is_absolute() {
-                state_dir.to_path_buf()
-            } else {
-                workspace_root.join(state_dir)
-            };
+    writeln!(
+        out,
+        "state:   {}/{}",
+        abs_state.display(),
+        shipper_core::state::execution_state::STATE_FILE
+    )?;
+    writeln!(
+        out,
+        "receipt: {}/{}",
+        abs_state.display(),
+        shipper_core::state::execution_state::RECEIPT_FILE
+    )?;
+    writeln!(
+        out,
+        "events:   {}/{}",
+        abs_state.display(),
+        shipper_core::state::events::EVENTS_FILE
+    )?;
+    writeln!(out)?;
 
-            println!(
-                "state:   {}/{}",
-                abs_state.display(),
-                shipper_core::state::execution_state::STATE_FILE
-            );
-            println!(
-                "receipt: {}/{}",
-                abs_state.display(),
-                shipper_core::state::execution_state::RECEIPT_FILE
-            );
-            println!(
-                "events:   {}/{}",
-                abs_state.display(),
-                shipper_core::state::events::EVENTS_FILE
-            );
-            println!();
-
-            for p in &receipt.packages {
-                println!(
-                    "{}@{}: {:?} (attempts={}, {}ms)",
-                    p.name, p.version, p.state, p.attempts, p.duration_ms
-                );
-                // Show evidence summary
-                if !p.evidence.attempts.is_empty() {
-                    println!("  Evidence:");
-                    for attempt in &p.evidence.attempts {
-                        println!(
-                            "    Attempt {}: exit={}, duration={}ms",
-                            attempt.attempt_number,
-                            attempt.exit_code,
-                            attempt.duration.as_millis()
-                        );
-                        if !attempt.stdout_tail.is_empty() {
-                            println!(
-                                "      stdout (last {} lines):",
-                                attempt.stdout_tail.lines().count()
-                            );
-                            for line in attempt.stdout_tail.lines().take(5) {
-                                println!("        {}", line);
-                            }
-                        }
-                        if !attempt.stderr_tail.is_empty() {
-                            println!(
-                                "      stderr (last {} lines):",
-                                attempt.stderr_tail.lines().count()
-                            );
-                            for line in attempt.stderr_tail.lines().take(5) {
-                                println!("        {}", line);
-                            }
-                        }
+    for p in &receipt.packages {
+        writeln!(
+            out,
+            "{}@{}: {:?} (attempts={}, {}ms)",
+            p.name, p.version, p.state, p.attempts, p.duration_ms
+        )?;
+        // Show evidence summary
+        if !p.evidence.attempts.is_empty() {
+            writeln!(out, "  Evidence:")?;
+            for attempt in &p.evidence.attempts {
+                writeln!(
+                    out,
+                    "    Attempt {}: exit={}, duration={}ms",
+                    attempt.attempt_number,
+                    attempt.exit_code,
+                    attempt.duration.as_millis()
+                )?;
+                if !attempt.stdout_tail.is_empty() {
+                    writeln!(
+                        out,
+                        "      stdout (last {} lines):",
+                        attempt.stdout_tail.lines().count()
+                    )?;
+                    for line in attempt.stdout_tail.lines().take(5) {
+                        writeln!(out, "        {}", line)?;
                     }
                 }
-                if !p.evidence.readiness_checks.is_empty() {
-                    println!(
-                        "  Readiness checks: {} attempts",
-                        p.evidence.readiness_checks.len()
-                    );
-                    for check in &p.evidence.readiness_checks {
-                        println!(
-                            "    Poll {}: visible={}, delay_before={}ms",
-                            check.attempt,
-                            check.visible,
-                            check.delay_before.as_millis()
-                        );
+                if !attempt.stderr_tail.is_empty() {
+                    writeln!(
+                        out,
+                        "      stderr (last {} lines):",
+                        attempt.stderr_tail.lines().count()
+                    )?;
+                    for line in attempt.stderr_tail.lines().take(5) {
+                        writeln!(out, "        {}", line)?;
                     }
                 }
             }
         }
+        if !p.evidence.readiness_checks.is_empty() {
+            writeln!(
+                out,
+                "  Readiness checks: {} attempts",
+                p.evidence.readiness_checks.len()
+            )?;
+            for check in &p.evidence.readiness_checks {
+                writeln!(
+                    out,
+                    "    Poll {}: visible={}, delay_before={}ms",
+                    check.attempt,
+                    check.visible,
+                    check.delay_before.as_millis()
+                )?;
+            }
+        }
     }
+    Ok(())
 }
 
-fn run_inspect_events(
-    ws: &plan::PlannedWorkspace,
-    opts: &RuntimeOptions,
-    format: &str,
-    follow: bool,
-) -> Result<()> {
-    let state_dir = if opts.state_dir.is_absolute() {
-        opts.state_dir.clone()
-    } else {
-        ws.workspace_root.join(&opts.state_dir)
-    };
-
+fn run_inspect_events(state_dir: &Path, format: &str, follow: bool, retained: bool) -> Result<()> {
     if follow {
-        return follow_authoritative_event_log(&state_dir, format);
+        return follow_authoritative_event_log(state_dir, format);
     }
 
-    let event_logs = discover_event_logs(&state_dir)?;
+    let event_logs = discover_event_logs(state_dir, retained)?;
+    let mut out = std::io::stdout().lock();
     if event_logs.is_empty() {
+        if retained {
+            bail!("No event logs found under {}", state_dir.display());
+        }
         // In `--format json` this command emits JSON Lines — one event per
         // line — so "no events" must be zero lines on stdout, not an English
         // sentence a consumer would try to parse. The notice still reaches a
         // human, on stderr.
         if format == "json" {
-            eprintln!("No event logs found under {}", state_dir.display());
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "No event logs found under {}",
+                state_dir.display()
+            );
         } else {
-            println!("No event logs found under {}", state_dir.display());
+            writeln!(out, "No event logs found under {}", state_dir.display())
+                .context("failed to write event output")?;
         }
-        return Ok(());
+        return out.flush().context("failed to flush event output");
     }
 
     for (idx, events_path) in event_logs.iter().enumerate() {
-        let event_log = shipper_core::state::events::EventLog::read_from_file(events_path)
-            .with_context(|| format!("failed to read event log from {}", events_path.display()))?;
+        let event_log = read_inspection_log(events_path)?;
 
         if format != "json" {
-            println!("Event log: {}", events_path.display());
-            println!();
+            if idx > 0 {
+                writeln!(out).context("failed to write event output")?;
+            }
+            writeln!(out, "Event log: {}\n", events_path.display())
+                .context("failed to write event output")?;
         }
 
         for event in event_log.all_events() {
-            let json = serde_json::to_string(event).expect("serialize event");
-            println!("{}", json);
-        }
-
-        if format != "json" && idx + 1 != event_logs.len() {
-            println!();
+            write_event_json_line(&mut out, event)?;
         }
     }
 
-    Ok(())
+    out.flush().context("failed to flush event output")
+}
+
+fn write_event_json_line(out: &mut impl Write, event: &PublishEvent) -> Result<()> {
+    serde_json::to_writer(&mut *out, event).context("failed to write event output")?;
+    out.write_all(b"\n").context("failed to write event output")
 }
 
 fn follow_authoritative_event_log(state_dir: &Path, format: &str) -> Result<()> {
     let events_path = shipper_core::state::events::events_path(state_dir);
+    let mut out = std::io::stdout().lock();
     if format != "json" {
-        println!("Event log: {}", events_path.display());
+        writeln!(out, "Event log: {}", events_path.display())
+            .context("failed to write event output")?;
         if !events_path.exists() {
-            println!("Waiting for events...");
+            writeln!(out, "Waiting for events...").context("failed to write event output")?;
         }
-        println!("Press Ctrl+C to stop.");
-        println!();
+        writeln!(out, "Press Ctrl+C to stop.\n").context("failed to write event output")?;
     }
 
     let mut offset = 0;
-    let stdout = std::io::stdout();
-    let mut out = stdout.lock();
     loop {
         offset = write_event_lines_since(&events_path, offset, format, &mut out)?;
         out.flush().context("failed to flush event output")?;
         std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+// A live write may end inside a UTF-8 character. Retry that whole record
+// on the next poll. A definite encoding error, even at EOF, is still fatal.
+fn live_event_text(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    match std::str::from_utf8(bytes) {
+        Err(error) if error.error_len().is_none() => {
+            let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            std::str::from_utf8(bytes.get(..end).ok_or(error)?)
+        }
+        result => result,
     }
 }
 
@@ -5527,32 +6264,33 @@ fn write_event_lines_since<W: Write>(
     format: &str,
     out: &mut W,
 ) -> Result<u64> {
-    if !events_path.exists() {
+    let Some(metadata) = inspection_file(events_path)? else {
         return Ok(offset);
-    }
-
-    let len = std::fs::metadata(events_path)
-        .with_context(|| format!("failed to stat event log {}", events_path.display()))?
-        .len();
-    let mut next_offset = offset.min(len);
+    };
+    let mut next_offset = offset.min(metadata.len());
     let mut file = std::fs::File::open(events_path)
         .with_context(|| format!("failed to open event log {}", events_path.display()))?;
     file.seek(SeekFrom::Start(next_offset))
         .with_context(|| format!("failed to seek event log {}", events_path.display()))?;
 
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut bytes = Vec::new();
     loop {
-        line.clear();
+        bytes.clear();
         let line_start = next_offset;
         let read = reader
-            .read_line(&mut line)
+            .read_until(b'\n', &mut bytes)
             .with_context(|| format!("failed to read event log {}", events_path.display()))?;
         if read == 0 {
             break;
         }
+        let line = live_event_text(&bytes).with_context(|| {
+            format!(
+                "failed to decode event log {} at byte offset {line_start}",
+                events_path.display()
+            )
+        })?;
         if !line.ends_with('\n') {
-            next_offset = line_start;
             break;
         }
         next_offset += read as u64;
@@ -5560,8 +6298,14 @@ fn write_event_lines_since<W: Write>(
         if trimmed.is_empty() {
             continue;
         }
-        let event: shipper_core::types::PublishEvent = serde_json::from_str(trimmed)
-            .with_context(|| format!("failed to parse event JSON from line: {}", trimmed))?;
+        let event: shipper_core::types::PublishEvent =
+            serde_json::from_str(trimmed).map_err(|err| {
+                anyhow::anyhow!(
+                    "failed to parse event JSON in {} at byte offset {line_start}, column {}",
+                    events_path.display(),
+                    err.column()
+                )
+            })?;
         write_follow_event_line(&event, format, out)?;
     }
 
@@ -5574,10 +6318,7 @@ fn write_follow_event_line<W: Write>(
     out: &mut W,
 ) -> Result<()> {
     if format == "json" {
-        serde_json::to_writer(&mut *out, event).context("failed to serialize event")?;
-        out.write_all(b"\n")
-            .context("failed to write event output")?;
-        return Ok(());
+        return write_event_json_line(out, event);
     }
 
     let report = status_watch_event_report(event);
@@ -5590,139 +6331,207 @@ fn write_follow_event_line<W: Write>(
     Ok(())
 }
 
-fn discover_event_logs(state_dir: &Path) -> Result<Vec<PathBuf>> {
+// Distinguish a missing file (allowed while following a live journal) from
+// a broken link. Never wait on pipes or read devices in an evidence archive.
+fn inspection_file(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        result => result.with_context(|| format!("failed to stat {}", path.display()))?,
+    };
+    let target = if metadata.is_symlink() {
+        std::fs::metadata(path).with_context(|| format!("failed to resolve {}", path.display()))?
+    } else {
+        metadata
+    };
+    if !target.is_file() {
+        bail!("expected a regular file at {}", path.display());
+    }
+    Ok(Some(target))
+}
+
+fn read_inspection_log(path: &Path) -> Result<shipper_core::state::events::EventLog> {
+    inspection_file(path)?.with_context(|| format!("missing event log {}", path.display()))?;
+    shipper_core::state::events::EventLog::read_existing_from_file(path)
+        .with_context(|| format!("failed to read event log from {}", path.display()))
+}
+
+fn discover_event_logs(state_dir: &Path, retained: bool) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let authoritative = shipper_core::state::events::events_path(state_dir);
-    if authoritative.exists() {
-        paths.push(authoritative);
-    }
-
-    let mut seen = BTreeSet::new();
-    for path in shipper_core::state::events::preflight_only_events_paths(state_dir)? {
-        if seen.insert(path.clone()) {
-            paths.push(path);
+    // Include even a broken journal link so inspection can name it. Cleanup
+    // has separate ownership checks and must never follow a link to delete it.
+    match std::fs::symlink_metadata(&authoritative) {
+        Ok(_) => paths.push(authoritative),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to stat event log {}", authoritative.display()));
         }
     }
+
+    let sidecars = if retained {
+        match shipper_core::state::events::retained_preflight_only_events_paths(state_dir) {
+            Ok(sidecars) => sidecars,
+            Err(sidecar_error) => {
+                // Discovery precedes output. Preserve the journal's own read error
+                // when both sources are damaged, without opening a pipe or device.
+                if let Some(journal) = paths.first() {
+                    read_inspection_log(journal)?;
+                }
+                return Err(sidecar_error);
+            }
+        }
+    } else {
+        shipper_core::state::events::preflight_only_events_paths(state_dir)?
+    };
+    paths.extend(sidecars);
 
     Ok(paths)
 }
 
-fn run_inspect_receipt(
-    ws: &plan::PlannedWorkspace,
-    opts: &RuntimeOptions,
-    format: &str,
-) -> Result<()> {
-    let state_dir = if opts.state_dir.is_absolute() {
-        opts.state_dir.clone()
-    } else {
-        ws.workspace_root.join(&opts.state_dir)
-    };
-
-    let receipt_path = shipper_core::state::execution_state::receipt_path(&state_dir);
-    if !receipt_path.exists() {
+fn run_inspect_receipt(state_dir: &Path, format: &str) -> Result<()> {
+    let receipt_path = shipper_core::state::execution_state::receipt_path(state_dir);
+    if inspection_file(&receipt_path)?.is_none() {
         bail!(
-            "no receipt at {} — receipts are written at the end of a `shipper publish` \
-             or `shipper resume` run\n  \
-             * preserve the run and check `shipper status --durable` with the same `--state-dir <path>`\n  \
-             * `shipper inspect-events` reads the authoritative event log, which exists \
-             from the first event onward",
+            "no receipt at {} — receipts are written at the end of a `shipper publish` or `shipper resume` run. \
+             Until you can verify the outcome, preserve the run and use `shipper inspect-events` with the same `--state-dir <path>`. \
+             Check `shipper status --durable` from the matching checkout before any retry.",
             receipt_path.display()
         );
     }
-    let content = std::fs::read_to_string(&receipt_path)
+    let content = std::fs::read(&receipt_path)
         .with_context(|| format!("failed to read receipt from {}", receipt_path.display()))?;
+    let receipt = shipper_core::cli_bridge::decode_retained_receipt(&content).map_err(|err| {
+        anyhow::anyhow!(
+            "failed to parse receipt from {} at line {}, column {}",
+            receipt_path.display(),
+            err.line(),
+            err.column()
+        )
+    })?;
 
-    let receipt: shipper_core::types::Receipt = serde_json::from_str(&content)
-        .with_context(|| format!("failed to parse receipt from {}", receipt_path.display()))?;
-
-    if format == "json" {
-        let json = serde_json::to_string_pretty(&receipt).expect("serialize receipt");
-        println!("{}", json);
-        return Ok(());
+    // The shared version check enforces the numeric floor. Inspection also
+    // needs the document family before it can present these bytes as a receipt.
+    if !receipt.receipt_version.starts_with("shipper.receipt.")
+        || shipper_core::state::execution_state::validate_receipt_version(&receipt.receipt_version)
+            .is_err()
+    {
+        bail!("invalid receipt version in {}", receipt_path.display());
     }
 
-    // Display receipt in human-readable format
-    println!("Receipt");
-    println!("=======");
-    println!();
-    println!("Plan ID: {}", receipt.plan_id);
-    println!(
+    let mut out = std::io::stdout().lock();
+    if format == "json" {
+        serde_json::to_writer_pretty(&mut out, &receipt)
+            .context("failed to write receipt output")?;
+        writeln!(out).context("failed to write receipt output")?;
+    } else {
+        let color = output::progress::is_tty()
+            && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        write_inspected_receipt(&mut out, &receipt, color)
+            .context("failed to write receipt output")?;
+    }
+    out.flush().context("failed to flush receipt output")
+}
+
+fn write_inspected_receipt(
+    out: &mut impl Write,
+    receipt: &shipper_core::types::Receipt,
+    color: bool,
+) -> std::io::Result<()> {
+    writeln!(out, "Receipt")?;
+    writeln!(out, "=======")?;
+    writeln!(out)?;
+    writeln!(out, "Plan ID: {}", receipt.plan_id)?;
+    writeln!(
+        out,
+        "Execution result: {}",
+        execution_result_name(&receipt.execution_result)
+    )?;
+    writeln!(
+        out,
         "Registry: {} ({})",
         receipt.registry.name, receipt.registry.api_base
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Started: {}",
-        receipt.started_at.format("%Y-%m-%dT%H:%M:%SZ")
-    );
-    println!(
+        receipt.started_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )?;
+    writeln!(
+        out,
         "Finished: {}",
-        receipt.finished_at.format("%Y-%m-%dT%H:%M:%SZ")
-    );
-    println!(
+        receipt.finished_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    )?;
+    writeln!(
+        out,
         "Duration: {}ms",
-        (receipt.finished_at - receipt.started_at).num_milliseconds()
-    );
-    println!();
+        (receipt.finished_at - receipt.started_at).as_millis()
+    )?;
+    writeln!(out)?;
 
     // Display Git context if available
     if let Some(git) = &receipt.git_context {
-        println!("Git Context:");
-        println!("------------");
+        writeln!(out, "Git Context:")?;
+        writeln!(out, "------------")?;
         if let Some(commit) = &git.commit {
-            println!("  Commit: {}", commit);
+            writeln!(out, "  Commit: {}", commit)?;
         }
         if let Some(branch) = &git.branch {
-            println!("  Branch: {}", branch);
+            writeln!(out, "  Branch: {}", branch)?;
         }
         if let Some(tag) = &git.tag {
-            println!("  Tag: {}", tag);
+            writeln!(out, "  Tag: {}", tag)?;
         }
         if let Some(dirty) = git.dirty {
-            println!("  Dirty: {}", if dirty { "Yes" } else { "No" });
+            writeln!(out, "  Dirty: {}", if dirty { "Yes" } else { "No" })?;
         }
-        println!();
+        writeln!(out)?;
     }
 
     // Display environment fingerprint
-    println!("Environment:");
-    println!("------------");
-    println!("  Shipper: {}", receipt.environment.shipper_version);
+    writeln!(out, "Environment:")?;
+    writeln!(out, "------------")?;
+    writeln!(out, "  Shipper: {}", receipt.environment.shipper_version)?;
     if let Some(cargo) = &receipt.environment.cargo_version {
-        println!("  Cargo: {}", cargo);
+        writeln!(out, "  Cargo: {}", cargo)?;
     }
     if let Some(rust) = &receipt.environment.rust_version {
-        println!("  Rust: {}", rust);
+        writeln!(out, "  Rust: {}", rust)?;
     }
-    println!("  OS: {}", receipt.environment.os);
-    println!("  Arch: {}", receipt.environment.arch);
-    println!();
+    writeln!(out, "  OS: {}", receipt.environment.os)?;
+    writeln!(out, "  Arch: {}", receipt.environment.arch)?;
+    writeln!(out)?;
 
     // Display packages
-    println!("Packages:");
-    println!("---------");
+    writeln!(out, "Packages:")?;
+    writeln!(out, "---------")?;
+    let (green, yellow, red, reset) = if color {
+        ("\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m")
+    } else {
+        ("", "", "", "")
+    };
     for p in &receipt.packages {
-        let state_str = match &p.state {
-            shipper_core::types::PackageState::Published => "\x1b[32mPublished\x1b[0m",
-            shipper_core::types::PackageState::Pending => "Pending",
-            shipper_core::types::PackageState::Uploaded => "\x1b[33mUploaded\x1b[0m",
-            shipper_core::types::PackageState::Skipped { reason } => {
-                &format!("Skipped: {}", reason)
+        let state = match &p.state {
+            PackageState::Published => format!("{green}Published{reset}"),
+            PackageState::Pending => "Pending".to_owned(),
+            PackageState::Uploaded => format!("{yellow}Uploaded{reset}"),
+            PackageState::Skipped { reason } => format!("Skipped: {reason}"),
+            PackageState::Failed { class, message } => {
+                format!("{red}Failed ({class:?}): {message}{reset}")
             }
-            shipper_core::types::PackageState::Failed { class, message } => {
-                &format!("\x1b[31mFailed ({:?}): {}\x1b[0m", class, message)
+            PackageState::Ambiguous { message } => {
+                format!("{yellow}Ambiguous: {message}{reset}")
             }
-            shipper_core::types::PackageState::Ambiguous { message } => {
-                &format!("\x1b[33mAmbiguous: {}\x1b[0m", message)
-            }
-            shipper_core::types::PackageState::CleanupIncomplete { message } => &format!(
-                "\x1b[31mCleanup incomplete: {}\x1b[0m",
+            PackageState::CleanupIncomplete { message } => format!(
+                "{red}Cleanup incomplete: {}{reset}",
                 shipper_output_sanitizer::redact_sensitive(message)
             ),
         };
-        println!(
+        writeln!(
+            out,
             "  {}@{}: {} (attempts={}, {}ms)",
-            p.name, p.version, state_str, p.attempts, p.duration_ms
-        );
+            p.name, p.version, state, p.attempts, p.duration_ms
+        )?;
     }
 
     Ok(())
@@ -5871,38 +6680,51 @@ fn build_status_operator_outcome(registries: &[StatusRegistryReport]) -> StatusO
     }
 }
 
-fn write_status_report(report: &StatusReport, format: &str) -> Result<()> {
+fn write_status_report(
+    out: &mut impl std::io::Write,
+    report: &StatusReport,
+    format: &str,
+) -> Result<()> {
     if format == "json" {
         let json = serde_json::to_string_pretty(report).context("serialize status report")?;
-        println!("{json}");
+        writeln!(out, "{json}")?;
         return Ok(());
     }
 
-    println!("plan_id: {}", report.plan_id);
-    println!();
+    writeln!(out, "plan_id: {}", report.plan_id)?;
+    writeln!(out)?;
 
     let multiple_registries = report.registries.len() > 1;
     for (idx, registry) in report.registries.iter().enumerate() {
         if multiple_registries {
             if idx > 0 {
-                println!();
+                writeln!(out)?;
             }
-            println!(
+            writeln!(
+                out,
                 "📊 Status for registry: {} ({})",
                 registry.name, registry.api_base
-            );
+            )?;
         }
         for package in &registry.packages {
-            println!("{}@{}: {}", package.name, package.version, package.status);
+            writeln!(
+                out,
+                "{}@{}: {}",
+                package.name, package.version, package.status
+            )?;
         }
     }
 
-    println!();
-    println!("Result: {}", report.outcome.status.human_label());
-    println!("Publication performed: no");
+    writeln!(out)?;
+    writeln!(out, "Result: {}", report.outcome.status.human_label())?;
+    writeln!(out, "Publication performed: no")?;
     match report.outcome.next_action.command_line() {
-        Some(command) => println!("Next: {command} — {}", report.outcome.next_action.reason),
-        None => println!("Next: {}", report.outcome.next_action.reason),
+        Some(command) => writeln!(
+            out,
+            "Next: {command} — {}",
+            report.outcome.next_action.reason
+        )?,
+        None => writeln!(out, "Next: {}", report.outcome.next_action.reason)?,
     }
 
     Ok(())
@@ -5918,14 +6740,13 @@ fn run_status_watch(
     let mut first = true;
 
     loop {
-        if !first && format != "json" {
-            println!();
-        }
-        first = false;
-
         let report = build_status_watch_report(ws, &state_dir)?;
         {
             let mut out = stdout.lock();
+            if !first && format != "json" {
+                writeln!(out).context("failed to write status watch separator to stdout")?;
+            }
+            first = false;
             write_status_watch_report(&report, format, &mut out)?;
             out.flush().context("failed to flush status watch output")?;
         }
@@ -6003,8 +6824,11 @@ fn build_status_watch_report(
     ws: &plan::PlannedWorkspace,
     state_dir: &Path,
 ) -> Result<StatusWatchReport> {
+    shipper_core::cli_bridge::state_directory_exists(state_dir)?;
+    inspection_file(&shipper_core::state::execution_state::state_path(state_dir))?;
     let state = shipper_core::state::execution_state::load_state(state_dir)?;
     let events_path = shipper_core::state::events::events_path(state_dir);
+    inspection_file(&events_path)?;
     let receipt_path = shipper_core::state::execution_state::receipt_path(state_dir);
     let events = read_status_watch_events(&events_path)
         .with_context(|| format!("failed to read event log from {}", events_path.display()))?;
@@ -6062,8 +6886,10 @@ fn read_status_watch_events(events_path: &Path) -> Result<Vec<PublishEvent>> {
         return Ok(Vec::new());
     }
 
-    let content = std::fs::read_to_string(events_path)
+    let bytes = std::fs::read(events_path)
         .with_context(|| format!("failed to read event log {}", events_path.display()))?;
+    let content = live_event_text(&bytes)
+        .with_context(|| format!("failed to decode event log {}", events_path.display()))?;
     let lines: Vec<&str> = content.lines().collect();
     let has_complete_tail = content.ends_with('\n');
     let mut events = Vec::new();
@@ -6083,8 +6909,12 @@ fn read_status_watch_events(events_path: &Path) -> Result<Vec<PublishEvent>> {
                 if idx + 1 == lines.len() && !has_complete_tail {
                     break;
                 }
-                return Err(err)
-                    .with_context(|| format!("failed to parse event JSON from line: {}", trimmed));
+                bail!(
+                    "failed to parse event JSON in {} at line {}, column {}",
+                    events_path.display(),
+                    idx + 1,
+                    err.column()
+                );
             }
         }
     }
@@ -6585,133 +7415,12 @@ fn summarize_event(event: &PublishEvent) -> String {
     }
 }
 
-fn format_utc(value: chrono::DateTime<chrono::Utc>) -> String {
-    value.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+fn format_utc(value: shipper_types::Timestamp) -> String {
+    value.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
 fn format_millis(ms: u64) -> String {
-    humantime::format_duration(Duration::from_millis(ms)).to_string()
-}
-
-fn run_ci(ci_cmd: CiCommands, state_dir: &Path, workspace_root: &Path) -> Result<()> {
-    let abs_state = if state_dir.is_absolute() {
-        state_dir.to_path_buf()
-    } else {
-        workspace_root.join(state_dir)
-    };
-
-    match ci_cmd {
-        CiCommands::GitHubActions => {
-            print!("{}", ci::github_actions_steps(state_dir)?);
-        }
-        CiCommands::GitLab => {
-            println!("# GitLab CI snippet for Shipper");
-            println!("# Add this to your .gitlab-ci.yml");
-            println!();
-            println!("publish:");
-            println!("  image: rust:latest");
-            println!("  stage: publish");
-            println!("  cache:");
-            println!("    key: ${{CI_COMMIT_REF_SLUG}}");
-            println!("    paths:");
-            println!("      - {}/", abs_state.display());
-            println!("      - target/");
-            println!("  script:");
-            println!("    - cargo install shipper --locked");
-            println!("    - shipper publish --quiet");
-            println!("  variables:");
-            println!("    CARGO_TERM_COLOR: \"always\"");
-            println!("    # Configure this in GitLab CI/CD settings (masked, protected)");
-            println!("    # CARGO_REGISTRY_TOKEN: \"...\"");
-            println!("  artifacts:");
-            println!("    paths:");
-            println!("      - {}/", abs_state.display());
-            println!("    expire_in: 1 day");
-            println!("    when: always");
-        }
-        CiCommands::CircleCI => {
-            println!("# CircleCI config snippet for Shipper");
-            println!("# Add this to your .circleci/config.yml");
-            println!();
-            println!("version: 2.1");
-            println!();
-            println!("jobs:");
-            println!("  publish:");
-            println!("    docker:");
-            println!("      - image: cimg/rust:latest");
-            println!("    steps:");
-            println!("      - checkout");
-            println!("      - restore_cache:");
-            println!("          keys:");
-            println!("            - shipper-state-{{{{ .Branch }}}}-{{{{ .Revision }}}}");
-            println!("            - shipper-state-{{{{ .Branch }}}}");
-            println!("            - shipper-state-");
-            println!("      - run:");
-            println!("          name: Install Shipper");
-            println!("          command: cargo install shipper --locked");
-            println!("      - run:");
-            println!("          name: Publish Crates");
-            println!("          command: shipper publish --quiet");
-            println!("          environment:");
-            println!("            CARGO_REGISTRY_TOKEN: ${{{{ CARGO_REGISTRY_TOKEN }}}}");
-            println!("      - save_cache:");
-            println!("          key: shipper-state-{{{{ .Branch }}}}-{{{{ .Revision }}}}");
-            println!("          paths:");
-            println!("            - {}", abs_state.display());
-            println!("      - store_artifacts:");
-            println!("          path: {}", abs_state.display());
-            println!("          destination: shipper-state");
-            println!();
-            println!("workflows:");
-            println!("  version: 2");
-            println!("  publish:");
-            println!("    jobs:");
-            println!("      - publish:");
-            println!("          filters:");
-            println!("            branches:");
-            println!("              only: main");
-            println!("          context: cargo-registry");
-        }
-        CiCommands::AzureDevOps => {
-            println!("# Azure DevOps pipeline snippet for Shipper");
-            println!("# Add this to your azure-pipelines.yml");
-            println!();
-            println!("trigger:");
-            println!("  - main");
-            println!();
-            println!("pool:");
-            println!("  vmImage: 'ubuntu-latest'");
-            println!();
-            println!("variables:");
-            println!("  CARGO_HOME: $(Pipeline.Workspace)/.cargo");
-            println!();
-            println!("steps:");
-            println!("  - task: Cache@2");
-            println!("    displayName: 'Cache Cargo and Shipper State'");
-            println!("    inputs:");
-            println!("      key: 'shipper | \"$(Agent.OS)\" | \"$(Build.SourceVersion)\"'");
-            println!("      restoreKeys: |");
-            println!("        shipper | \"$(Agent.OS)\"");
-            println!("        shipper");
-            println!("      path: $(CARGO_HOME)");
-            println!("      cacheHitVar: CACHE_RESTORED");
-            println!();
-            println!("  - script: cargo install shipper --locked");
-            println!("    displayName: 'Install Shipper'");
-            println!();
-            println!("  - script: shipper publish --quiet");
-            println!("    displayName: 'Publish Crates'");
-            println!("    env:");
-            println!("      CARGO_REGISTRY_TOKEN: $(CARGO_REGISTRY_TOKEN)");
-            println!();
-            println!("  - publish: {}", abs_state.display());
-            println!("    displayName: 'Publish Shipper State Artifact'");
-            println!("    condition: succeededOrFailed()");
-            println!("    artifact: 'shipper-state'");
-        }
-    }
-
-    Ok(())
+    awhile::format_duration(Duration::from_millis(ms)).to_string()
 }
 
 /// What `clean` did to one path, in the order it happened.
@@ -6738,6 +7447,41 @@ struct CleanReport {
     actions: Vec<CleanAction>,
 }
 
+// Apply the same error contract to the report body and its final flush.
+// Collect evidence before calling this helper so a failed probe isn't
+// misreported as a disconnected reader.
+fn stdout_report(
+    name: &str,
+    render: impl FnOnce(&mut std::io::StdoutLock<'_>) -> Result<()>,
+) -> Result<()> {
+    write_report_to(&mut std::io::stdout().lock(), name, render)
+}
+
+fn write_report_to<W: Write>(
+    out: &mut W,
+    name: &str,
+    render: impl FnOnce(&mut W) -> Result<()>,
+) -> Result<()> {
+    render(out).with_context(|| format!("failed to write {name} report to stdout"))?;
+    out.flush()
+        .with_context(|| format!("failed to flush {name} report to stdout"))
+}
+
+// Check the final flush too. A successful buffered write can still leave
+// the reader without the last part of a report.
+fn write_stdout(value: impl std::fmt::Display) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    write!(out, "{value}")?;
+    out.flush()
+}
+
+fn clean_entries(path: &Path) -> Result<Option<std::fs::ReadDir>> {
+    if !shipper_core::cli_bridge::state_directory_exists(path)? {
+        return Ok(None);
+    }
+    Ok(Some(std::fs::read_dir(path)?))
+}
+
 fn run_clean(
     state_dir: &PathBuf,
     workspace_root: &Path,
@@ -6753,19 +7497,16 @@ fn run_clean(
 
     let json = format == "json";
 
-    if !abs_state.exists() {
-        if json {
-            print_clean_report(&abs_state, false, Vec::new())?;
-        } else {
-            println!("State directory does not exist: {}", abs_state.display());
-        }
-        return Ok(());
-    }
+    let Some(entries) = clean_entries(&abs_state)
+        .with_context(|| format!("cannot access state directory {}", abs_state.display()))?
+    else {
+        return print_clean_report(&abs_state, false, Vec::new(), json);
+    };
 
     // Every immediate subdirectory can be a registry, including "cache".
     // Never descend through symlinks or recursively erase an evidence tree.
     let mut dirs_to_clean = vec![abs_state.clone()];
-    for entry in std::fs::read_dir(&abs_state)? {
+    for entry in entries {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             dirs_to_clean.push(entry.path());
@@ -6788,21 +7529,15 @@ fn run_clean(
         directory.owner.finish()?;
     }
 
-    if json {
-        return print_clean_report(&abs_state, true, actions);
-    }
-
-    for action in &actions {
-        match action {
-            CleanAction::Removed(path) => println!("Removed: {path}"),
-            CleanAction::Kept(path) => println!("Kept: {path} (--keep-receipt specified)"),
-        }
-    }
-    println!("Clean complete");
-    Ok(())
+    print_clean_report(&abs_state, true, actions, json)
 }
 
-fn print_clean_report(state_dir: &Path, existed: bool, actions: Vec<CleanAction>) -> Result<()> {
+fn print_clean_report(
+    state_dir: &Path,
+    existed: bool,
+    actions: Vec<CleanAction>,
+    json: bool,
+) -> Result<()> {
     let report = CleanReport {
         schema_version: "shipper.clean.v1",
         command: "clean",
@@ -6810,10 +7545,41 @@ fn print_clean_report(state_dir: &Path, existed: bool, actions: Vec<CleanAction>
         state_dir_existed: existed,
         actions,
     };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&report).context("serialize clean report")?
-    );
+    let mut out = std::io::stdout().lock();
+    write_clean_report(&mut out, &report, json).with_context(|| {
+        let result = if existed {
+            "cleanup completed"
+        } else {
+            "state directory absent, nothing removed"
+        };
+        format!(
+            "failed to write clean report to stdout. {result} at {}. Inspect the directory before another cleanup",
+            state_dir.display()
+        )
+    })
+}
+
+fn write_clean_report(out: &mut impl Write, report: &CleanReport, json: bool) -> Result<()> {
+    if json {
+        serde_json::to_writer_pretty(&mut *out, report)?;
+        writeln!(out)?;
+    } else if !report.state_dir_existed {
+        writeln!(out, "State directory does not exist: {}", report.state_dir)?;
+    } else {
+        for action in &report.actions {
+            match action {
+                CleanAction::Removed(path) => writeln!(out, "Removed: {path}")?,
+                CleanAction::Kept(path) if path.ends_with(".previous.json") => {
+                    writeln!(out, "Kept: {path} (rehearsal history)")?
+                }
+                CleanAction::Kept(path) => {
+                    writeln!(out, "Kept: {path} (--keep-receipt specified)")?
+                }
+            }
+        }
+        writeln!(out, "Clean complete")?;
+    }
+    out.flush()?;
     Ok(())
 }
 
@@ -6835,10 +7601,37 @@ impl PreparedCleanDirectory {
             })?;
 
         if force && owner.has_predecessor() {
-            eprintln!(
+            writeln!(
+                std::io::stderr().lock(),
                 "[warn] --force assumes any legacy or foreign publisher is quiescent before cleaning {}",
                 dir.display()
-            );
+            )
+            .context("cannot write the --force warning to stderr before cleanup")?;
+        }
+
+        // A link may hide the sole process-cleanup record. Check every
+        // selected directory before deleting anything, even with --force.
+        // Regular files with corrupt contents still follow the policy below.
+        for path in [
+            shipper_core::state::execution_state::state_path(&dir),
+            shipper_core::state::events::events_path(&dir),
+            shipper_core::state::execution_state::receipt_path(&dir),
+            shipper_core::state::execution_state::reconciliation_path(&dir),
+            shipper_core::state::rehearsal::rehearsal_path(&dir),
+        ] {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => bail!(
+                    "cannot clean: expected a regular file at {}. Preserve the evidence and inspect the path",
+                    path.display()
+                ),
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!("cannot clean: failed to inspect {}", path.display())
+                    });
+                }
+            }
         }
 
         // The absence of a live publisher owner does not prove that a prior
@@ -6873,6 +7666,14 @@ impl PreparedCleanDirectory {
         let reconciliation_path =
             dir.join(shipper_core::state::execution_state::RECONCILIATION_FILE);
 
+        // Deleting a later rehearsal start must never make an earlier
+        // receipt eligible as a standalone transfer. Retain it as history.
+        if let Some(archive) = shipper_core::state::rehearsal::archive_previous(dir)? {
+            let current = shipper_core::state::rehearsal::rehearsal_path(dir);
+            actions.push(CleanAction::Removed(current.display().to_string()));
+            actions.push(CleanAction::Kept(archive.display().to_string()));
+        }
+
         // Remove state file
         if state_path.exists() {
             std::fs::remove_file(&state_path)
@@ -6881,7 +7682,7 @@ impl PreparedCleanDirectory {
         }
 
         // Remove event logs (authoritative + preflight-only sidecars)
-        for events_path in discover_event_logs(dir)? {
+        for events_path in discover_event_logs(dir, false)? {
             if events_path.exists() {
                 std::fs::remove_file(&events_path).with_context(|| {
                     format!("failed to remove events file {}", events_path.display())
@@ -6950,11 +7751,16 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                 .write(true)
                 .create_new(true)
                 .open(&output)
-                .with_context(|| {
-                    format!(
-                        "Failed to create new config file at {}; existing paths are preserved. Choose an unused path with `shipper config init --output <new-path>`",
+                .map_err(|error| {
+                    let hint = match error.kind() {
+                        std::io::ErrorKind::AlreadyExists => "Your existing paths are preserved. Choose an unused path with `shipper config init --output <new-path>`",
+                        std::io::ErrorKind::NotFound => "Create the parent directory first or choose a file in an existing directory with `--output`",
+                        _ => "Check the parent directory and write permissions, or choose another path with `--output`",
+                    };
+                    anyhow::Error::new(error).context(format!(
+                        "Failed to create new config file at {}. {hint}",
                         output.display()
-                    )
+                    ))
                 })?;
             file.write_all(template.as_bytes())
                 .and_then(|()| file.sync_all())
@@ -6965,16 +7771,18 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                     )
                 })?;
             if !quiet {
-                println!("Created configuration file: {}", output.display());
-                println!();
-                println!("Edit the file to customize shipper settings for your workspace.");
-                if output == Path::new(".shipper.toml") {
-                    println!("Run `shipper config validate` to check the configuration.");
+                let next = if output == Path::new(".shipper.toml") {
+                    "Run `shipper config validate` to check the configuration."
                 } else {
-                    println!(
-                        "Run `shipper config validate --path <file>` with the path shown above."
-                    );
-                }
+                    "Run `shipper config validate --path <file>` with the path shown above."
+                };
+                write_stdout(format_args!(
+                    "Created configuration file: {}\n\nEdit the file to customize shipper settings for your workspace.\n{next}\n",
+                    output.display()
+                )).with_context(|| format!(
+                    "failed to write confirmation to stdout. Configuration file created at {}. {next}",
+                    output.display()
+                ))?;
             }
         }
         ConfigCommands::Validate { path } => {
@@ -6999,7 +7807,16 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
                     format!("Configuration validation failed for {}", path.display())
                 })?;
             if !quiet {
-                println!("Configuration file is valid: {}", path.display());
+                write_stdout(format_args!(
+                    "Configuration file is valid: {}\n",
+                    path.display()
+                ))
+                .with_context(|| {
+                    format!(
+                        "failed to write confirmation to stdout. Configuration file {} is valid",
+                        path.display()
+                    )
+                })?;
             }
         }
     }
@@ -7007,27 +7824,60 @@ fn run_config_with_loopback(cmd: ConfigCommands, allow_loopback: bool, quiet: bo
 }
 
 fn run_completion(shell: &Shell) -> Result<()> {
-    clap_complete::generate(
-        *shell,
-        &mut Cli::command(),
-        "shipper",
-        &mut std::io::stdout(),
-    );
-    Ok(())
+    // The script is bounded by the CLI definition. Even try_generate in
+    // clap_complete 4.6.12 can panic on a failed Fish helper write, so only
+    // give the generator an in-memory writer and own the fallible I/O here.
+    let mut script = Vec::new();
+    clap_complete::generate(*shell, &mut Cli::command(), "shipper", &mut script);
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(&script)
+        .and_then(|()| output.flush())
+        .context("failed to write shell completion script")
 }
 
 #[cfg(test)]
 mod tests {
     mod clean_lock_ownership;
     mod cleanup_incomplete;
+    mod live_event_text;
 
     use std::fs;
 
-    use chrono::Utc;
     use serial_test::serial;
+    use shipper_types::Timestamp;
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn report_fails_when_only_the_final_flush_is_lost() {
+        struct Buffered(Vec<u8>);
+        impl Write for Buffered {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let mut out = Buffered(Vec::new());
+        let result = write_report_to(&mut out, "plan", |writer| {
+            writeln!(writer, "complete body")?;
+            Ok(())
+        });
+        assert_eq!(out.0, b"complete body\n");
+        let err = result.expect_err("a buffered write does not prove delivery");
+        assert_eq!(err.to_string(), "failed to flush plan report to stdout");
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe)
+        );
+    }
 
     // ── Multi-registry exit-code aggregation ────────────────────────
 
@@ -7074,7 +7924,6 @@ mod tests {
         let marked = mark_publish_engine_error(
             anyhow::anyhow!("unrelated engine failure"),
             "json",
-            Path::new("configured-state"),
             td.path(),
         );
         let publish_error = marked
@@ -7688,6 +8537,45 @@ mod tests {
     }
 
     #[test]
+    fn every_help_flag_exits_in_clap_before_dispatch() {
+        // Test the same fully built command as run(). Checking rendered
+        // help text alone misses a broken flag lookup after customization.
+        fn check(root: &Command, cmd: &Command, path: &mut Vec<String>) {
+            for flag in ["--help", "-h"] {
+                let args = path.iter().map(String::as_str).chain([flag]);
+                let err = root
+                    .clone()
+                    .try_get_matches_from(args)
+                    .expect_err("help must never enter the command handler");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelp,
+                    "unexpected parse for {path:?} {flag}: {err}"
+                );
+            }
+            if path.len() > 1 && cmd.has_subcommands() {
+                let err = root
+                    .clone()
+                    .try_get_matches_from(path.iter())
+                    .expect_err("a missing subcommand must not enter the command handler");
+                assert_eq!(
+                    err.kind(),
+                    clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand,
+                    "unexpected parse for {path:?}: {err}"
+                );
+            }
+            for sub in cmd.get_subcommands().filter(|sub| sub.get_name() != "help") {
+                path.push(sub.get_name().to_owned());
+                check(root, sub, path);
+                path.pop();
+            }
+        }
+
+        let root = cli_command();
+        check(&root, &root, &mut vec!["shipper".to_owned()]);
+    }
+
+    #[test]
     fn status_help_exposes_durable_inspection_without_advertising_publish_controls() {
         let mut status_command = cli_command()
             .find_subcommand("status")
@@ -7865,7 +8753,7 @@ mod tests {
 
     #[test]
     fn preflight_failure_hint_names_common_release_blockers() {
-        let hint = preflight_failure_hint(Path::new(".shipper"));
+        let hint = preflight_failure_hint(Path::new(".shipper"), false);
 
         for expected in [
             "missing token/auth",
@@ -7881,6 +8769,16 @@ mod tests {
     #[test]
     fn publish_failure_hint_names_ambiguity_rate_limit_and_lock_blockers() {
         let hint = publish_failure_hint(Path::new(".shipper"));
+        assert!(
+            hint.contains("shipper status --durable")
+                && hint.contains("one registry at a time")
+                && hint.contains("--state-dir"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("shipper clean") && !hint.contains("--force"),
+            "{hint}"
+        );
 
         for expected in [
             "ambiguous publish",
@@ -7896,6 +8794,16 @@ mod tests {
     #[test]
     fn resume_failure_hint_names_state_and_reconciliation_blockers() {
         let hint = resume_failure_hint(Path::new(".shipper"));
+        assert!(
+            hint.contains("shipper status --durable")
+                && hint.contains("one registry at a time")
+                && hint.contains("--state-dir"),
+            "{hint}"
+        );
+        assert!(
+            !hint.contains("shipper clean") && !hint.contains("--force"),
+            "{hint}"
+        );
 
         for expected in [
             "state mismatch",
@@ -7990,7 +8898,7 @@ mod tests {
     fn status_watch_report_summarizes_state_and_scheduled_events() {
         let td = tempdir().expect("tempdir");
         let state_dir = td.path().join(".shipper");
-        let now = Utc::now();
+        let now = Timestamp::now();
         let ws = plan::PlannedWorkspace {
             workspace_root: td.path().to_path_buf(),
             plan: ReleasePlan {
@@ -8049,7 +8957,7 @@ mod tests {
         };
         shipper_core::state::execution_state::save_state(&state_dir, &state).expect("save state");
 
-        let next_poll_at = now + chrono::Duration::seconds(5);
+        let next_poll_at = now + std::time::Duration::from_secs(5);
         let mut event_log = shipper_core::state::events::EventLog::new();
         event_log.record(PublishEvent {
             timestamp: now,
@@ -8095,7 +9003,7 @@ mod tests {
 
     #[test]
     fn status_watch_next_action_ignores_stale_schedules_after_terminal_event() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let scheduled = PublishEvent {
             timestamp: now,
             package: "beta@0.2.0".to_string(),
@@ -8103,7 +9011,7 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 delay_ms: 5_000,
-                next_attempt_at: now + chrono::Duration::seconds(5),
+                next_attempt_at: now + std::time::Duration::from_secs(5),
                 reason: shipper_core::types::ErrorClass::Retryable,
                 message: "rate limited".to_string(),
             },
@@ -8121,7 +9029,7 @@ mod tests {
 
     #[test]
     fn status_watch_current_package_ignores_stale_active_events_after_terminal_event() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let events = vec![
             PublishEvent {
                 timestamp: now,
@@ -8152,7 +9060,7 @@ mod tests {
         let td = tempdir().expect("tempdir");
         let events_path = td.path().join("events.jsonl");
         let event = PublishEvent {
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             package: "beta@0.2.0".to_string(),
             event_type: EventType::PackageStarted {
                 name: "beta".to_string(),
@@ -8177,7 +9085,7 @@ mod tests {
             plan: shipper_core::types::ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-x".to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: shipper_types::Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages: vec![],
                 dependencies: std::collections::BTreeMap::new(),
@@ -8259,7 +9167,7 @@ mod tests {
             plan: shipper_core::types::ReleasePlan {
                 plan_version: "1".to_string(),
                 plan_id: "plan-y".to_string(),
-                created_at: chrono::Utc::now(),
+                created_at: shipper_types::Timestamp::now(),
                 registry: Registry::crates_io(),
                 packages: vec![],
                 dependencies: std::collections::BTreeMap::new(),
@@ -8591,7 +9499,7 @@ mode = "fast"
         let lock_info = shipper_core::lock::LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: Some("plan-123".to_string()),
         };
         let lock_path = shipper_core::lock::lock_path(&abs_state, Some(td.path()));
@@ -8631,7 +9539,7 @@ mode = "fast"
         let lock_info = shipper_core::lock::LockInfo {
             pid: 12345,
             hostname: "test-host".to_string(),
-            acquired_at: Utc::now(),
+            acquired_at: Timestamp::now(),
             plan_id: Some("plan-123".to_string()),
         };
         fs::write(
@@ -8884,7 +9792,7 @@ mode = "fast"
         let sidecar = state_dir.join("preflight-only-20260421T010101000000000Z-pid1.events.jsonl");
         fs::write(&sidecar, "{}").expect("write sidecar");
 
-        let discovered = discover_event_logs(&state_dir).expect("discover event logs");
+        let discovered = discover_event_logs(&state_dir, false).expect("discover event logs");
         assert_eq!(discovered, vec![sidecar]);
     }
 }

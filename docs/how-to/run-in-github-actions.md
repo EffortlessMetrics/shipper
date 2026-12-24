@@ -525,7 +525,11 @@ plan and preflight use the same directory. The generated publish step passes tha
 path to Shipper and the upload step names the same directory. Paths must be
 literal and relative to the checkout/workspace root; absolute paths, `..`, drive
 prefixes, backslashes, globs, control characters and workflow expressions are
-refused. Spaces, quotes and ordinary Unicode names are supported. The snippet
+refused. Use a dedicated evidence directory. The generator also rejects
+`.git` and `.cargo` path components, including mixed-case spellings. The
+upload includes hidden files. Keep credentials and unrelated files out of
+the directory and check where any links point in the actual checkout.
+Spaces, quotes and ordinary Unicode names are supported. The snippet
 does not transfer the generator's manifest path or runtime flags: keep the Cargo
 workspace at the checkout root and put the intended policy and registry settings
 in the reviewed checkout configuration.

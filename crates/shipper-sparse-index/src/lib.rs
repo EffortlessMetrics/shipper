@@ -1,3 +1,5 @@
+#![cfg_attr(doctest, doc = include_str!("../README.md"))]
+
 //! Cargo sparse-index helpers.
 //!
 //! This crate owns two focused concerns:

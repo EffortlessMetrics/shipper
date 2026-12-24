@@ -37,7 +37,8 @@ pub trait StateStore: Send + Sync {
     /// Load event log from storage, returns None if not found
     fn load_events(&self) -> Result<Option<EventLog>>;
 
-    /// Clear all state (state.json, receipt.json, events.jsonl)
+    /// Clear execution state, receipts, reconciliation and events. A
+    /// filesystem store retains prior rehearsal results as history.
     fn clear(&self) -> Result<()>;
 
     /// Validate schema version

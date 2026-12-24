@@ -56,9 +56,7 @@ struct RoundtripWorkspace {
 
 impl RoundtripWorkspace {
     fn new(source_root: &Path) -> Result<Self> {
-        let suffix = chrono::Utc::now()
-            .timestamp_nanos_opt()
-            .context("current time is outside chrono's nanosecond range")?;
+        let suffix = jiff::Timestamp::now().as_nanosecond();
         let root = std::env::temp_dir().join(format!(
             "shipper-changie-roundtrip-{suffix}-{}",
             std::process::id()

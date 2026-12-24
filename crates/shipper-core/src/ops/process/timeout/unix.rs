@@ -222,7 +222,7 @@ fn supervise_group(
             format!(
                 "\n{} timed out after {}",
                 program,
-                humantime::format_duration(timeout)
+                awhile::format_duration(timeout)
             )
             .as_bytes(),
         );

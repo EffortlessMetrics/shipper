@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use shipper_retry::{RetryStrategyConfig, RetryStrategyType, calculate_delay};
 use shipper_types::{AttemptDetail, ErrorClass, ExecutionState, PackageState, PublishRegime};
@@ -35,15 +35,15 @@ pub fn update_state(
         .get_mut(key)
         .context("missing package in state")?;
     pr.state = new_state;
-    pr.last_updated_at = Utc::now();
-    st.updated_at = Utc::now();
+    pr.last_updated_at = Timestamp::now();
+    st.updated_at = Timestamp::now();
     crate::state::execution_state::save_state(state_dir, st)
 }
 
 /// Append an attempt detail to an in-memory state and refresh its timestamp.
 pub fn append_attempt_detail(st: &mut ExecutionState, detail: AttemptDetail) {
     st.attempt_history.push(detail);
-    st.updated_at = Utc::now();
+    st.updated_at = Timestamp::now();
 }
 
 /// Append an attempt detail and persist the execution state.
@@ -57,8 +57,10 @@ pub fn record_attempt_detail(
 }
 
 /// Calculate the wall-clock time for a scheduled retry.
-pub fn retry_next_attempt_at(delay: Duration) -> DateTime<Utc> {
-    Utc::now() + chrono::Duration::from_std(delay).unwrap_or_else(|_| chrono::Duration::zero())
+pub fn retry_next_attempt_at(delay: Duration) -> Timestamp {
+    Timestamp::now()
+        .checked_add(delay)
+        .unwrap_or(Timestamp::MAX)
 }
 
 /// Resolve the effective state directory from a workspace root and user option.
@@ -240,10 +242,10 @@ pub fn looks_like_rate_limit(message: &str) -> bool {
 /// than a structured HTTP response. When that text contains a `Retry-After`
 /// header, this returns the registry's requested wait as a duration.
 pub fn retry_after_delay(message: &str) -> Option<Duration> {
-    retry_after_delay_at(message, Utc::now())
+    retry_after_delay_at(message, Timestamp::now())
 }
 
-fn retry_after_delay_at(message: &str, now: DateTime<Utc>) -> Option<Duration> {
+fn retry_after_delay_at(message: &str, now: Timestamp) -> Option<Duration> {
     message.lines().find_map(|line| {
         let line = line
             .trim_start()
@@ -258,7 +260,7 @@ fn retry_after_delay_at(message: &str, now: DateTime<Utc>) -> Option<Duration> {
     })
 }
 
-fn parse_retry_after_value(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+fn parse_retry_after_value(value: &str, now: Timestamp) -> Option<Duration> {
     let value = value.trim_matches('"').trim_matches('\'').trim();
     if value.is_empty() {
         return None;
@@ -268,11 +270,29 @@ fn parse_retry_after_value(value: &str, now: DateTime<Utc>) -> Option<Duration> 
         return value.parse::<u64>().ok().map(Duration::from_secs);
     }
 
-    let target = DateTime::parse_from_rfc2822(value)
-        .ok()?
-        .with_timezone(&Utc);
-    let delta = target.signed_duration_since(now);
-    delta.to_std().ok().or(Some(Duration::ZERO))
+    let target = jiff::fmt::rfc2822::parse(value).ok()?;
+    // RFC 2822 mail readers can treat an unfamiliar zone as UTC. A retry
+    // deadline needs a known offset. Keep the accepted legacy zone names
+    // and numeric offsets, including an optional trailing comment.
+    let offset = target.offset().seconds();
+    if offset.abs() >= 86_400 {
+        return None;
+    }
+    if offset == 0 {
+        let zone = value
+            .split('(')
+            .next()?
+            .split_ascii_whitespace()
+            .next_back()?;
+        if zone.len() > 1
+            && zone.bytes().all(|b| b.is_ascii_alphabetic())
+            && !zone.eq_ignore_ascii_case("UT")
+            && !zone.eq_ignore_ascii_case("GMT")
+        {
+            return None;
+        }
+    }
+    Some(Duration::try_from(target.timestamp() - now).unwrap_or(Duration::ZERO))
 }
 
 /// Registry-aware backoff. Layered on top of the generic [`backoff_delay`]:
@@ -339,9 +359,9 @@ pub fn registry_profile_aware_backoff(
 pub fn update_state_locked(st: &mut ExecutionState, key: &str, new_state: PackageState) {
     if let Some(pr) = st.packages.get_mut(key) {
         pr.state = new_state;
-        pr.last_updated_at = Utc::now();
+        pr.last_updated_at = Timestamp::now();
     }
-    st.updated_at = Utc::now();
+    st.updated_at = Timestamp::now();
 }
 
 #[cfg(test)]
@@ -349,7 +369,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use proptest::prelude::*;
     use tempfile::tempdir;
 
@@ -427,6 +447,28 @@ mod tests {
     }
 
     #[test]
+    fn retry_deadline_never_wraps_an_unrepresentable_delay_into_the_past() {
+        assert_eq!(retry_next_attempt_at(Duration::MAX), Timestamp::MAX);
+    }
+
+    #[test]
+    fn retry_after_matches_the_instant_with_subsecond_precision() {
+        let now = "2015-10-21T07:27:59.750Z".parse::<Timestamp>().unwrap();
+        assert_eq!(
+            retry_after_delay_at("Retry-After: Wed, 21 Oct 2015 02:28:00 -0500", now),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            retry_after_delay_at("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT (server)", now),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            retry_after_delay_at("Retry-After: Thu, 21 Oct 2015 07:28:00 GMT", now),
+            None
+        );
+    }
+
+    #[test]
     fn retry_after_delay_parses_delta_seconds() {
         assert_eq!(
             retry_after_delay("HTTP 429\r\nRetry-After: 90\r\n"),
@@ -440,9 +482,9 @@ mod tests {
 
     #[test]
     fn retry_after_delay_parses_http_date() {
-        let now = DateTime::parse_from_rfc2822("Wed, 21 Oct 2015 07:27:00 GMT")
-            .expect("valid rfc2822")
-            .with_timezone(&Utc);
+        let now = "2015-10-21T07:27:00Z"
+            .parse::<Timestamp>()
+            .expect("valid timestamp");
 
         assert_eq!(
             retry_after_delay_at("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT", now),
@@ -452,9 +494,9 @@ mod tests {
 
     #[test]
     fn retry_after_delay_past_http_date_is_zero() {
-        let now = DateTime::parse_from_rfc2822("Wed, 21 Oct 2015 07:29:00 GMT")
-            .expect("valid rfc2822")
-            .with_timezone(&Utc);
+        let now = "2015-10-21T07:29:00Z"
+            .parse::<Timestamp>()
+            .expect("valid timestamp");
 
         assert_eq!(
             retry_after_delay_at("Retry-After: Wed, 21 Oct 2015 07:28:00 GMT", now),
@@ -467,6 +509,14 @@ mod tests {
         assert_eq!(retry_after_delay("Retry-After:"), None);
         assert_eq!(retry_after_delay("X-Retry-After: 60"), None);
         assert_eq!(retry_after_delay("retry-after: not a date"), None);
+        assert_eq!(
+            retry_after_delay("Retry-After: Wed, 21 Oct 2015 07:28:00 XYZ"),
+            None
+        );
+        assert_eq!(
+            retry_after_delay("Retry-After: Wed, 21 Oct 2015 07:28:00 +2400"),
+            None
+        );
         assert_eq!(retry_after_delay("HTTP 429 Too Many Requests"), None);
     }
 
@@ -606,7 +656,7 @@ mod tests {
             version: version.to_string(),
             attempts: 0,
             state,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         }
     }
 
@@ -615,8 +665,8 @@ mod tests {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "plan-sample".to_string(),
             registry: shipper_types::Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::from([(key.to_string(), make_progress("demo", "0.1.0", state))]),
         }
@@ -884,8 +934,8 @@ mod tests {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "plan-empty".to_string(),
             registry: shipper_types::Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::new(),
         };
@@ -899,8 +949,8 @@ mod tests {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "plan-empty".to_string(),
             registry: shipper_types::Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::new(),
         };
@@ -923,8 +973,8 @@ mod tests {
             state_version: crate::state::execution_state::CURRENT_STATE_VERSION.to_string(),
             plan_id: "plan-multi".to_string(),
             registry: shipper_types::Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages,
         }
@@ -1669,7 +1719,7 @@ mod tests {
     mod snapshots {
         use super::*;
 
-        fn fixed_time() -> chrono::DateTime<chrono::Utc> {
+        fn fixed_time() -> jiff::Timestamp {
             "2025-01-15T12:00:00Z".parse().unwrap()
         }
 

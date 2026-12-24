@@ -2,9 +2,8 @@
 
 Command adapter for [Shipper](https://crates.io/crates/shipper).
 
-Most users should install the `shipper` facade, not this crate. The unversioned
-command resolves the latest version exposed by the public registry when it
-runs:
+For the command-line tool, install the `shipper` package. The following
+command resolves the latest version available from the public registry.
 
 ```bash
 cargo install shipper --locked
@@ -24,15 +23,28 @@ publication; check the live registry and release evidence.
 
 ## Use this crate when
 
-Use `shipper-cli` only when a Rust wrapper needs Shipper's exact Clap command
-surface and exit behavior programmatically:
+Use `shipper-cli` when a Rust wrapper needs Shipper's command line. In 0.5,
+`run()` reads the process arguments and leaves signal handling to the host.
+Clap can exit directly for help and usage errors. Forward the returned exit
+code, including `2` for a partial result. Call `report_error` on failure to
+preserve Shipper's human diagnostics and structured JSON errors.
 
 ```rust,no_run
-fn main() -> anyhow::Result<std::process::ExitCode> {
-    // Add wrapper-specific setup before entering the Shipper command adapter.
-    shipper_cli::run()
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match shipper_cli::run() {
+        Ok(code) => code,
+        Err(error) => {
+            shipper_cli::report_error(&error);
+            ExitCode::FAILURE
+        }
+    }
 }
 ```
+
+The shipped binaries use `run_process()`, which installs process-lifetime
+termination handling on Linux, macOS and Windows before calling `run()`.
 
 For engine integration without Clap or terminal rendering, depend on
 [`shipper-core`](https://crates.io/crates/shipper-core). Operators should run
@@ -50,10 +62,10 @@ the `shipper` facade.
 Engine behavior, durable event folding, state, receipts, registry policy, and
 publish/resume orchestration remain in `shipper-core`.
 
-The 0.5.0 candidate's `status --durable` mode reads core-owned observation
-results, bypasses registry access, and emits `shipper.status.durable.v1` in JSON
-mode. It does not turn raw `inspect-events` JSONL or direct receipt JSON into a
-new command-owned envelope.
+In 0.5, `status --durable` reads retained evidence and skips live publication
+checks. Cargo metadata may still fetch dependencies during workspace
+discovery. In JSON mode, durable status emits `shipper.status.durable.v1`.
+`inspect-events` streams JSONL and `inspect-receipt` returns the receipt JSON.
 
 ## Architecture
 

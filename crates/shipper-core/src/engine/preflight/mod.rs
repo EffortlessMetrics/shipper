@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::engine::{
     Reporter, init_registry_client, policy_effects, require_strict_ownership_token,
@@ -62,6 +62,10 @@ pub(in crate::engine) fn run(
     let effects = policy_effects(opts);
     let state_dir = resolve_state_dir(workspace_root, &opts.state_dir);
 
+    // Both audits need a usable directory. Diagnose a lost link before
+    // attempting to create the directory or recommending a standalone audit.
+    execution_state::state_directory_exists(&state_dir)?;
+
     // The default sink is shared with publication. Reserve the writer for
     // the whole assessment without replacing any publisher's lock metadata.
     // A standalone audit never consults or locks the retained run.
@@ -78,7 +82,7 @@ pub(in crate::engine) fn run(
     let mut event_log = events::EventLog::new();
 
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightStarted,
         package: "all".to_string(),
     });
@@ -99,7 +103,7 @@ pub(in crate::engine) fn run(
         Ok(token) => token,
         Err(error) => {
             event_log.record(PublishEvent {
-                timestamp: Utc::now(),
+                timestamp: Timestamp::now(),
                 event_type: EventType::PreflightComplete {
                     finishability: Finishability::Failed,
                 },
@@ -113,7 +117,7 @@ pub(in crate::engine) fn run(
     reporter.info("initializing registry client...");
     let reg = init_registry_client(ws.plan.registry.clone(), &state_dir, opts)?;
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::RegistryPolicyApplied {
             evidence: reg.policy_evidence(),
         },
@@ -129,7 +133,7 @@ pub(in crate::engine) fn run(
     let dry_run_outcome = dry_run::execute(ws, opts, &effects, &state_dir, &events_path, reporter);
 
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightWorkspaceVerify {
             status: dry_run_outcome.workspace_status,
             passed: dry_run_outcome.workspace_status.is_passed(),
@@ -170,7 +174,7 @@ pub(in crate::engine) fn run(
     };
 
     event_log.record(PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         event_type: EventType::PreflightComplete {
             finishability: finishability.clone(),
         },
@@ -186,7 +190,7 @@ pub(in crate::engine) fn run(
         token_detected,
         finishability,
         packages: check_outcome.packages,
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         estimated_publish_duration,
         dry_run_output: if opts.verify_mode == crate::types::VerifyMode::Workspace {
             Some(dry_run_outcome.workspace_output)
@@ -226,6 +230,10 @@ fn resolve_events_path(
     state_dir: &Path,
     run_opts: PreflightRunOptions,
 ) -> Result<std::path::PathBuf> {
+    if !run_opts.fresh_audit {
+        execution_state::check_publication_files(state_dir)
+            .context("cannot select the publication journal. Preserve the files and use --preflight-only for an isolated assessment")?;
+    }
     if !run_opts.fresh_audit
         && !execution_state::state_path(state_dir).try_exists()?
         && !execution_state::receipt_path(state_dir).try_exists()?
@@ -250,7 +258,7 @@ fn resolve_events_path(
 fn session_events_path(state_dir: &Path) -> std::path::PathBuf {
     let session_id = format!(
         "{}-pid{}",
-        Utc::now().format("%Y%m%dT%H%M%S%fZ"),
+        Timestamp::now().strftime("%Y%m%dT%H%M%S%9fZ"),
         std::process::id()
     );
     events::preflight_only_events_path(state_dir, &session_id)

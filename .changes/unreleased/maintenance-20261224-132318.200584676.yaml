@@ -1,0 +1,6 @@
+kind: maintenance
+body: Make the shipper-types examples runnable from a checkout, fix the webhook guide link and prefer dependencies compatible with Rust 1.95 when resolving the standalone fuzz project.
+time: 2026-12-24T13:23:18.200584676Z
+custom:
+    Audience: Mixed
+    Importance: Maintenance

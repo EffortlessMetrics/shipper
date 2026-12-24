@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use tempfile::tempdir;
 
 use super::*;
@@ -22,7 +22,7 @@ fn sample_state() -> ExecutionState {
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
 
@@ -30,8 +30,8 @@ fn sample_state() -> ExecutionState {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     }
@@ -93,15 +93,15 @@ fn sample_receipt() -> Receipt {
         receipt_version: "shipper.receipt.v2".to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        started_at: Utc::now(),
-        finished_at: Utc::now(),
+        started_at: Timestamp::now(),
+        finished_at: Timestamp::now(),
         packages: vec![PackageReceipt {
             name: "demo".to_string(),
             version: "0.1.0".to_string(),
             attempts: 1,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 10,
             evidence: shipper_types::PackageEvidence {
                 attempts: vec![],
@@ -706,7 +706,7 @@ fn state_lifecycle_pending_uploaded_published() {
             version: "1.0.0".to_string(),
             attempts: 0,
             state: PackageState::Pending,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
 
@@ -714,8 +714,8 @@ fn state_lifecycle_pending_uploaded_published() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "lifecycle-plan".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -771,7 +771,7 @@ fn state_all_error_classes_persist() {
                     class,
                     message: msg.to_string(),
                 },
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -780,8 +780,8 @@ fn state_all_error_classes_persist() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "error-plan".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -821,8 +821,8 @@ fn state_empty_packages_roundtrip() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "empty-plan".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -873,8 +873,8 @@ fn state_overwrite_replaces_all_data() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "plan-v1".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -888,15 +888,15 @@ fn state_overwrite_replaces_all_data() {
             version: "2.0.0".to_string(),
             attempts: 3,
             state: PackageState::Published,
-            last_updated_at: Utc::now(),
+            last_updated_at: Timestamp::now(),
         },
     );
     let st2 = ExecutionState {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "plan-v2".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages,
     };
@@ -943,8 +943,8 @@ fn state_with_special_chars_in_plan_id() {
             state_version: CURRENT_STATE_VERSION.to_string(),
             plan_id: plan_id.to_string(),
             registry: Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: BTreeMap::new(),
         };
@@ -964,8 +964,8 @@ fn state_plan_id_mismatch_detection() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "original-plan-abc".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -987,8 +987,8 @@ fn receipt_with_high_attempt_count() {
             version: "1.0.0".to_string(),
             attempts: 99,
             state: PackageState::Published,
-            started_at: Utc::now(),
-            finished_at: Utc::now(),
+            started_at: Timestamp::now(),
+            finished_at: Timestamp::now(),
             duration_ms: 999_999,
             evidence: shipper_types::PackageEvidence {
                 attempts: vec![],
@@ -1009,12 +1009,10 @@ fn receipt_with_high_attempt_count() {
 
 // â”€â”€ Insta snapshot helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-use chrono::TimeZone;
-
 /// Build an `ExecutionState` with deterministic, fixed timestamps so
 /// that snapshot output is stable across runs.
 fn deterministic_state() -> ExecutionState {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let mut packages = BTreeMap::new();
     packages.insert(
         "alpha@0.1.0".to_string(),
@@ -1050,8 +1048,8 @@ fn deterministic_state() -> ExecutionState {
 
 /// Build a `Receipt` with deterministic timestamps.
 fn deterministic_receipt() -> Receipt {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
-    let finished = Utc.with_ymd_and_hms(2025, 1, 15, 12, 5, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
+    let finished = "2025-01-15T12:05:00Z".parse::<Timestamp>().unwrap();
 
     Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
@@ -1132,7 +1130,7 @@ fn snapshot_receipt_json_format() {
 
 #[test]
 fn snapshot_state_transition_pending_to_published() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let mut state = deterministic_state();
 
     // Transition alpha from Pending â†’ Published
@@ -1149,7 +1147,7 @@ fn snapshot_state_transition_pending_to_published() {
 
 #[test]
 fn snapshot_state_transition_pending_to_failed() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let mut state = deterministic_state();
 
     // Transition alpha from Pending â†’ Failed
@@ -1169,7 +1167,7 @@ fn snapshot_state_transition_pending_to_failed() {
 
 #[test]
 fn snapshot_state_transition_pending_to_skipped() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let mut state = deterministic_state();
 
     // Transition alpha from Pending â†’ Skipped
@@ -1190,7 +1188,7 @@ fn snapshot_state_transition_pending_to_skipped() {
 
 #[test]
 fn snapshot_state_all_lifecycle_variants() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let mut packages = BTreeMap::new();
     packages.insert(
         "crate-a@1.0.0".to_string(),
@@ -1278,8 +1276,8 @@ fn snapshot_state_all_lifecycle_variants() {
 
 #[test]
 fn snapshot_receipt_all_failed() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
-    let finished = Utc.with_ymd_and_hms(2025, 1, 15, 12, 10, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
+    let finished = "2025-01-15T12:10:00Z".parse::<Timestamp>().unwrap();
 
     let receipt = Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
@@ -1383,9 +1381,9 @@ mod proptests {
             })
     }
 
-    fn arb_datetime() -> impl Strategy<Value = chrono::DateTime<Utc>> {
+    fn arb_datetime() -> impl Strategy<Value = jiff::Timestamp> {
         (0i64..=4_000_000_000i64)
-            .prop_map(|secs| chrono::DateTime::from_timestamp(secs, 0).unwrap_or_default())
+            .prop_map(|secs| jiff::Timestamp::from_second(secs).unwrap_or_default())
     }
 
     fn arb_package_progress() -> impl Strategy<Value = PackageProgress> {
@@ -1524,7 +1522,7 @@ mod proptests {
     proptest! {
         #[test]
         fn plan_id_survives_roundtrip(plan_id in "\\PC{1,64}") {
-            let fixed = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            let fixed = jiff::Timestamp::from_second(1_700_000_000)
                 .unwrap_or_default();
             let state = ExecutionState {
                 state_version: CURRENT_STATE_VERSION.to_string(),
@@ -1556,7 +1554,7 @@ mod proptests {
             initial in arb_package_progress(),
             new_state in arb_package_state(),
         ) {
-            let fixed = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            let fixed = jiff::Timestamp::from_second(1_700_000_000)
                 .unwrap_or_default();
             let mut packages = BTreeMap::new();
             let key = format!("{}@{}", initial.name, initial.version);
@@ -1719,8 +1717,8 @@ fn atomic_write_no_partial_state_on_serialization_error_path() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "original".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: BTreeMap::new(),
     };
@@ -1751,8 +1749,8 @@ fn receipt_all_fields_individually_verified_after_roundtrip() {
     let td = tempdir().expect("tempdir");
     let dir = td.path().join("fields");
 
-    let fixed = Utc.with_ymd_and_hms(2025, 6, 15, 10, 30, 0).unwrap();
-    let finished = Utc.with_ymd_and_hms(2025, 6, 15, 10, 35, 0).unwrap();
+    let fixed = "2025-06-15T10:30:00Z".parse::<Timestamp>().unwrap();
+    let finished = "2025-06-15T10:35:00Z".parse::<Timestamp>().unwrap();
 
     let receipt = Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
@@ -1865,7 +1863,7 @@ fn receipt_with_git_context_roundtrip() {
 fn receipt_with_evidence_data_roundtrip() {
     let td = tempdir().expect("tempdir");
     let dir = td.path().join("evidence");
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
 
     let receipt = Receipt {
         packages: vec![PackageReceipt {
@@ -2049,7 +2047,7 @@ fn concurrent_readers_all_see_consistent_state() {
                 version: "1.0.0".to_string(),
                 attempts: 1,
                 state: PackageState::Published,
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
     }
@@ -2057,8 +2055,8 @@ fn concurrent_readers_all_see_consistent_state() {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "concurrent-plan".to_string(),
         registry: Registry::crates_io(),
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
+        created_at: Timestamp::now(),
+        updated_at: Timestamp::now(),
         attempt_history: Vec::new(),
         packages: pkgs,
     };
@@ -2100,15 +2098,15 @@ fn sequential_writer_reader_pattern() {
                 } else {
                     PackageState::Published
                 },
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let state = ExecutionState {
             state_version: CURRENT_STATE_VERSION.to_string(),
             plan_id: format!("plan-{i}"),
             registry: Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: pkgs,
         };
@@ -2134,8 +2132,8 @@ fn concurrent_writer_then_readers() {
                 state_version: CURRENT_STATE_VERSION.to_string(),
                 plan_id: format!("w-plan-{i}"),
                 registry: Registry::crates_io(),
-                created_at: Utc::now(),
-                updated_at: Utc::now(),
+                created_at: Timestamp::now(),
+                updated_at: Timestamp::now(),
                 attempt_history: Vec::new(),
                 packages: BTreeMap::new(),
             };
@@ -2215,15 +2213,15 @@ fn each_package_state_variant_disk_roundtrip() {
                 version: "1.0.0".to_string(),
                 attempts: 1,
                 state: pkg_state.clone(),
-                last_updated_at: Utc::now(),
+                last_updated_at: Timestamp::now(),
             },
         );
         let state = ExecutionState {
             state_version: CURRENT_STATE_VERSION.to_string(),
             plan_id: format!("{label}-plan"),
             registry: Registry::crates_io(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
+            created_at: Timestamp::now(),
+            updated_at: Timestamp::now(),
             attempt_history: Vec::new(),
             packages: pkgs,
         };
@@ -2241,8 +2239,8 @@ fn each_package_state_variant_disk_roundtrip() {
 
 #[test]
 fn snapshot_receipt_with_git_context() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
-    let finished = Utc.with_ymd_and_hms(2025, 1, 15, 12, 5, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
+    let finished = "2025-01-15T12:05:00Z".parse::<Timestamp>().unwrap();
 
     let receipt = Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
@@ -2290,8 +2288,8 @@ fn snapshot_receipt_with_git_context() {
 
 #[test]
 fn snapshot_receipt_with_evidence() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
-    let finished = Utc.with_ymd_and_hms(2025, 1, 15, 12, 5, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
+    let finished = "2025-01-15T12:05:00Z".parse::<Timestamp>().unwrap();
 
     let receipt = Receipt {
         receipt_version: CURRENT_RECEIPT_VERSION.to_string(),
@@ -2358,7 +2356,7 @@ fn snapshot_receipt_with_evidence() {
 
 #[test]
 fn snapshot_state_empty_packages() {
-    let fixed = Utc.with_ymd_and_hms(2025, 1, 15, 12, 0, 0).unwrap();
+    let fixed = "2025-01-15T12:00:00Z".parse::<Timestamp>().unwrap();
     let state = ExecutionState {
         state_version: CURRENT_STATE_VERSION.to_string(),
         plan_id: "empty-plan".to_string(),
@@ -2493,7 +2491,7 @@ mod proptests_extended {
                     version: "1.0.0".to_string(),
                     attempts: 1,
                     state: pkg_state.clone(),
-                    last_updated_at: chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                    last_updated_at: jiff::Timestamp::from_second(1_700_000_000)
                         .unwrap_or_default(),
                 },
             );
@@ -2501,9 +2499,9 @@ mod proptests_extended {
                 state_version: CURRENT_STATE_VERSION.to_string(),
                 plan_id: "pt".to_string(),
                 registry: Registry::crates_io(),
-                created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                created_at: jiff::Timestamp::from_second(1_700_000_000)
                     .unwrap_or_default(),
-                updated_at: chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                updated_at: jiff::Timestamp::from_second(1_700_000_000)
                     .unwrap_or_default(),
                 attempt_history: Vec::new(),
                 packages: pkgs,
@@ -2520,7 +2518,7 @@ mod proptests_extended {
         ) {
             let td = tempfile::tempdir().expect("tempdir");
             let dir = td.path().join("proptest-receipt");
-            let fixed = chrono::DateTime::from_timestamp(1_700_000_000, 0)
+            let fixed = jiff::Timestamp::from_second(1_700_000_000)
                 .unwrap_or_default();
 
             let packages: Vec<PackageReceipt> = states
@@ -2589,7 +2587,7 @@ fn sample_reconciliation_report() -> shipper_types::ReconciliationReport {
         schema_version: "shipper.reconciliation.v1".to_string(),
         plan_id: "p1".to_string(),
         registry: Registry::crates_io(),
-        generated_at: Utc::now(),
+        generated_at: Timestamp::now(),
         evidence_sources: vec![shipper_types::ReconciliationEvidenceSource {
             kind: shipper_types::ReconciliationEvidenceKind::EventLog,
             path: ".shipper/events.jsonl".to_string(),
@@ -2779,8 +2777,8 @@ fn load_receipt_encrypted_migrates_v1_to_v2() {
             "api_base": "https://crates.io",
             "index_base": "https://index.crates.io",
         },
-        "started_at": Utc::now(),
-        "finished_at": Utc::now(),
+        "started_at": Timestamp::now(),
+        "finished_at": Timestamp::now(),
         "packages": [],
         "event_log_path": ".shipper/events.jsonl",
     });

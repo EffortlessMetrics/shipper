@@ -13,7 +13,10 @@ Reload the controlling issue/spec/plan, cumulative PR claim and non-goals, exact
 
 ## Challenge
 
-Ask, with concrete evidence:
+For directed review, start with the most consequential assumption. Ask for
+one concrete counterexample and the observation that would distinguish it.
+Use the answer to choose the next relevant question. Carry that example and
+any gaps to the same reviewer in `review-pr`. These prompts guide selection.
 
 - What realistic wrong implementation would still pass the supplied tests?
 - Which production caller, consumer, platform, schema, package, workflow, or release surface was not exercised?

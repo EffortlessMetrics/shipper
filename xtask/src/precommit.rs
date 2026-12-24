@@ -7,7 +7,7 @@
 //! duplicated in CI.
 
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::json;
 use std::env;
 use std::ffi::OsStr;
@@ -350,7 +350,7 @@ fn write_receipt(root: &Path, input: &ReceiptInput<'_>) -> Result<()> {
     let head = git_text(root, &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unborn".to_string());
     let receipt = json!({
         "schema_version": RECEIPT_SCHEMA_VERSION,
-        "generated_at": Utc::now().to_rfc3339(),
+        "generated_at": Timestamp::now().display_with_offset(jiff::tz::Offset::UTC).to_string(),
         "hook": "pre-commit",
         "invocation": if env::var_os(PRECOMMIT_HOOK_ENV).is_some() { "git-hook" } else { "manual" },
         "head": head,

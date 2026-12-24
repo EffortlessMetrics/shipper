@@ -14,8 +14,8 @@ This document is the historical map for the Rust 1.95 and 0.4.0 release-quality 
 | No-panic | exact no-new-debt baseline | keep clean | stable/internal |
 | Non-Rust file policy | allowlist + companion policies | keep clean | stable/internal |
 | Coverage | advisory / routed | keep advisory / routed | present |
-| ripr | advisory PR exposure lane | keep advisory | advisory |
-| Mutation | weekly + label-gated PR lane | keep opt-in | advisory / opt-in |
+| ripr | advisory merge-group analysis | keep advisory | advisory |
+| Mutation | weekly, manual and label-selected merge groups | keep opt-in | advisory / opt-in |
 | CI economics | weekly or manual full CI + hosted Rust checks | preserve cost discipline | present |
 | Release proof | 0.4.0 readiness and publish proof | preserve release authority proof | stable |
 
@@ -37,8 +37,8 @@ MSRV is part of the semver promise for a library/tool. Raising from 1.92 to 1.95
 ## Existing Proof Lanes (Preserve)
 
 The [CI inventory](test-evidence-lanes.md) tracks the current checks.
-The Rust producer runs on trusted ready PRs, main pushes, merge groups
-and explicit dispatches. Full CI runs weekly and on demand.
+The Rust producer runs on merge groups and explicit dispatches. Full CI
+runs weekly and on demand.
 
 | Lane | Trigger | Notes |
 |---|---|---|
@@ -46,11 +46,11 @@ and explicit dispatches. Full CI runs weekly and on demand.
 | nextest on Linux | Rust producer and full CI | Native candidate checks run separately on Linux, Windows and macOS |
 | MSRV | Rust producer and full CI | Pinned to `1.95.0` in the producer and the dedicated `msrv` job |
 | BDD | Workspace nextest and dedicated full CI job | Publish, resume and rehearsal scenarios |
-| Architecture guard | Relevant main pushes and trusted PRs | Crate boundary enforcement |
-| Security / audit | Main pushes and full CI | `cargo audit` |
-| Coverage | Relevant main pushes, manual runs and eligible labeled PRs | Codecov integration, advisory |
-| Fuzz | Relevant PRs and main pushes, daily and manual | Longer campaigns run daily or on dispatch |
-| Mutation | Weekly, manual and opt-in trusted PRs | `.cargo/mutants.toml` |
+| Architecture guard | Selected merge groups | Crate boundary enforcement |
+| Security / audit | Merge groups and full CI | `cargo audit` |
+| Coverage | Selected merge groups and manual runs | Codecov integration, advisory |
+| Fuzz | Selected merge groups, daily and manual | Longer campaigns run daily or on dispatch |
+| Mutation | Weekly, manual and opt-in merge groups | `.cargo/mutants.toml` |
 | Release dogfood | `v*.*.*` tags / `workflow_dispatch` | Source repo release workflow remains the release authority; Trusted Publishing default is not promoted without short-lived-token proof |
 
 ## Gaps Closed Or Converted By This Rollout
@@ -64,8 +64,8 @@ turn into explicit advisory lanes:
 - `xtask/` owns Rust-native policy and evidence checks.
 - No-panic tracking has an exact baseline and blocking check.
 - Non-Rust file policy receipts workflows, docs, configs, and companion surfaces.
-- ripr exists as an advisory PR-time exposure lane.
-- Targeted mutation exists as a label-gated PR-time lane, with broader mutation outside ordinary PR cost.
+- The rollout introduced advisory ripr checks on PRs.
+- The rollout added opt-in mutation checks for changed files.
 
 ## Historical Rollout Constraints
 

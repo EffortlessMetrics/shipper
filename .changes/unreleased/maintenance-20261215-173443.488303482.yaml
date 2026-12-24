@@ -1,0 +1,6 @@
+kind: maintenance
+body: Read the latest rehearsal from the journal without slice indexing so the release no-panic check passes while preserving earlier attempts.
+time: 2026-12-15T17:34:43.488303482-05:00
+custom:
+    Audience: Maintainers
+    Importance: Maintenance

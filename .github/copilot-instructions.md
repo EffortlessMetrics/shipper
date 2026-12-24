@@ -53,8 +53,8 @@ shipper (install face — carries the `shipper` binary)
 ```
 
 - `crates/shipper-core` — library only. Modules: `auth`, `cargo`, `cargo_failure`, `config`, `encryption`, `engine` (with `engine::parallel`, `engine::plan_yank`, `engine::fix_forward`), `git`, `lock`, `plan`, `registry`, `retry`, `runtime`, `state`, `store`, `types`, `webhook`. No `clap`. This is the stable embedding surface.
-- `crates/shipper-cli` — CLI adapter. Owns argparse, subcommand dispatch, help text, progress rendering. Exposes `pub fn run() -> anyhow::Result<()>`. Both the `shipper` and `shipper-cli` binaries forward to this one function.
-- `crates/shipper` — install face. 3-line binary forwarding to `shipper_cli::run()`, plus a library that re-exports a curated subset of `shipper-core` (`engine`, `plan`, `types`, `config`, `state`, `store`) for drivers that prefer the product name. Engine internals (`auth`, `cargo`, `encryption`, `git`, `lock`, `registry`, `retry`, `runtime`, `webhook`) are **not** re-exported here — embedders reach through `shipper-core` directly.
+- `crates/shipper-cli` — CLI adapter. Owns Clap parsing, dispatch, help and progress rendering. The binaries call `run_process()`. Wrappers that own signal handling call `run()`. Both return `anyhow::Result<std::process::ExitCode>`.
+- `crates/shipper` — install face. Binary calling `shipper_cli::run_process()`, plus a library that re-exports a curated subset of `shipper-core` (`engine`, `plan`, `types`, `config`, `state`, `store`) for drivers that prefer the product name. Engine internals (`auth`, `cargo`, `encryption`, `git`, `lock`, `registry`, `retry`, `runtime`, `webhook`) are **not** re-exported here — embedders reach through `shipper-core` directly.
 
 Primary flow (plan → preflight → publish → resume):
   1. Build a deterministic `ReleasePlan` from the workspace manifest (`shipper_core::plan::build_plan` returns `PlannedWorkspace`).

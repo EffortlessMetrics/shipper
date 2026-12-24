@@ -18,7 +18,7 @@ categories = ["command-line-utilities", "development-tools", "development-tools:
 #     -> shipper-cli           CLI adapter (clap, subcommands, output)
 #          -> shipper-core     engine (plan, preflight, publish, resume)
 #
-# The `shipper` binary is a three-line forward to `shipper_cli::run()`.
+# The `shipper` binary calls `shipper_cli::run_process()`.
 # The library target re-exports `shipper-core`'s public surface so the
 # historical `shipper::engine`, `shipper::plan`, etc. paths keep
 # resolving for callers that depend on the product name.
@@ -37,26 +37,26 @@ name = "shipper"
 path = "src/bin/shipper.rs"
 required-features = ["cli"]
 
+# These tests launch the same binary. Library-only builds omit both.
+[[test]]
+name = "facade_cli"
+required-features = ["cli"]
+
 [dependencies]
 shipper-core.workspace = true
 shipper-cli = { workspace = true, optional = true }
-anyhow = "1.0.102"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-# Integration tests exercise the re-exported surface but also reach
-# directly into `shipper-core` (for engine internals like `runtime::`
-# that aren't part of the curated façade) and `shipper-types` (for
-# constructing fixtures).
-shipper-core.workspace = true
+# Integration tests construct fixtures with the shared domain types.
 shipper-types.workspace = true
 
+anyhow = "1.0.102"
 tempfile = "3.26.0"
 insta = { workspace = true }
 serial_test = { workspace = true }
 tiny_http = "0.12.0"
 temp-env = "0.3"
-chrono = { version = "0.4.44", features = ["serde"] }
 serde_json.workspace = true

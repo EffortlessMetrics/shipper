@@ -1,0 +1,6 @@
+kind: fixed
+body: Stop workspace commands when .shipper.toml is a broken link or cannot be inspected. A missing configuration still uses defaults, and --config selects an explicit file.
+time: 2026-12-15T17:23:03.45163541-05:00
+custom:
+    Audience: Operators
+    Importance: Detailed

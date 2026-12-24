@@ -1,10 +1,10 @@
 use super::*;
-use chrono::Utc;
+use jiff::Timestamp;
 use shipper_types::{PublishEvent, ReadinessMethod};
 
 fn event(package: &str, event_type: EventType) -> PublishEvent {
     PublishEvent {
-        timestamp: Utc::now(),
+        timestamp: Timestamp::now(),
         package: package.into(),
         event_type,
     }
