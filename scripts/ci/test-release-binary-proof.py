@@ -203,13 +203,40 @@ class PythonSetup(unittest.TestCase):
         self.assertEqual(native, public)
 
 
+def fixture_compiler_info(repo, env):
+    try:
+        return checked(["rustc", "-vV"], cwd=repo, env=env)
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+        raise RuntimeError(
+            "Could not run rustc for the release fixture. Check PATH and, with rustup, "
+            f"install the pin using `rustup toolchain install {TOOLCHAIN}`.\n{detail}"
+        ) from error
+
+
+class FixtureSetup(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX executable lookup")
+    def test_missing_rustc_reports_install_command(self):
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaises(RuntimeError) as failure:
+                fixture_compiler_info(empty, {"PATH": empty})
+        self.assertIsInstance(failure.exception.__cause__, FileNotFoundError)
+        self.assertIn(f"rustup toolchain install {TOOLCHAIN}", str(failure.exception))
+
+
 class BinaryProof(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.storage = tempfile.TemporaryDirectory(prefix="shipper-binary-proof-tests-")
+        cls.addClassCleanup(cls.storage.cleanup)
         cls.repo = Path(cls.storage.name)
         cls.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        cls.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        # A parent such as `cargo +stable test` exports its rustup selection.
+        # Build and inspect the synthetic archive with the checkout's release pin.
+        cls.env.update(
+            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+            RUSTUP_TOOLCHAIN=TOOLCHAIN, RUSTUP_AUTO_INSTALL="0",
+        )
         checked(["git", "init", "--quiet"], cwd=cls.repo, env=cls.env)
         for key, value in {"user.name": "Release proof fixture", "user.email": "fixture@example.invalid",
                            "commit.gpgsign": "false", "tag.gpgsign": "false"}.items():
@@ -226,7 +253,7 @@ class BinaryProof(unittest.TestCase):
         cls.tree = checked(["git", "rev-parse", "HEAD^{tree}"], cwd=cls.repo, env=cls.env)
         cls.env.update(APPROVED_SHA=cls.sha, APPROVED_TREE=cls.tree, APPROVED_VERSION=VERSION)
         cls.lock_digest = sha256((cls.repo / "Cargo.lock").read_bytes())
-        rustc = checked(["rustc", "-vV"], cwd=cls.repo, env=cls.env)
+        rustc = fixture_compiler_info(cls.repo, cls.env)
         cls.native_target = next(line.removeprefix("host: ") for line in rustc.splitlines() if line.startswith("host: "))
         if cls.native_target not in TARGETS:
             raise RuntimeError(f"native fixture requires a release target host, observed {cls.native_target}")
@@ -235,10 +262,6 @@ class BinaryProof(unittest.TestCase):
         executable = cls.repo / TARGETS[cls.native_target][3]
         checked(["rustc", "--edition=2021", str(source), "-o", str(executable)], cwd=cls.repo, env=cls.env)
         cls.native_data = executable.read_bytes()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.storage.cleanup()
 
     def setUp(self):
         self.artifacts = self.repo / "artifacts"
