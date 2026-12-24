@@ -115,7 +115,7 @@ generate changelogs, tag releases, or create GitHub Releases.
 - [Project README](https://github.com/EffortlessMetrics/shipper#readme)
 - [Documentation](https://github.com/EffortlessMetrics/shipper/tree/main/docs)
 - [Support tiers](https://github.com/EffortlessMetrics/shipper/blob/main/docs/status/SUPPORT_TIERS.md)
-- [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/v0.5.0/docs/release/0.5.0-migration.md) (resolves only after release authority creates that tag)
+- [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/release/0.5.0-migration.md)
 
 ## Stability
 

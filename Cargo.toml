@@ -24,9 +24,8 @@ version = "0.5.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
-# `EffortlessMetrics/shipper` is the release authority for crates.io (see
-# CLAUDE.md); published crates point there, not at this development repo.
-homepage = "https://github.com/EffortlessMetrics/shipper"
+# Link to the operator guides and the source separately on the public repository.
+homepage = "https://github.com/EffortlessMetrics/shipper/blob/main/docs/README.md"
 repository = "https://github.com/EffortlessMetrics/shipper"
 
 [workspace.lints.rust]
@@ -76,7 +75,6 @@ disallowed_fields = "deny"
 
 [workspace.dependencies]
 # Intra-workspace crates (path + version for publish-readiness).
-shipper = { path = "crates/shipper", version = "0.5.0" }
 shipper-core = { path = "crates/shipper-core", version = "0.5.0" }
 shipper-cli = { path = "crates/shipper-cli", version = "0.5.0" }
 shipper-config = { path = "crates/shipper-config", version = "0.5.0" }

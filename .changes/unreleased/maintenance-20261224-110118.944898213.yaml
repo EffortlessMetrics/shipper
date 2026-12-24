@@ -1,0 +1,6 @@
+kind: maintenance
+body: Link each crate’s homepage to the operator guides, make the 0.5 migration links usable before tagging and remove an unused workspace dependency that newer Cargo reports.
+time: 2026-12-24T11:01:18.944898213Z
+custom:
+    Audience: Mixed
+    Importance: Maintenance

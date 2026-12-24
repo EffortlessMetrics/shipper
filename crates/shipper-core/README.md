@@ -61,8 +61,7 @@ unknown. Lock acquisition and age-based lock stealing are not made
 liveness-aware by the read-only observation surface.
 
 See the current [support tiers](https://github.com/EffortlessMetrics/shipper/blob/main/docs/status/SUPPORT_TIERS.md)
-and [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/v0.5.0/docs/release/0.5.0-migration.md)
-(which resolves only after release authority creates that tag).
+and [0.5.0 migration guide](https://github.com/EffortlessMetrics/shipper/blob/main/docs/release/0.5.0-migration.md).
 
 ## Architecture
 
