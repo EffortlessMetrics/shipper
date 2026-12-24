@@ -6,9 +6,22 @@ the data shared by the planner, engine and CLI. For a driver that needs
 to build a plan or load retained evidence, start with
 [`shipper-core`](https://docs.rs/shipper-core).
 
+## Try the examples
+
+These examples use the 0.5 API, including Jiff's `Timestamp`. To try an
+unreleased revision, put a Rust binary crate next to a checkout of
+[`shipper-swarm`](https://github.com/EffortlessMetrics/shipper-swarm).
+The binary's `Cargo.toml` needs this line under `[dependencies]`.
+
+```toml
+shipper-types = { path = "../shipper-swarm/crates/shipper-types" }
+```
+
+Copy either Rust block into `src/main.rs` and run `cargo run` with Rust 1.95
+or newer. Each example checks its result with assertions.
+
 ## Read a preflight result
 
-The Rust examples use only `shipper-types` and the standard library.
 Match the typed verdict before deciding what to show the operator. A
 successful dry run can still leave publish authority unknown.
 
@@ -23,10 +36,12 @@ fn next_step(verdict: Finishability) -> &'static str {
     }
 }
 
-assert_eq!(
-    next_step(Finishability::NotProven),
-    "Inspect skipped checks and missing evidence"
-);
+fn main() {
+    assert_eq!(
+        next_step(Finishability::NotProven),
+        "Inspect skipped checks and missing evidence"
+    );
+}
 ```
 
 ## Read a timestamp
@@ -39,11 +54,13 @@ log follows append order even when the clock moves backward.
 use shipper_types::Timestamp;
 use std::time::Duration;
 
-let start = "2026-01-01T01:00:00+01:00".parse::<Timestamp>()?;
-let end = "2026-01-01T00:00:00.250Z".parse::<Timestamp>()?;
-assert_eq!(Duration::try_from(end - start)?, Duration::from_millis(250));
-assert!(Duration::try_from(start - end).is_err());
-# Ok::<(), Box<dyn std::error::Error>>(())
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let start = "2026-01-01T01:00:00+01:00".parse::<Timestamp>()?;
+    let end = "2026-01-01T00:00:00.250Z".parse::<Timestamp>()?;
+    assert_eq!(Duration::try_from(end - start)?, Duration::from_millis(250));
+    assert!(Duration::try_from(start - end).is_err());
+    Ok(())
+}
 ```
 
 ## Work with evidence

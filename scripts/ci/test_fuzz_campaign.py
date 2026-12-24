@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,14 @@ import fuzz_campaign as fuzz
 
 
 class Selection(unittest.TestCase):
+    def test_standalone_fuzz_resolution_matches_workspace(self):
+        root = Path(__file__).resolve().parents[2]
+        workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+        package = tomllib.loads((root / "fuzz/Cargo.toml").read_text(encoding="utf-8"))["package"]
+        # The excluded edition-2021 package inherits neither setting.
+        self.assertEqual(package.get("rust-version"), workspace["package"]["rust-version"])
+        self.assertEqual(package.get("resolver"), workspace["resolver"])
+
     def test_week_is_complete_and_bounded(self):
         self.assertEqual(len(fuzz.ROTATION), 7)
         seen = list(fuzz.CORE)

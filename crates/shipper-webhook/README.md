@@ -24,7 +24,7 @@ errors such as timeouts where the receiver may have acted already.
 Keep private URLs, signing secrets and sensitive message content out of logs.
 
 Shipper's publishing engine owns [queueing, shutdown and delivery
-reports](https://github.com/EffortlessMetrics/shipper/blob/main/docs/reference/webhook-delivery.md).
+reports](https://github.com/EffortlessMetrics/shipper-swarm/blob/main/docs/reference/webhook-delivery.md).
 A failed notification never authorizes another package upload.
 
 Run `cargo test -p shipper-webhook --all-features --locked` from the workspace.

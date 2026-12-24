@@ -3,6 +3,10 @@ name = "shipper-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
+# This standalone package resolves its own lockfile. Prefer dependencies
+# compatible with the workspace MSRV, even when Cargo runs on nightly.
+rust-version = "1.95"
+resolver = "3"
 
 [package.metadata]
 cargo-fuzz = true
