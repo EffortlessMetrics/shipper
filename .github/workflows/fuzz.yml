@@ -38,6 +38,10 @@ jobs:
     if: github.event_name != 'schedule' || github.repository == 'EffortlessMetrics/shipper-swarm'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # The repository pin otherwise overrides rustup's default for both
+      # inventory (cargo metadata) and the separate, unlocked fuzz graph.
+      RUSTUP_TOOLCHAIN: nightly
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       attempt: ${{ steps.select.outputs.attempt }}
@@ -66,7 +70,11 @@ jobs:
       - name: Check every declared fuzz binary
         # fuzz/ is excluded from the product workspace and has no tracked lockfile.
         # The default workspace checks and the curated nightly matrix miss targets.
-        run: cargo check --manifest-path fuzz/Cargo.toml --bins
+        run: |
+          version=$(rustc --version)
+          echo "$version"
+          [[ "$version" == *-nightly* ]]
+          cargo check --manifest-path fuzz/Cargo.toml --bins
       - name: Verify fuzz path exclusions against the resolved dependencies
         run: |
           python3 -IB - <<'PY'
